@@ -3654,6 +3654,9 @@ func runAPI(t *testing.T, network bool) *apiRun {
 			if c.method == "Groups" && i == 0 {
 				apiGroupsFixtures(t, st)
 			}
+			if c.method == "Limits" && i == 0 {
+				apiLimitsFixtures(t, st)
+			}
 			if c.method == "OwnBeads" && i == 0 {
 				apiBlockedByFixture(t, st)
 			}

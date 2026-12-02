@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -14,8 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"yardr.dev/yardr/internal/config"
 	"yardr.dev/yardr/internal/limits"
 	"yardr.dev/yardr/internal/scripttest"
+	"yardr.dev/yardr/internal/server"
 	"yardr.dev/yardr/internal/store"
 	"yardr.dev/yardr/internal/storetest"
 	"yardr.dev/yardr/internal/web"
@@ -472,10 +478,11 @@ func TestLimitsCached(t *testing.T) {
 // The test sets the window to a nanosecond and waits for no time to pass: an
 // ask is stamped when its run starts and a read waits for its run, so the
 // answer is older than the window by the time the first read returns, however
-// busy the machine is.
+// busy the machine is. The window is the view's own reader's, so the view
+// reads a store, not the daemon's client, even under YARDR_TEST_RPC.
 func TestLimitsAskedAgain(t *testing.T) {
 	t.Parallel()
-	st := storetest.New(t)
+	st := storetest.Open(t, filepath.Join(t.TempDir(), "yard.db"))
 	home := t.TempDir()
 	srv, err := web.NewServer(st, home, nil)
 	must(t, err)
@@ -612,5 +619,93 @@ func TestLimitsUnsafeSame(t *testing.T) {
 	}
 	if loopback.body != network.body {
 		t.Errorf("the network answer differs:\n%s\n%s", loopback.body, network.body)
+	}
+}
+
+// Over the daemon's client /limits reads through the daemon's one reader,
+// which the Limits call on its socket and on its listener share: within the
+// minute a provider runs once, whichever of the three asks first.
+func TestLimitsThroughTheDaemon(t *testing.T) {
+	t.Parallel()
+	for _, first := range []string{"web", "socket", "listener"} {
+		t.Run(first+" first", func(t *testing.T) {
+			t.Parallel()
+			// A unix socket's path is capped, so the yard's home is short.
+			home, err := os.MkdirTemp("", "yl")
+			must(t, err)
+			t.Cleanup(func() { os.RemoveAll(home) })
+			c := config.At(home)
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			must(t, err)
+			c.HookAddr = ln.Addr().String()
+			must(t, ln.Close())
+			ctx := context.Background()
+			st := storetest.Open(t, c.DBPath())
+			_, err = st.AddUser(ctx, "jo", "jo")
+			must(t, err)
+			must(t, st.SetSetting(ctx, store.OperatorSetting, "jo", "jo"))
+			phone, err := st.AddDevice(ctx, "jo", "phone", "jo")
+			must(t, err)
+			f := &fixture{t: t, st: st, home: home}
+			asked := limitsSource(t, f, limitsAnswer())
+			putGroup(t, f, "g0", map[string]any{"kind": "kimi"})
+			must(t, st.Close(ctx))
+
+			run, stop := context.WithCancel(ctx)
+			done := make(chan error, 1)
+			go func() { done <- server.Run(run, c, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+			t.Cleanup(func() {
+				stop()
+				select {
+				case <-done:
+				case <-time.After(10 * time.Second):
+					t.Error("server did not stop")
+				}
+			})
+			client, err := server.Connect(ctx, c)
+			must(t, err)
+			srv, err := web.NewServer(client, home, nil)
+			must(t, err)
+			ts := httptest.NewServer(srv)
+			t.Cleanup(func() { shut(ts) })
+			wf := &fixture{t: t, client: testClient(t), st: client, ts: ts, home: home}
+
+			reads := map[string]func() []web.ProviderLimits{
+				"web": func() []web.ProviderLimits {
+					var got web.Limits
+					must(t, json.Unmarshal([]byte(wf.get("/limits", "Accept", "application/json").body), &got))
+					return got.Limits
+				},
+				"socket": func() []web.ProviderLimits {
+					got, err := client.Limits(ctx, "", "")
+					must(t, err)
+					return got.Limits
+				},
+				"listener": func() []web.ProviderLimits {
+					var reply struct {
+						Result *limits.Snapshot `json:"result"`
+					}
+					req, err := http.NewRequest(http.MethodPost, "http://"+c.HookAddr+"/user/call/Limits", strings.NewReader(`{}`))
+					must(t, err)
+					req.Header.Set("Authorization", "Bearer "+phone.Token)
+					resp, err := wf.client.Do(req)
+					must(t, err)
+					defer resp.Body.Close()
+					if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil || reply.Result == nil {
+						t.Fatalf("the listener answered %d (%v)", resp.StatusCode, err)
+					}
+					return reply.Result.Limits
+				},
+			}
+			want := reads[first]()
+			for _, by := range []string{"web", "socket", "listener"} {
+				if got := reads[by](); !reflect.DeepEqual(got, want) {
+					t.Errorf("the %s read %+v, the %s first %+v", by, got, first, want)
+				}
+			}
+			if got := askedFor(t, asked); got != "moonshot" {
+				t.Errorf("asked = %q, want moonshot once across the page, the socket and the listener", got)
+			}
+		})
 	}
 }

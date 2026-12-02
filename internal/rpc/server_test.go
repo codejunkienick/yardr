@@ -296,7 +296,7 @@ func TestRoutesJudgesNowWithoutTheLimitsCommand(t *testing.T) {
 	must(err)
 
 	rec := httptest.NewRecorder()
-	handler(st, nil, StreamWriteTimeout).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/call/Routes", strings.NewReader("{}")))
+	Handler(st, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/call/Routes", strings.NewReader("{}")))
 	var reply struct {
 		Result []struct {
 			Group string `json:"group"`

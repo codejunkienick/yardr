@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"yardr.dev/yardr/internal/config"
+	"yardr.dev/yardr/internal/limits"
 	"yardr.dev/yardr/internal/peer"
 	"yardr.dev/yardr/internal/store"
 	"yardr.dev/yardr/internal/version"
@@ -325,6 +326,11 @@ func (c *Client) Providers(ctx context.Context) (*ProvidersBoard, error) {
 // sign-in was lost.
 func (c *Client) ProviderStatus(ctx context.Context) (*ProviderStatusBoard, error) {
 	return callV[*ProviderStatusBoard](c, ctx, "ProviderStatus")
+}
+
+// Limits reads the daemon's shared snapshot for `yardr limits --json`.
+func (c *Client) Limits(ctx context.Context, kind, group string) (*limits.Snapshot, error) {
+	return callV[*limits.Snapshot](c, ctx, "Limits", kind, group)
 }
 
 func (c *Client) Conversation(ctx context.Context, a, b string, after uint64, limit int, before uint64) ([]store.Letter, bool, error) {

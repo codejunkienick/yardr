@@ -36,7 +36,7 @@ func TestStalledStreamReaderIsCutOff(t *testing.T) {
 	// off by its own rule. The stalled reader never reads at all, so its
 	// cut-off needs no short timeout to show, only one wait of this one.
 	const writeTimeout = 5 * time.Second
-	h := handler(st, nil, writeTimeout)
+	h := handler(st, nil, writeTimeout, nil)
 	cut := make(chan struct{})
 	serve(t, sock, func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r)
@@ -120,7 +120,7 @@ func TestQuietStreamIsNotCutOff(t *testing.T) {
 	}
 	defer st.Close(context.Background())
 	sock := socket(t)
-	serve(t, sock, handler(st, nil, 200*time.Millisecond).ServeHTTP)
+	serve(t, sock, handler(st, nil, 200*time.Millisecond, nil).ServeHTTP)
 	ctx := context.Background()
 
 	sub, err := NewClient(sock).Subscribe(ctx, 0)
@@ -173,7 +173,7 @@ func TestStalledClientSubscriberIsClosed(t *testing.T) {
 	}
 	defer st.Close(context.Background())
 	sock := socket(t)
-	serve(t, sock, handler(st, nil, 200*time.Millisecond).ServeHTTP)
+	serve(t, sock, handler(st, nil, 200*time.Millisecond, nil).ServeHTTP)
 	ctx := context.Background()
 
 	var hold atomic.Pointer[chan struct{}]

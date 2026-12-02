@@ -118,6 +118,7 @@ func TestRefusalsGiveTheFixAfterOrInLowerCase(t *testing.T) {
 		{"ProviderStep", "file it on the yard's machine."},
 		{"IdentityHeldPayloads", "read them on the yard's machine."},
 		{"HookPayload", here + " (`yardr hook show <seq>`)."},
+		{"Limits", "read them on the yard's machine (`yardr limits`)."},
 		{"SourceGrants", here + " (`yardr source grants`)."},
 		{"SessionScreen", here + "."},
 		{"Line", here + "."},
@@ -152,6 +153,7 @@ func TestRefusalsGiveTheFixAfterOrInLowerCase(t *testing.T) {
 		{"Routes", here + " (`yardr route list`)."},
 		{"Providers", here + "."},
 		{"ProviderStatus", here + "."},
+		{"Limits", "read them on the yard's machine (`yardr limits`)."},
 	} {
 		t.Run(call.name+"/down the link behind a proxy that says plain", func(t *testing.T) {
 			got := inTheClear(clearRequest(linkRemoteAddr, "http"), call.name, "", false, false, false)

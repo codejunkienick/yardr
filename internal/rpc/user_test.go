@@ -177,8 +177,8 @@ func TestUserServesTheCallsAndNoOther(t *testing.T) {
 		names = append(names, api.Method(i).Name)
 		seen[api.Method(i).Name] = true
 	}
-	// Arrivals and Flows are served but computed over the API, not in it,
-	// and RegisterChannelKey is the listener's own (listenerOnly).
+	// Arrivals, Flows, the providers calls and Limits are computed over the
+	// API. RegisterChannelKey is the listener's own (listenerOnly).
 	all := maps.Clone(Calls)
 	maps.Copy(all, OperatorCalls)
 	for _, name := range slices.Sorted(maps.Keys(all)) {
@@ -210,8 +210,9 @@ func TestUserServesTheCallsAndNoOther(t *testing.T) {
 	if len(served) != len(Calls) || len(served) != wantCalls {
 		t.Errorf("%d calls are served and Calls has %d, want %d of each: %v", len(served), len(Calls), wantCalls, served)
 	}
-	if !slices.Equal(operators, []string{"ApproveAsk", "ApproveSetup", "CopyRepoFlows", "GiveSecret", "Groups", "HookPayload", "IdentityHeldPayloads", "Line", "LoginCode", "PutGroupSettings", "PutPrompt", "PutRoute", "PutStageFile", "ReadyStages", "Routes", "SessionScreen", "SourceGrants", "Teammates", "TelemetrySet", "TelemetryShow", "UninviteTeammate", "ProviderStatus", "ProviderStep", "Providers"}) || len(OperatorCalls) != wantOperatorCalls {
-		t.Errorf("a device of the operator is served %v besides, and OperatorCalls is %v: want ApproveAsk, ApproveSetup, CopyRepoFlows, GiveSecret, Groups, HookPayload, IdentityHeldPayloads, Line, LoginCode, PutGroupSettings, PutPrompt, PutRoute, PutStageFile, ReadyStages, Routes, SessionScreen, SourceGrants, Teammates, TelemetrySet, TelemetryShow, UninviteTeammate, ProviderStatus, ProviderStep, Providers and no other of its %d", operators, OperatorCalls, wantOperatorCalls)
+	wantOperators := []string{"ApproveAsk", "ApproveSetup", "CopyRepoFlows", "GiveSecret", "Groups", "HookPayload", "IdentityHeldPayloads", "Line", "LoginCode", "PutGroupSettings", "PutPrompt", "PutRoute", "PutStageFile", "ReadyStages", "Routes", "SessionScreen", "SourceGrants", "Teammates", "TelemetrySet", "TelemetryShow", "UninviteTeammate", "Limits", "ProviderStatus", "ProviderStep", "Providers"}
+	if !slices.Equal(operators, wantOperators) || len(OperatorCalls) != wantOperatorCalls {
+		t.Errorf("a device of the operator is served %v, want %v, and OperatorCalls has %d, want %d", operators, wantOperators, len(OperatorCalls), wantOperatorCalls)
 	}
 	// The whole grant graph is the operator's to read: to sam's device the
 	// call is not there, as a method the yard does not have, whatever it

@@ -92,17 +92,25 @@ type method struct {
 	fn   reflect.Value
 }
 
-// Handler serves st.
+// Handler serves st with its own limits reader.
 func Handler(st *store.Store, log *slog.Logger) http.Handler {
-	return handler(st, log, StreamWriteTimeout)
+	return HandlerLimits(st, log, nil)
 }
 
-// handler is Handler with the stream write timeout given, for tests.
-func handler(st *store.Store, log *slog.Logger, writeTimeout time.Duration) http.Handler {
+// HandlerLimits serves st with a reader the listener can share via SetLimits.
+func HandlerLimits(st *store.Store, log *slog.Logger, lim *limits.Reader) http.Handler {
+	return handler(st, log, StreamWriteTimeout, lim)
+}
+
+// handler also lets tests set the stream write timeout.
+func handler(st *store.Store, log *slog.Logger, writeTimeout time.Duration, lim *limits.Reader) http.Handler {
 	if log != nil {
 		st.SetLogger(log)
 	}
 	a := newAPI(st, writeTimeout)
+	if lim != nil {
+		a.readLimits(lim)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ping", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
 	mux.HandleFunc("POST /call/{method}", func(w http.ResponseWriter, r *http.Request) {
@@ -245,6 +253,7 @@ func newAPI(st *store.Store, writeTimeout time.Duration) *api {
 		func(ctx context.Context, hash string, size, offset int64, data []byte) (*blobpart.Answer, error) {
 			return blobpart.Put(ctx, st, userOf(ctx), hash, size, offset, data)
 		})}
+	a.readLimits(limits.NewReader())
 	// The meter logs through the store's logger, which both servers set
 	// for the store they serve; where the store has none it counts and
 	// never logs.
@@ -256,6 +265,13 @@ func newAPI(st *store.Store, writeTimeout time.Duration) *api {
 	})
 	return a
 }
+
+func (a *api) readLimits(lim *limits.Reader) {
+	a.methods["Limits"] = method{"Limits", reflect.ValueOf(lim.Call(a.st))}
+}
+
+// SetLimits shares the socket's reader with the listener before it starts.
+func (u *UserServer) SetLimits(lim *limits.Reader) { u.api.readLimits(lim) }
 
 func providersBoard(ctx context.Context, st *store.Store) (*ProvidersBoard, error) {
 	board := &ProvidersBoard{Kinds: []ProviderKind{}, Providers: []ProviderName{}}

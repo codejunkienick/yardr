@@ -185,6 +185,7 @@ var Access = map[string]Class{
 	"Bead":                 Read,
 	"Arrivals":             Read,
 	"Flows":                Read,
+	"Limits":               Read, // a read of the sources' limits commands; writes nothing
 	"ETACell":              Read,
 	"BeadStays":            Read,
 	"AnswerAsk":            Admin,

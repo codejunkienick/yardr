@@ -393,13 +393,13 @@ A crew member acknowledged its inbox through at least one non-mail delivery, suc
 
 ```json
 {
-  "seq": 330,
+  "seq": 335,
   "kind": "inbox_read",
   "actor": "signalman",
   "data": {
     "reader": "signalman",
     "session": "",
-    "through": 328
+    "through": 333
   },
   "at": "2026-10-08T09:30:00Z"
 }
@@ -421,13 +421,13 @@ The yard typed an inbox line into a crew member's pane and advanced its notified
 
 ```json
 {
-  "seq": 329,
+  "seq": 334,
   "kind": "inbox_shown",
   "actor": "signalman",
   "data": {
     "reader": "signalman",
     "session": "",
-    "through": 328
+    "through": 333
   },
   "at": "2026-10-08T09:30:00Z"
 }
@@ -1402,17 +1402,17 @@ address that is `http://` unless its host is loopback** (`127.0.0.1`, `::1`,
 reads (mode 0600) or in the system's key store, never in a settings file.
 
 A secret, an approval, the grant list, the teammates list, a removal
-filing, a provider step, a code card's sign-in code, a session's screen, a depot's line and the yard's ready stages, the yard's providers and what the daemon last read of their limits, the yard's groups and routes, the telemetry switch, a stage
+filing, a provider step, a code card's sign-in code, a session's screen, a depot's line and the yard's ready stages, the yard's providers and their recorded and current limits, the yard's groups and routes, the telemetry switch, a stage
 file's or a prompt's save, a group's settings save, a route's change, a copy of a depot's flows, the messages a mapping card holds and
 a webhook delivery's body are what the yard holds
 to this itself, as far as it can see.
 [`GiveSecret`, `ApproveAsk`, `ApproveSetup`, `SourceGrants`, `Teammates`,
-`UninviteTeammate`, `ProviderStep`, `LoginCode`, `SessionScreen`, `Line`, `ReadyStages`, `Providers`, `ProviderStatus`, `Groups`, `Routes`, `TelemetryShow`, `TelemetrySet`,
+`UninviteTeammate`, `ProviderStep`, `LoginCode`, `SessionScreen`, `Line`, `ReadyStages`, `Providers`, `ProviderStatus`, `Limits`, `Groups`, `Routes`, `TelemetryShow`, `TelemetrySet`,
 `PutStageFile`, `PutPrompt`, `PutGroupSettings`, `PutRoute`, `CopyRepoFlows`, `IdentityHeldPayloads` and
 `HookPayload`](#for-the-operator-alone) are taken only from a request
 that reached the listener from the yard's own machine, where the proxy or
 tunnel that ends TLS stands (or a client on that machine) — the two
-approvals, `SessionScreen`, `Line`, `ReadyStages`, `Providers`, `ProviderStatus`, `Groups`, `Routes`, the teammates
+approvals, `SessionScreen`, `Line`, `ReadyStages`, `Providers`, `ProviderStatus`, `Limits`, `Groups`, `Routes`, the teammates
 calls, `LoginCode` (sealed or plain, as the code of a harness login is given), `IdentityHeldPayloads` and `HookPayload` also down the link from
 the edge, `PutStageFile`, `PutPrompt`, `PutGroupSettings`, `PutRoute` and `CopyRepoFlows` there on a hosted yard and, on any
 other, when the call came sealed, and `GiveSecret` there for every secret on a
@@ -1451,11 +1451,11 @@ plain lets the edge read the reply, with the token that made it; one that came
 sealed ([edge.md](edge.md#footplate-through-the-link)) the edge cannot read. A
 plain call there is taken all the same, as a session's screen is, so the
 operator reads a held message on a paired device through an edge they trust
-with it. `Providers` and `ProviderStatus` hold no secret and approve nothing
+with it. `Providers`, `ProviderStatus` and `Limits` hold no secret and approve nothing
 either, and cross the link as a session's screen does: the board names the
-harness kinds, groups and models the yard runs, and the status holds the usage
-windows of the operator's subscriptions and the words of a limits command that
-failed, which begin with the command that was run. A plain call lets the edge
+harness kinds, groups and models the yard runs. `ProviderStatus` and `Limits`
+hold the usage windows of the operator's subscriptions and the words of a
+limits command that failed, which begin with the command that was run. A plain call lets the edge
 read them with the token that made it; one that came sealed it cannot. `Groups`
 and `Routes` hold none either, and cross the link the same way. What a group's
 `config` names is the operator's to read: a script's command, the file its
@@ -11107,6 +11107,259 @@ POST /call/Routes
 | `[].now[].resets_at` | time, may be absent | when the window that holds the link resets, where the provider said; absent otherwise |
 
 `now` judges each link's condition as the daemon does when it routes a bead, from what the store already holds: the windows each provider last told (as [`ProviderStatus`](#providerstatus) has them), the answer each source gave of itself and the groups' limits. It runs no limits command, so a client may read it as often as `Routes`. A condition that names a source (`machine.load<80`) is judged by that source's last `source_read` event, as a provider's is by its last `limits_read`: a window past the number holds the link with the dispatcher's words (`machine's load window is 93% used, the route asks under 80`), and a read that failed holds it by the words of the failure. Only an answer the daemon told after it last started stands, among the latest 200 `source_read` events, so a source it has told nothing of since is `unknown`, as is a group whose provider it has not read yet. An answer stands until the daemon tells another, which for a source's used share is a move into another step of ten points, and the daemon asks a source only while a bead waits to be routed by a condition on it, so on a quiet yard it can be old. A provider read under more than one login is judged by the machine's own. No bead is given, so a window for one model alone counts for the group's configured model. A group at its limit or with its runtime down is not judged: `now` is about conditions and pauses, not what a group can start this minute.
+
+### `Limits`
+
+Reads what `yardr limits --json` answers: what the subscriptions the yard burns still carry, as the sources that say limits answer (a source with a `limits` key: `yardr source --help`), beside the yard's head from before the read. With no argument it is every provider a group, a crew member or the yard's `default_kind` burns, each with the kinds burning it and who burns it, every source that answers for itself (the yard's own machine among them), and the kinds in use that no source resolves under `unmapped`; it is what the Limits page shows. With `kind` it is that kind alone, or the source of that name that answers for itself; with `group` it is the kind that group burns, through its provider setting, asked with the login entries of the group's `env_file` so the answer is for the login the group burns, and beside `kind` that kind under the group's login. A provider that fails, or that no source answers for, is an entry with `limits_unknown`, not an error; a group the yard has not is `not-found`. It changes nothing in the store, but a read may run a source's limits command, as the yard's own user, for at most 30 seconds: each provider, source, kind and group is asked at most once a minute, and every read in that minute, and every read made while the command runs, shares that one answer, whether it comes on the socket, on the listener or from the Limits page of `yardr web`, which reads through the socket. On the socket it is any caller's read, as the command is; on the listener it is there for a device of the operator and for no other caller, since the windows are of the operator's accounts. The operator's device token goes with the request, so the listener takes it only over https or from the yard's own machine, like the other calls of this list, and down the link from the edge from a paired device of the operator, as an approval ([edge.md](edge.md#footplate-through-the-link)).
+
+| argument | type | |
+|---|---|---|
+| `kind` | string | the harness kind, or the source that answers for itself, to read alone; left out, every provider in use |
+| `group` | string | the group whose login is read, with its login entries; left out, the yard's own login |
+
+```
+POST /call/Limits
+{}
+
+{
+  "result": {
+    "limits": [
+      {
+        "provider": "claude",
+        "kinds": ["claude"],
+        "burned_by": ["crew member dispatcher", "crew member prompt-missing", "crew member prompt-reader", "crew member signalman", "crew member yardmaster", "group builders", "group keepers", "group line-builder", "group line-missing", "group sam-workers", "group workers"],
+        "limits": {
+          "source": "aiquokka",
+          "provider": "Claude",
+          "asked_at": "2026-10-08T09:30:00Z",
+          "plan": "max",
+          "windows": [
+            {
+              "label": "5h",
+              "target_percent": 40,
+              "used_percent": 24,
+              "resets_at": "2026-10-08T09:30:00Z",
+              "used": 24,
+              "limit": 100
+            },
+            {
+              "label": "Weekly",
+              "used_percent": 100,
+              "resets_at": "2026-10-08T09:30:00Z"
+            },
+            {
+              "label": "Weekly Fable",
+              "model": "Fable",
+              "used_percent": 67,
+              "resets_at": "2026-10-08T09:30:00Z"
+            }
+          ]
+        },
+        "window": "Weekly",
+        "resets_at": "2026-10-08T09:30:00Z"
+      },
+      {
+        "provider": "zai",
+        "kinds": ["claude"],
+        "burned_by": ["group nightshift"],
+        "limits_unknown": "no source of this yard answers for provider zai (a source with a limits key whose kinds name it)"
+      }
+    ],
+    "sources": [
+      {
+        "source": "credits",
+        "limits": {
+          "source": "credits",
+          "provider": "Credits",
+          "asked_at": "2026-10-08T09:30:00Z",
+          "plan": "team",
+          "windows": [
+            {
+              "label": "Monthly",
+              "target_percent": 60,
+              "used_percent": 100,
+              "resets_at": "2026-10-08T09:30:00Z",
+              "used": 500,
+              "limit": 500
+            },
+            {
+              "label": "Monthly Opus",
+              "model": "Opus",
+              "used_percent": 20,
+              "resets_at": "2026-10-08T09:30:00Z"
+            }
+          ]
+        },
+        "window": "Monthly",
+        "resets_at": "2026-10-08T09:30:00Z"
+      },
+      {
+        "source": "gauge",
+        "limits_unknown": "source gauge: limits command gauge --self: exit status 1; its stderr ended: gauge: not signed in"
+      },
+      {
+        "source": "machine",
+        "limits": {
+          "source": "machine",
+          "provider": "machine",
+          "asked_at": "2026-10-08T09:30:00Z",
+          "windows": [
+            {
+              "label": "load",
+              "used_percent": 12
+            },
+            {
+              "label": "disk",
+              "used_percent": 41,
+              "used": 41,
+              "limit": 100
+            }
+          ]
+        }
+      }
+    ],
+    "unmapped": ["grok", "codex"],
+    "head": 331
+  }
+}
+```
+
+```
+POST /call/Limits
+{"group":"builders"}
+
+{
+  "result": {
+    "limits": [
+      {
+        "kind": "claude",
+        "group": "builders",
+        "limits": {
+          "source": "aiquokka",
+          "provider": "Claude",
+          "asked_at": "2026-10-08T09:30:00Z",
+          "plan": "max",
+          "windows": [
+            {
+              "label": "5h",
+              "target_percent": 40,
+              "used_percent": 24,
+              "resets_at": "2026-10-08T09:30:00Z",
+              "used": 24,
+              "limit": 100
+            },
+            {
+              "label": "Weekly",
+              "used_percent": 100,
+              "resets_at": "2026-10-08T09:30:00Z"
+            },
+            {
+              "label": "Weekly Fable",
+              "model": "Fable",
+              "used_percent": 67,
+              "resets_at": "2026-10-08T09:30:00Z"
+            }
+          ]
+        },
+        "window": "Weekly",
+        "resets_at": "2026-10-08T09:30:00Z"
+      }
+    ],
+    "sources": [],
+    "unmapped": [],
+    "head": 331
+  }
+}
+```
+
+```
+POST /call/Limits
+{"kind":"credits","group":"builders"}
+
+{
+  "result": {
+    "limits": [],
+    "sources": [
+      {
+        "source": "credits",
+        "group": "builders",
+        "limits": {
+          "source": "credits",
+          "provider": "Credits",
+          "asked_at": "2026-10-08T09:30:00Z",
+          "plan": "team",
+          "windows": [
+            {
+              "label": "Monthly",
+              "target_percent": 60,
+              "used_percent": 100,
+              "resets_at": "2026-10-08T09:30:00Z",
+              "used": 500,
+              "limit": 500
+            },
+            {
+              "label": "Monthly Opus",
+              "model": "Opus",
+              "used_percent": 20,
+              "resets_at": "2026-10-08T09:30:00Z"
+            }
+          ]
+        },
+        "window": "Monthly",
+        "resets_at": "2026-10-08T09:30:00Z"
+      }
+    ],
+    "unmapped": [],
+    "head": 331
+  }
+}
+```
+
+| field of the result | type | |
+|---|---|---|
+| `limits` | array | one entry per provider the yard burns, or with `kind` or `group` the one asked for; empty when nothing was asked |
+| `limits[].provider` | string, may be absent | the provider; absent with `kind` or `group` |
+| `limits[].kind` | string, may be absent | the harness kind asked for, with `kind` or `group`; absent otherwise |
+| `limits[].group` | string, may be absent | the group whose login was read, with `group`; absent otherwise |
+| `limits[].kinds` | array of string, may be absent | the harness kinds burning the provider, each once; absent with `kind` or `group` |
+| `limits[].burned_by` | array of string, may be absent | who burns it: `group builders`, `crew member yardmaster`, `the yard's default`; absent with `kind` or `group` |
+| `limits[].limits` | object, may be absent | the provider's report; absent when nothing is known, and `limits_unknown` says why |
+| `limits[].limits.source` | string | the source of the yard that answered |
+| `limits[].limits.provider` | string | the name the provider gave itself |
+| `limits[].limits.asked_at` | time | when the source's command was run: an answer stands a minute, so a read within it is the same answer |
+| `limits[].limits.plan` | string, may be absent | the plan the provider names; absent where it names none |
+| `limits[].limits.windows` | array | the windows of the usage limit: five hours, a week |
+| `limits[].limits.windows[].label` | string | the provider's name for the window |
+| `limits[].limits.windows[].model` | string, may be absent | the one model the window counts for; absent on a window every model draws from |
+| `limits[].limits.windows[].target_percent` | number, may be absent | the share of the window that has passed; absent where the provider does not say |
+| `limits[].limits.windows[].used_percent` | number, may be absent | how far the window is used; absent where the provider does not say |
+| `limits[].limits.windows[].resets_at` | time, may be absent | when the window resets; absent where it is not known |
+| `limits[].limits.windows[].used` | number, may be absent | how much of the window is used, counted; absent where the provider does not count |
+| `limits[].limits.windows[].limit` | number, may be absent | how much the window holds, counted; absent where the provider does not count |
+| `limits[].window` | string, may be absent | the window that is used up and resets last, which an agent burning it waits for; absent while none is used up |
+| `limits[].resets_at` | time, may be absent | when that window resets; absent while none is used up or its reset is not known |
+| `limits[].limits_unknown` | string, may be absent | why nothing is known, in a line; absent when the report is there |
+| `sources` | array | one entry per source that answers for itself, or with `kind` naming one that one alone |
+| `sources[].source` | string | the source |
+| `sources[].group` | string, may be absent | the group whose login env the source was asked under, with `group`; absent otherwise |
+| `sources[].limits` | object, may be absent | the provider's report; absent when nothing is known, and `limits_unknown` says why |
+| `sources[].limits.source` | string | the source of the yard that answered |
+| `sources[].limits.provider` | string | the name the provider gave itself |
+| `sources[].limits.asked_at` | time | when the source's command was run: an answer stands a minute, so a read within it is the same answer |
+| `sources[].limits.plan` | string, may be absent | the plan the provider names; absent where it names none |
+| `sources[].limits.windows` | array | the windows of the usage limit: five hours, a week |
+| `sources[].limits.windows[].label` | string | the provider's name for the window |
+| `sources[].limits.windows[].model` | string, may be absent | the one model the window counts for; absent on a window every model draws from |
+| `sources[].limits.windows[].target_percent` | number, may be absent | the share of the window that has passed; absent where the provider does not say |
+| `sources[].limits.windows[].used_percent` | number, may be absent | how far the window is used; absent where the provider does not say |
+| `sources[].limits.windows[].resets_at` | time, may be absent | when the window resets; absent where it is not known |
+| `sources[].limits.windows[].used` | number, may be absent | how much of the window is used, counted; absent where the provider does not count |
+| `sources[].limits.windows[].limit` | number, may be absent | how much the window holds, counted; absent where the provider does not count |
+| `sources[].window` | string, may be absent | the window that is used up and resets last, which an agent burning it waits for; absent while none is used up |
+| `sources[].resets_at` | time, may be absent | when that window resets; absent while none is used up or its reset is not known |
+| `sources[].limits_unknown` | string, may be absent | why nothing is known, in a line; absent when the report is there |
+| `unmapped` | array of string | the kinds in use that no source resolves, each once; empty with `kind` or `group` |
+| `head` | number | the yard's head from before the read |
 
 <!-- /local -->
 

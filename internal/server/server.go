@@ -21,6 +21,7 @@ import (
 	"yardr.dev/yardr/internal/agents"
 	"yardr.dev/yardr/internal/config"
 	"yardr.dev/yardr/internal/hooks"
+	"yardr.dev/yardr/internal/limits"
 	"yardr.dev/yardr/internal/pack"
 	"yardr.dev/yardr/internal/peer"
 	"yardr.dev/yardr/internal/pprof"
@@ -282,7 +283,10 @@ func (r *runner) serve(ctx context.Context) (string, bool, error) {
 	// inflight counts handlers running, which Shutdown stops waiting for at
 	// its deadline and Close does not wait for at all.
 	var inflight sync.WaitGroup
-	h := r.handler(st, offer, streams)
+	// One limits reader for the socket and the listener, so a target's
+	// command runs at most once a minute whichever surface asks.
+	lim := limits.NewReader()
+	h := r.handler(st, offer, streams, lim)
 	counted := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		inflight.Add(1)
 		defer inflight.Done()
@@ -292,7 +296,7 @@ func (r *runner) serve(ctx context.Context) (string, bool, error) {
 	// Streams (events, wake) never finish on their own; end them when
 	// shutdown starts so it only waits for calls in flight.
 	srv.RegisterOnShutdown(stopStreams)
-	stopHooks := serveHooks(ctx, c, st, log)
+	stopHooks := serveHooks(ctx, c, st, log, lim)
 	// The preview supervisor: part of this server, holding its registry
 	// in the store, starting approved previews and carrying their
 	// traffic on its yard-side endpoint, served over a preview link
@@ -417,8 +421,8 @@ func (r *runner) settleHandlers(inflight *sync.WaitGroup) {
 
 // handler serves the store API, stamps replies with this build, and offers
 // a replace when a client of another build calls.
-func (r *runner) handler(st *store.Store, offer func(string) bool, streams context.Context) http.Handler {
-	h := rpc.Handler(st, r.log)
+func (r *runner) handler(st *store.Store, offer func(string) bool, streams context.Context, lim *limits.Reader) http.Handler {
+	h := rpc.HandlerLimits(st, r.log, lim)
 	if r.wrap != nil {
 		h = r.wrap(h)
 	}
@@ -484,7 +488,7 @@ func (r *runner) handler(st *store.Store, offer func(string) bool, streams conte
 // The function returned stops the listener and the link and has the
 // receivers log the refusals they had still counted (hooks.Receiver.Run,
 // rpc.UserServer.Run); it is called while the store is open.
-func serveHooks(ctx context.Context, c *config.Config, st *store.Store, log *slog.Logger) (stop func()) {
+func serveHooks(ctx context.Context, c *config.Config, st *store.Store, log *slog.Logger, lim *limits.Reader) (stop func()) {
 	l := hooks.Listener{Addr: c.HookAddr, From: hooks.FromVariable}
 	if l.Addr == "" {
 		all, err := st.Settings(ctx)
@@ -518,6 +522,8 @@ func serveHooks(ctx context.Context, c *config.Config, st *store.Store, log *slo
 	// A push registration voucher is signed with the yard's identity,
 	// read from its file for each one (rpc.SetIdentityKeyFile).
 	users.SetIdentityKeyFile(c.PeerKey())
+	// Its Limits call shares the socket's reader.
+	users.SetLimits(lim)
 	running, stopRunning := context.WithCancel(context.Background())
 	flushed := make(chan struct{})
 	go func() {

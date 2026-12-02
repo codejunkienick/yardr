@@ -315,6 +315,7 @@ var OperatorCalls = map[string][]string{
 	"DevicePairOpen":       {"user", "name", "actor"},
 	"DevicePairState":      {},
 	"DevicePairClose":      {"actor"},
+	"Limits":               {"kind", "group"},
 }
 
 // socketOnly are the calls of OperatorCalls the listener serves to no

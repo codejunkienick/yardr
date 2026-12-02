@@ -90,60 +90,42 @@ const linkRemoteAddr = "edge:0"
 // approval, the secret, the screen, the list and the filing are still
 // refused.
 func inTheClear(r *http.Request, name, router string, crosses, member, google bool) string {
-	// A sign-in code crosses the link plain or sealed, as the plain giving of
-	// one does (loginCode above): it is the same code, used once within
-	// minutes, and the operator's device reads it to type it.
-	if name == "LoginCode" {
+	switch name {
+	case "LoginCode":
+		// The operator's device can read the one-time sign-in code down
+		// the link, plain or sealed, under the same rule as giving it.
 		return teammatesInTheClear(r, router, "a sign-in code", "read it on the yard's machine.")
-	}
-	if name == "SourceGrants" {
+	case "SourceGrants":
 		return sourceGrantsInTheClear(r, router)
-	}
-	if name == "SessionScreen" {
+	case "SessionScreen":
 		return sessionScreenInTheClear(r, router)
-	}
-	if name == "Line" {
+	case "Line":
 		return lineInTheClear(r, router)
-	}
-	if name == "Teammates" {
+	case "Teammates":
 		return teammatesInTheClear(r, router, "the teammates list", "read it on the yard's machine.")
-	}
-	if name == "UninviteTeammate" {
+	case "UninviteTeammate":
 		return teammatesInTheClear(r, router, "filing a teammate's removal", "file it on the yard's machine.")
-	}
-	if name == "ProviderStep" {
+	case "ProviderStep":
 		return teammatesInTheClear(r, router, "a provider step", "file it on the yard's machine.")
-	}
-	if name == "IdentityHeldPayloads" {
+	case "IdentityHeldPayloads":
 		return teammatesInTheClear(r, router, "a mapping card's held messages", "read them on the yard's machine.")
-	}
-	if name == "HookPayload" {
+	case "HookPayload":
 		return teammatesInTheClear(r, router, "a webhook delivery's body", "read it on the yard's machine (`yardr hook show <seq>`).")
-	}
-	// Neither providers call carries a secret or approves anything, but the
-	// status holds the words of a failed limits command, which begin with its
-	// own argv: both are read over https or on the yard's machine, and down the
-	// link by a paired device of the operator, as a session's screen is.
-	if name == "Providers" {
+	case "Providers":
 		return teammatesInTheClear(r, router, "the providers board", "read it on the yard's machine.")
-	}
-	if name == "ProviderStatus" {
+	case "ProviderStatus":
+		// A failed limits command can include its argv in the report.
 		return teammatesInTheClear(r, router, "the providers' status", "read it on the yard's machine.")
-	}
-	// The groups and the routes hold no secret and approve nothing either, but
-	// a group's config holds a cmd, a prompt and an env file's path: both are
-	// read as a depot's line is, over https or on the yard's machine, and down
-	// the link by a paired device of the operator.
-	if name == "Groups" {
+	case "Limits":
+		return teammatesInTheClear(r, router, "the yard's limits", "read them on the yard's machine (`yardr limits`).")
+	case "Groups":
+		// A group's config can carry a command, a prompt and an env file's path.
 		return teammatesInTheClear(r, router, "the groups list", "read it on the yard's machine (`yardr group list`).")
-	}
-	if name == "Routes" {
+	case "Routes":
 		return teammatesInTheClear(r, router, "the routes list", "read it on the yard's machine (`yardr route list`).")
-	}
-	if name == "TelemetryShow" {
+	case "TelemetryShow":
 		return telemetryShowInTheClear(r, router)
-	}
-	if name == "TelemetrySet" {
+	case "TelemetrySet":
 		return telemetrySetInTheClear(r)
 	}
 	what, flag := "a secret", "--secret"

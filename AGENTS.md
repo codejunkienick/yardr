@@ -96,7 +96,9 @@ it lists every exported name with its comment, faster than grepping.
 - `hooks`: receives webhooks (GitHub, Linear, …), routes envelopes into
   yard events; declared-source notifiers live here too.
 - `limits`: what a harness subscription still carries, answered by the
-  operator's command through a yard source; no provider logic.
+  operator's command through a yard source; no provider logic. Its
+  Reader is the minute-coalesced snapshot: the daemon holds one, which
+  the `Limits` call on the socket and the listener and `/limits` share.
 - `mcp`: the yard as an MCP server for a person's own client: the tool
   contract (names, schemas, plain-words results) defined once, and the
   local stdio server (`yardr mcp`) as one adapter over it; the edge's

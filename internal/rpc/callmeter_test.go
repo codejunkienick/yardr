@@ -44,7 +44,7 @@ func TestDeviceCallsCountedByMethodAndDevice(t *testing.T) {
 	edgeCall(t, y.h, y.jo, "UserAsks", `{}`)
 	// The socket's call is served and not counted: the table holds
 	// jo's two Bead calls and no third.
-	sock := handler(y.st, y.u.log, StreamWriteTimeout)
+	sock := handler(y.st, y.u.log, StreamWriteTimeout, nil)
 	req := httptest.NewRequest(http.MethodPost, "/call/Bead", strings.NewReader(`["yd-crm"]`))
 	w := httptest.NewRecorder()
 	sock.ServeHTTP(w, req)
