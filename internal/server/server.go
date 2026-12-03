@@ -169,7 +169,11 @@ func (r *runner) serve(ctx context.Context) (string, bool, error) {
 	// How the operator's SessionScreen reads a pane's screen: herdr, as
 	// the runner builds it, with the store to follow the yard's herdr
 	// session setting on every read.
-	st.SetPaneReader(&herdr.Herdr{Bin: "herdr", WorktreeRoot: c.Worktrees(), YardHome: c.Home, Store: st})
+	runner := &herdr.Herdr{Bin: "herdr", WorktreeRoot: c.Worktrees(), YardHome: c.Home, Store: st}
+	st.SetPaneReader(runner)
+	// The same herdr soft-interrupts an agent for InterruptSession, behind
+	// the pane ownership fence.
+	st.SetInterrupter(runner)
 	// How TelemetryShow and TelemetrySet turn the switch and preview the
 	// next request: the CLI's own functions, on this home's state file.
 	st.SetTelemetrySwitch(telemetry.Switch{})

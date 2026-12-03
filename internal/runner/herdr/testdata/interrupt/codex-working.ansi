@@ -1,0 +1,24 @@
+sh-5.3$ env -u XDG_CONFIG_HOME codex
+
+  [0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.172.0)[0m
+     [0m[2m/tmp/ip.dCWjI2/w[0m
+
+[0m[2m  To get started, describe a task or try one of these commands:[0m
+
+  /init[0m[2m - create an AGENTS.md file with instructions for Codex[0m
+  /status[0m[2m - show current session configuration[0m
+  /permissions[0m[2m - choose what Codex is allowed to do[0m
+  /model[0m[2m - choose what model and reasoning effort to use[0m
+  /review[0m[2m - review any changes and find issues[0m
+
+
+[0m[1m[2m[38;2;238;238;238m[48;2;68;68;68m› [0m[38;2;238;238;238m[48;2;68;68;68mWrite a 3000-word story about a lighthouse keeper, directly in your reply. No tools.[0m[48;2;68;68;68m                                 [0m
+
+ 
+[0m[1m[38;2;128;128;128m•[0m [0m[2mWorking[0m [0m[2m(3s • [0m[1mesc[0m[2m to interrupt)[0m
+ 
+ 
+[0m[1m›[0m [0m[2mAsk Codex to do anything[0m
+ 
+  [0m[38;2;155;192;129m/tmp/ip.dCWjI2/w[0m · [0m[38;2;224;192;134mContext 0% used[0m
+  [0m[1m←[0m for agents · [0m[1m?[0m for shortcuts                                                             ⚠ [0m[38;2;196;167;103m3 warnings[0m · [0m[1mf2[0m to view

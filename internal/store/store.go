@@ -217,8 +217,11 @@ type Store struct {
 	// runask_list.go); nil where no server owns the store.
 	presetReader PresetReader
 	// paneReader reads a pane's visible screen for SessionScreen
-	// (SetPaneReader, routing.go); nil where no server owns the store.
+	// (SetPaneReader, sessionpane.go); nil where no server owns the store.
 	paneReader PaneReader
+	// interrupter soft-interrupts an agent for InterruptSession
+	// (SetInterrupter, sessionpane.go); nil where no server owns the store.
+	interrupter Interrupter
 	// heldFetch fetches the files of a delivery a mapping card's answer
 	// released, for the process that owns the store (SetHeldFilesFetch,
 	// held.go); nil where no receiver owns the store, and a release then

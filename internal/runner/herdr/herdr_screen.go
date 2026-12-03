@@ -647,6 +647,11 @@ func isRule(line string) bool {
 // numbers after 38, 48 and 58 are a colour's, so a 2 among them
 // (`38;2;r;g;b`, `38;5;2`) is not the attribute.
 func unstyled(styled string, hints []string) (plain, typed []string) {
+	return unstyledBy(styled, func(faint bool, fg string) bool { return faint || slices.Contains(hints, fg) })
+}
+
+// unstyledBy blanks characters in the second copy according to their style.
+func unstyledBy(styled string, blank func(faint bool, fg string) bool) (plain, typed []string) {
 	var p, t strings.Builder
 	faint := false
 	fg := ""
@@ -686,7 +691,7 @@ func unstyled(styled string, hints []string) (plain, typed []string) {
 			i++ // a two-character escape
 		default:
 			p.WriteRune(r)
-			if faint || slices.Contains(hints, fg) {
+			if blank(faint, fg) {
 				r = ' '
 			}
 			t.WriteRune(r)

@@ -72,7 +72,7 @@ which only a person or a crew member does. An advance along the edge
 `done-safe` takes is held to the depot's security paths as the outcome is. Every call this page names is read or agent but those of
 [`OperatorCalls`](#over-the-network), which are admin, all but
 `SourceGrants`, which is read on the socket and the operator's on the
-listener, `SessionScreen`, `Line`, `Prime`, `Teammates`, `TelemetryShow`,
+listener, `SessionScreen`, `InterruptSession`, `Line`, `Prime`, `Teammates`, `TelemetryShow`,
 `TelemetrySet`, `DevicePairState` and `DevicePairClose`, whose socket class
 is operator,
 and `UninviteTeammate`, whose socket class
@@ -1478,8 +1478,9 @@ control uses the separate `web` link and the JWT-authenticated view, acting
 as the mapped yard user. Every
 other call is served wherever it comes from, as before. The three that
 open, read and end a pairing, `DevicePairOpen`, `DevicePairState` and
-`DevicePairClose`, and `Prime`, which reads a crew member's role and a
-depot's rules, are the socket's alone: the listener answers each as a
+`DevicePairClose`, `Prime`, which reads a crew member's role and a
+depot's rules, and `InterruptSession`, which presses a key in an agent's pane,
+are the socket's alone: the listener answers each as a
 method the yard does not have, to a device of the operator too, so the
 rule above has no request of theirs to hold.
 
@@ -8771,6 +8772,29 @@ POST /call/SessionScreen
 | field of the result | type | |
 |---|---|---|
 | `screen` | string | the pane's visible screen, with the terminal's ANSI styling |
+
+### `InterruptSession`
+
+Soft-cancels the turn of a running agent: presses Escape once in its pane, through the runner, and never ends the pane or the process. `session` is a session id, the herdr agent name of a live session, or a crew member's name, as for [`SessionScreen`](#sessionscreen); a crew member's name is its line session, else its one live conversation session (several are refused, naming their agents). It is refused, with nothing sent, for a session that is not running, one with no pane, a yard whose server has no runner to send with, a pane that is no longer the session's (the herdr session or shell recorded for it is not the pane's now, checked before the read and again at the key, so a reused pane gets none), an agent a fresh read does not show working, and a harness other than `claude`, `codex` and `agy`. A reply says the key was sent, not that the turn has ended: read the session's screen or status for that. It is the operator's alone, on the socket alone: refused from every agent's pane, a crew member's included, and not served on the listener.
+
+| argument | type | |
+|---|---|---|
+| `session` | string | a session id, a live session's herdr agent name, or a crew member's name |
+
+```
+POST /call/InterruptSession
+{"session":"yardmaster"}
+
+{
+  "result": {
+    "sent": true
+  }
+}
+```
+
+| field of the result | type | |
+|---|---|---|
+| `sent` | bool | `true`: the interrupt key was sent; a call that sends none is an error |
 
 ### `Providers`
 

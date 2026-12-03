@@ -1289,6 +1289,17 @@ var apiOperatorCalls = []apiCall{
 		},
 	},
 	{
+		method: "InterruptSession",
+		says:   "Soft-cancels the turn of a running agent: presses Escape once in its pane, through the runner, and never ends the pane or the process. `session` is a session id, the herdr agent name of a live session, or a crew member's name, as for [`SessionScreen`](#sessionscreen); a crew member's name is its line session, else its one live conversation session (several are refused, naming their agents). It is refused, with nothing sent, for a session that is not running, one with no pane, a yard whose server has no runner to send with, a pane that is no longer the session's (the herdr session or shell recorded for it is not the pane's now, checked before the read and again at the key, so a reused pane gets none), an agent a fresh read does not show working, and a harness other than `claude`, `codex` and `agy`. A reply says the key was sent, not that the turn has ended: read the session's screen or status for that. It is the operator's alone, on the socket alone: refused from every agent's pane, a crew member's included, and not served on the listener.",
+		args: []field{
+			{"session", "string", "a session id, a live session's herdr agent name, or a crew member's name"},
+		},
+		requests: []string{`{"session":"yardmaster"}`},
+		fields: []field{
+			{"sent", "bool", "`true`: the interrupt key was sent; a call that sends none is an error"},
+		},
+	},
+	{
 		method:   "Providers",
 		says:     "Lists the yard's harness kinds in display order with where each is used, and the maker of each provider word the yard's sources map a kind to. One row names the kind, label and provider (its maker), whether a herdr group or crew member runs it, the groups and crew members on it with each one's model (empty when the harness's own default applies) and the provider it burns, and the installed agent's available models. Model listers run only for kinds in use, concurrently, under the lister's 20-second bound. A kind not in use has no models and `models_unknown` is `not in use`; a kind in use has no lister or a failing lister names that result in `models_unknown`. It changes nothing. It is the operator's to read: on the socket the operator's alone, and on the listener there for a device of the operator and for no other caller.",
 		requests: []string{`{}`},
@@ -2235,6 +2246,14 @@ func apiYardStore(t *testing.T) (string, *store.Store) {
 // apiDevice is the device jo has in the yard of the doc.
 const apiDevice = "phone"
 
+// apiInterrupter is the runner of the yard of the doc: it presses the key
+// of every pane it is asked about.
+type apiInterrupter struct{}
+
+func (apiInterrupter) InterruptAgent(context.Context, map[string]any) (bool, error) {
+	return true, nil
+}
+
 // apiPaneReader is the pane reader of the yard of the doc: every pane
 // shows screen.
 type apiPaneReader string
@@ -2287,6 +2306,7 @@ func apiStore(t *testing.T) (*store.Store, string) {
 	must(st.CrewStatus(ctx, "yardmaster", "working"))
 	// What SessionScreen answers with: the yardmaster's pane, styled.
 	st.SetPaneReader(apiPaneReader("\x1b[1mYardr yardmaster\x1b[0m\n❯ "))
+	st.SetInterrupter(apiInterrupter{})
 	// What TelemetryShow and TelemetrySet answer with: the CLI's own
 	// switch, on a consent granted today, so the batch holds the
 	// sending-day snapshot and the running crew alone. The install id is
@@ -4084,6 +4104,8 @@ func TestCallByName(t *testing.T) {
 		{"Sessions", `{"all":true}`, `{"error":{"code":"error","message":"arguments: Sessions takes them as a JSON array: only the calls docs/api.md names take them by name"}}`},
 		{"Sessions", `[true]`, `{"result":`},
 		{"SessionScreen", `{"session":"yardmaster"}`, `"screen":"\u001b[1mYardr yardmaster\u001b[0m\n❯ "`},
+		{"InterruptSession", `{"session":"yardmaster"}`, `"sent":true`},
+		{"InterruptSession", `["yardmaster"]`, `"sent":true`},
 		{"Line", `{"depot":"yard"}`, `"source":"store"`},
 		{"Prime", `{"crew":"yardmaster"}`, `"memories":[]`},
 		// An argument a later build added is one a client of before leaves
