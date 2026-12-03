@@ -162,6 +162,7 @@ type Preview struct {
 	Proposer    string           `json:"proposer,omitempty"`
 	ProposedAt  time.Time        `json:"proposed_at"`
 	Approval    *PreviewApproval `json:"approval,omitempty"`
+	Withdrawn   int              `json:"withdrawn,omitempty"` // approvals taken back, each a new PreviewRevision
 
 	PID           int        `json:"pid,omitempty"`
 	StartedAt     *time.Time `json:"started_at,omitempty"`
@@ -385,16 +386,15 @@ func expectedPreview(ctx context.Context, p *Preview) error {
 	return nil
 }
 
-// PreviewRevision names the proposal p: the form and tree to approve, when
-// it was proposed, and its state and approval. A read before any of them
-// changed names another.
+// PreviewRevision names proposal p by its form, tree, proposal, withdrawals,
+// state and approval: a read before any of them changed names another.
 func PreviewRevision(p Preview) string {
 	var by string
 	if p.Approval != nil {
 		by = p.Approval.By + p.Approval.At.UTC().Format(time.RFC3339Nano)
 	}
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%d\x00%s\x00%t\x00%s\x00%s\x00%s", p.Command, p.Dir, p.Port,
-		p.Commit, p.Dirty, p.ProposedAt.UTC().Format(time.RFC3339Nano), p.State, by))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%d\x00%s\x00%t\x00%s\x00%d\x00%s\x00%s", p.Command, p.Dir, p.Port,
+		p.Commit, p.Dirty, p.ProposedAt.UTC().Format(time.RFC3339Nano), p.Withdrawn, p.State, by))
 	return hex.EncodeToString(sum[:8])
 }
 
@@ -663,12 +663,12 @@ func (s *Store) CheckPreviewTree(ctx context.Context, app string) error {
 
 // takeBackPreviewApproval returns p to a pending proposal because its
 // depot tree reads commit and dirty now, and its approval was given on
-// another: the approval is gone, the card shows the tree the person
-// would now approve, and the detail says why.
+// another: the approval is gone, the card shows the tree to approve now
+// under a revision no earlier read named, and the detail says why.
 func takeBackPreviewApproval(w *wtx, p *Preview, actor, commit string, dirty bool) error {
 	p.Approval = nil
 	p.State, p.StateDetail = PreviewPending, PreviewTreeChangedDetail
-	p.Commit, p.Dirty = commit, dirty
+	p.Commit, p.Dirty, p.Withdrawn = commit, dirty, p.Withdrawn+1
 	if err := put(w.Tx, bPreviews, p.App, p); err != nil {
 		return err
 	}
