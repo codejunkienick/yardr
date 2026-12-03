@@ -1,0 +1,40 @@
+
+[0m[38;2;215;119;87m ▐[0m[38;2;215;119;87m[48;2;0;0;0m▛███▛█   [0m[1mClaude Code [0m[38;2;153;153;153mv2.1.332[0m
+[0m[38;2;215;119;87m▝▜[0m[38;2;215;119;87m[48;2;0;0;0m█████[0m[38;2;215;119;87m█▀  [0m[38;2;153;153;153mHaiku 5.5 · Claude Team[0m
+[0m[38;2;215;119;87m ▝▝   ▝▝   [0m[38;2;153;153;153m/tmp/ip.dCWjI2/w[0m
+
+
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mRun this shell command: sleep 90 && echo FIRST_DONE. Reply with ONLY FIRST_DONE when it finishes.[0m[48;2;55;55;55m                    [0m
+
+  [0m[38;2;153;153;153mRan [0m[1m[38;2;153;153;153m1[0m[38;2;153;153;153m shell command · [0m[38;2;255;107;128m1 failed[0m[38;2;153;153;153m [0m
+
+[0m[38;2;255;255;255m● [0mThe harness blocks a foreground [0m[38;2;177;185;249msleep 90[0m, so I'll run the same command in the background.
+
+  [0m[38;2;153;153;153mRan [0m[1m[38;2;153;153;153m1[0m[38;2;153;153;153m shell command [0m
+
+[0m[38;2;255;255;255m● [0mThe foreground [0m[38;2;177;185;249msleep 90 [0mwas blocked by the harness, so I started it as a background command instead. I'll reply with
+  FIRST_DONE once it finishes.
+
+[0m[38;2;153;153;153m✻ Baked for 4s · done 3:45 PM[0m
+
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mWrite a 3000-word story about a lighthouse keeper, directly in your reply. No tools.[0m[48;2;55;55;55m                                 [0m
+
+[0m[38;2;255;255;255m● [0m[1m[3m[4mThe Keeping of Skerry Light[0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;153;153;153m❯ [0m[7m [0m
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;255;193;7m⏵⏵ auto mode on[0m[38;2;153;153;153m · [0m[38;2;0;204;204m1 shell[0m[38;2;153;153;153m · esc to interrupt · ← 1 agent · ↓ to manage[0m

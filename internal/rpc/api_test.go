@@ -1099,7 +1099,7 @@ var apiDeviceChannelKey = func() string {
 // apiOperatorCalls are the calls of the doc that OperatorCalls names:
 // documented and held to the server as apiCalls are, on the socket and on
 // the listener, where the device of the doc is the operator's. The
-// socket's own four (socketOnly) are held on the socket alone: on the
+// socket-only calls (socketOnly) are held on the socket alone: on the
 // listener the device half is refused each as a method the yard does not
 // have (networkRefusal).
 var apiOperatorCalls = []apiCall{
@@ -1216,6 +1216,17 @@ var apiOperatorCalls = []apiCall{
 		requests: []string{`{"session":"yardmaster"}`},
 		fields: []field{
 			{"screen", "string", "the pane's visible screen, with the terminal's ANSI styling"},
+		},
+	},
+	{
+		method: "InterruptSession",
+		says:   "Soft-cancels the turn of a running agent: presses Escape once in its pane, through the runner, and never ends the pane or the process. `session` is a session id, the herdr agent name of a live session, or a crew member's name, as for [`SessionScreen`](#sessionscreen); a crew member's name is its line session, else its one live conversation session (several are refused, naming their agents). It is refused, with nothing sent, for a session that is not running, one with no pane, a yard whose server has no runner to send with, a pane that is no longer the session's (the herdr session or shell recorded for it is not the pane's now, checked before the read and again at the key, so a reused pane gets none), an agent a fresh read does not show working, and a harness other than `claude`, `codex` and `agy`. A reply says the key was sent, not that the turn has ended: read the session's screen or status for that. It is the operator's alone, on the socket alone: refused from every agent's pane, a crew member's included, and not served on the listener.",
+		args: []field{
+			{"session", "string", "a session id, a live session's herdr agent name, or a crew member's name"},
+		},
+		requests: []string{`{"session":"yardmaster"}`},
+		fields: []field{
+			{"sent", "bool", "`true`: the interrupt key was sent; a call that sends none is an error"},
 		},
 	},
 	{
@@ -2165,6 +2176,14 @@ func apiYardStore(t *testing.T) (string, *store.Store) {
 // apiDevice is the device jo has in the yard of the doc.
 const apiDevice = "phone"
 
+// apiInterrupter is the runner of the yard of the doc: it presses the key
+// of every pane it is asked about.
+type apiInterrupter struct{}
+
+func (apiInterrupter) InterruptAgent(context.Context, map[string]any) (bool, error) {
+	return true, nil
+}
+
 // apiPaneReader is the pane reader of the yard of the doc: every pane
 // shows screen.
 type apiPaneReader string
@@ -2217,6 +2236,7 @@ func apiStore(t *testing.T) (*store.Store, string) {
 	must(st.CrewStatus(ctx, "yardmaster", "working"))
 	// What SessionScreen answers with: the yardmaster's pane, styled.
 	st.SetPaneReader(apiPaneReader("\x1b[1mYardr yardmaster\x1b[0m\n❯ "))
+	st.SetInterrupter(apiInterrupter{})
 	// What TelemetryShow and TelemetrySet answer with: the CLI's own
 	// switch, on a consent granted today, so the batch holds the
 	// sending-day snapshot and the running crew alone. The install id is
@@ -3449,7 +3469,7 @@ type apiRun struct {
 }
 
 // networkRefusal is the refusal the listener answers for a request of
-// method: the socket's own four are no method at all to a device, the
+// method: the socket-only calls are no method at all to a device, the
 // operator's included. ok is false where the network replays the call as
 // the doc shows it, every approval among them.
 func networkRefusal(method string) (want string, ok bool) {
@@ -3802,8 +3822,8 @@ func callsAreTheDocs(t *testing.T, list string, Calls map[string][]string, apiCa
 
 // The doc's "TLS is yours, and the client's rule" section names every call
 // the listener holds to the in-the-clear rule, which is every call of
-// OperatorCalls but the socket's own four: UserServer.call holds each of
-// the rest through inTheClear, and answers the four as no method at all
+// OperatorCalls but the socket-only calls: UserServer.call holds each of
+// the rest through inTheClear, and answers them as no method at all
 // before any such rule. The section is hand-written prose, held here by
 // presence alone: a future operator call the section does not name fails,
 // so the section is updated with the call. A call named only to contrast
@@ -3969,6 +3989,8 @@ func TestCallByName(t *testing.T) {
 		{"Sessions", `{"all":true}`, `{"error":{"code":"error","message":"arguments: Sessions takes them as a JSON array: only the calls docs/api.md names take them by name"}}`},
 		{"Sessions", `[true]`, `{"result":`},
 		{"SessionScreen", `{"session":"yardmaster"}`, `"screen":"\u001b[1mYardr yardmaster\u001b[0m\n❯ "`},
+		{"InterruptSession", `{"session":"yardmaster"}`, `"sent":true`},
+		{"InterruptSession", `["yardmaster"]`, `"sent":true`},
 		{"Line", `{"depot":"yard"}`, `"source":"store"`},
 		{"Prime", `{"crew":"yardmaster"}`, `"memories":[]`},
 		// An argument a later build added is one a client of before leaves

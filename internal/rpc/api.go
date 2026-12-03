@@ -276,6 +276,7 @@ var OperatorCalls = map[string][]string{
 	"ApproveAsk":           {"bead", "ask", "actor", "weighed", "values"},
 	"SourceGrants":         {"source"},
 	"SessionScreen":        {"session"},
+	"InterruptSession":     {"session"},
 	"Line":                 {"depot"},
 	"Groups":               {},
 	"Routes":               {},
@@ -308,10 +309,11 @@ var OperatorCalls = map[string][]string{
 // listener. The link from the edge is served with the listener's mux, so
 // down it they are answered as not there too.
 var socketOnly = map[string]bool{
-	"DevicePairOpen":  true,
-	"DevicePairState": true,
-	"DevicePairClose": true,
-	"Prime":           true,
+	"DevicePairOpen":   true,
+	"DevicePairState":  true,
+	"DevicePairClose":  true,
+	"Prime":            true,
+	"InterruptSession": true,
 }
 
 func isOperatorCall(method string) bool {

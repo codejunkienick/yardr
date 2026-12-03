@@ -55,10 +55,10 @@ import (
 //     Calls of OperatorCalls not in socketOnly are there for operator
 //     devices (operatorCall). GiveSecret and ApproveAsk also have narrow
 //     paths for a user's own secret and pairing approval
-//     (ownSecret, ownPairApproval). The four socket-only calls,
-//     DevicePairOpen, DevicePairState, DevicePairClose and Prime, are not
-//     served to a device (socketOnly): none opens a pairing or reads
-//     a role;
+//     (ownSecret, ownPairApproval). Calls in socketOnly are unavailable
+//     to every device. Opening, reading and closing a pairing, reading a
+//     crew role with Prime, and pressing Escape in an agent pane with
+//     InterruptSession all require the local socket;
 //   - every call is made as the user the credential resolves to (asUser);
 //   - Settings answers the keys of the store's device settings and no
 //     other, and the stream carries the value of a setting_changed for
@@ -828,7 +828,7 @@ func (u *UserServer) Run(ctx context.Context) {
 // may make it here: c is a device of an operator of the yard, whose user's
 // role is store.RoleOperator (isOperator). Anyone else is
 // answered as for a method the yard does not have, so the listener is for
-// them what it was before it served the call. The socket's own four
+// them what it was before it served the call. The socket-only calls
 // (socketOnly) are answered so to every device, an operator's included.
 //
 // On the socket the store holds such a call to two things (maySource): the
