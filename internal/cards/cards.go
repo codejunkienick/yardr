@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"yardr.dev/yardr/internal/store"
@@ -207,6 +208,9 @@ type CardActionResult struct {
 	Moved        *store.MovedBead        `json:"moved,omitempty"`
 	Preview      *store.Preview          `json:"preview,omitempty"`
 }
+
+// acting makes ActCard's read of a card and its write one step.
+var acting sync.Mutex
 
 // Source is where the cards are read and written, and the door's rule.
 type Source struct {
@@ -812,7 +816,9 @@ func deriveCard(c *Card) {
 // and decline are guarded again in their own write (the turn and held
 // count), and a move by its revision; an approval, a giving, a take-back and
 // a preview's decision are guarded by this read, and their write refuses
-// what is no longer open.
+// what is no longer open. ActCard's read and write are made one at a time
+// (acting), so two cards' actions never act from one read; a write by
+// another call in between is not held off.
 func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*CardActionResult, error) {
 	if actor == "" {
 		return nil, errors.New("actor: who acts is required")
@@ -828,6 +834,8 @@ func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*Car
 	if err := r.allow(method); err != nil {
 		return nil, err
 	}
+	acting.Lock()
+	defer acting.Unlock()
 	c, err := r.card(req.ID)
 	if err != nil {
 		return nil, err
@@ -863,6 +871,9 @@ func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*Car
 				return nil, stale("held", strconv.Itoa(held), strconv.Itoa(*c.Held))
 			}
 		}
+	}
+	if c.State != store.AskOpen.String() && !slices.ContainsFunc(c.Actions, func(a CardActionSpec) bool { return a.Action == req.Action }) {
+		return nil, fmt.Errorf("card %s is %s now: read it again: %w", c.ID, c.State, store.ErrConflict)
 	}
 	if !slices.ContainsFunc(c.Actions, func(a CardActionSpec) bool { return a.Action == req.Action }) {
 		return nil, fmt.Errorf("card %s does not offer %s to %s", c.ID, req.Action, actor)

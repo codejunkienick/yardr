@@ -339,8 +339,8 @@ func TestActCardTakesTheBridgesRequests(t *testing.T) {
 	if res, err := actCard(c, cards.CardAction{ID: "preview:docs", Action: "refuse_preview"}, "jo"); err != nil || res.State != "declined" {
 		t.Fatalf("refusing a preview with no revision = %+v, %v", res, err)
 	}
-	if _, err := actCard(c, cards.CardAction{ID: "preview:site", Action: "approve_preview"}, "jo"); err == nil || !strings.Contains(err.Error(), "does not offer") {
-		t.Fatalf("approving a decided preview again = %v, want refused", err)
+	if _, err := actCard(c, cards.CardAction{ID: "preview:site", Action: "approve_preview"}, "jo"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("approving a decided preview again = %v, want a conflict", err)
 	}
 
 	id := fmt.Sprintf("ask:%s:%d", bead, seq)
@@ -419,5 +419,64 @@ func TestCardsOfferWhatTheirWritesTake(t *testing.T) {
 	}
 	if res, err := actCard(y.c, cards.CardAction{ID: id, Action: "pick", Turn: intp(0), Option: 1}, "ada"); err != nil || res.State != "answered" {
 		t.Fatalf("ada's pick on the fallback card = %+v, %v", res, err)
+	}
+}
+
+// Two actions on one card at once act one at a time: of simultaneous
+// approvals of a preview from one read, one approves and the rest are
+// conflicts; a put-aside and an approval of a run card from one turn make
+// one of them, and the other is a conflict.
+func TestActCardActsOnceFromOneRead(t *testing.T) {
+	y := newCardYard(t)
+	p, err := getCard(y.c, "preview:site", "jo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	race := func(reqs []cards.CardAction, actor string) (ok []string) {
+		t.Helper()
+		type result struct {
+			action string
+			err    error
+		}
+		out := make(chan result, len(reqs))
+		for _, req := range reqs {
+			go func() {
+				_, err := actCard(y.c, req, actor)
+				out <- result{req.Action, err}
+			}()
+		}
+		for range reqs {
+			r := <-out
+			if r.err == nil {
+				ok = append(ok, r.action)
+			} else if !errors.Is(r.err, store.ErrConflict) {
+				t.Fatalf("%s = %v, want done or a conflict", r.action, r.err)
+			}
+		}
+		return ok
+	}
+	if _, err := y.st.PutCrew(context.Background(), store.CrewMember{Name: "yardmaster", Runner: "herdr"}, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	approvals := slices.Repeat([]cards.CardAction{{ID: p.ID, Action: "approve_preview", Revision: p.Revision}}, 8)
+	if ok := race(approvals, "jo"); len(ok) != 1 {
+		t.Fatalf("eight approvals of one preview from one read made %d, want 1", len(ok))
+	}
+	for i := range 4 {
+		seq := pairAsk(t, y.st, y.bead, "ada", fmt.Sprintf("watch%d", i), "ada")
+		id := fmt.Sprintf("ask:%s:%d", y.bead, seq)
+		ok := race([]cards.CardAction{{ID: id, Action: "defer", Turn: intp(0)}, {ID: id, Action: "approve", Turn: intp(0), Weighed: true}}, "ada")
+		if len(ok) != 1 {
+			t.Fatalf("a put-aside and an approval from turn 0 made %v, want one", ok)
+		}
+		if a := y.ask(t, seq); (ok[0] == "defer") != (a.State == store.AskAside.String()) {
+			t.Fatalf("after %s alone the card is %s", ok[0], a.State)
+		}
+		// The yard has one pairing open at a time.
+		if ok[0] == "approve" {
+			if _, err := y.st.DevicePairClose(context.Background(), "jo"); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
