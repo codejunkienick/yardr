@@ -584,12 +584,20 @@ func (r *reader) askActions(c *Card) []CardActionSpec {
 		act, obj.Does = store.ActAnswerIdentityAsk, "maps a sender"
 	}
 	weighed := store.Weighty(c.Weight)
-	if r.Store.May(r.ctx, r.actor, act, obj) == nil {
+	may := r.Store.May(r.ctx, r.actor, act, obj) == nil
+	if c.Kind == cardStageAsk {
+		may = r.mayAnswerStage(c)
+	}
+	if may {
 		var approve *CardActionSpec
 		switch c.Kind {
 		case cardRun:
-			own := c.Run != nil && store.IsDevicePairRun(c.Run.Argv) && c.Run.Argv[3] == c.To
-			approve = &CardActionSpec{Action: "approve", Label: "Approve", RequiresWeighed: weighed, OperatorOnly: !own}
+			// Whoever else may approve is the command's row's to say, which
+			// a card cannot read: the one asked may, whatever the row
+			// (ApproveAsk's ActApproveRun, ActApproveOwn, ActApproveSole).
+			if r.Store.May(r.ctx, r.actor, store.ActApproveSole, store.Object{Kind: store.KindAsk, Name: c.Bead, Seq: c.Ask, To: c.To, Whose: c.To}) == nil {
+				approve = &CardActionSpec{Action: "approve", Label: "Approve", RequiresWeighed: weighed}
+			}
 		case cardDepotPush:
 			approve = &CardActionSpec{Action: "approve", Label: "Approve", RequiresWeighed: weighed, OperatorOnly: true}
 		case cardSetup:
@@ -599,8 +607,8 @@ func (r *reader) askActions(c *Card) []CardActionSpec {
 			approve = &CardActionSpec{Action: "give_secret", Label: "Give", RequiresWeighed: weighed, OperatorOnly: !own}
 		}
 		switch {
-		case approve != nil:
-			if !approve.OperatorOnly || r.operator {
+		case approve != nil || c.Kind == cardRun:
+			if approve != nil && (!approve.OperatorOnly || r.operator) {
 				out = r.offer(out, *approve)
 			}
 		case len(c.Options) > 0:
@@ -620,6 +628,48 @@ func (r *reader) askActions(c *Card) []CardActionSpec {
 		out = r.offer(out, CardActionSpec{Action: "take_back", Label: "Take back", RequiresWords: true})
 	}
 	return out
+}
+
+// mayAnswerStage is the stage write's rule (store.ActAnswerStageAsk) as a
+// card reads it: anyone where the stage's group has no members, a member,
+// a name the links trust as one, and the addressee of a card the yard put
+// to the operator as fallback. A bead's agent is held off by the door.
+func (r *reader) mayAnswerStage(c *Card) bool {
+	b, err := r.Store.GetBead(r.ctx, c.Bead)
+	if err != nil {
+		return false
+	}
+	name := ""
+	if b.Group != nil {
+		name = *b.Group
+	} else {
+		routes, err := r.Store.Routes(r.ctx)
+		groups, gerr := r.Store.Groups(r.ctx)
+		settings, serr := r.Store.Settings(r.ctx)
+		if err != nil || gerr != nil || serr != nil {
+			return false
+		}
+		byName := map[string]store.Group{}
+		for _, g := range groups {
+			byName[g.Name] = g
+		}
+		if rt := store.MatchRoute(routes, *b, settings[store.OperatorSetting], byName); rt != nil {
+			name = rt.Worker()
+		}
+	}
+	var g *store.Group
+	if name != "" {
+		if g, err = r.Store.GetGroup(r.ctx, name); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return false
+		}
+	}
+	fallback := r.storedAsk(c.Bead, c.Ask).Fallback
+	if g == nil || len(g.Members) == 0 || slices.Contains(g.Members, r.actor) || fallback && r.actor == c.To {
+		return true
+	}
+	peers, err := r.Store.Peers(r.ctx)
+	as, ok := store.TrustedAs(peers)[r.actor]
+	return err == nil && ok && (slices.Contains(g.Members, as) || fallback && as == c.To)
 }
 
 // fresh is r with nothing read yet, for a read after a write.
@@ -788,10 +838,12 @@ func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*Car
 	turn, held := 0, 0
 	switch c.Kind {
 	case cardMove, cardPreview:
-		if req.Revision == "" {
+		// A preview's decision may name no revision: its guard is then the
+		// card's being open, which offering the action says.
+		if req.Revision == "" && c.Kind == cardMove {
 			return nil, errors.New("revision: the card's revision is required")
 		}
-		if req.Revision != c.Revision {
+		if req.Revision != "" && req.Revision != c.Revision {
 			return nil, stale("revision", req.Revision, c.Revision)
 		}
 	default:
@@ -801,7 +853,9 @@ func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*Car
 		if turn = *req.Turn; turn != c.Turn {
 			return nil, stale("turn", strconv.Itoa(turn), strconv.Itoa(c.Turn))
 		}
-		if c.Held != nil {
+		// The held count guards what a mapping card's pick delivers and
+		// its decline drops, as their writes do (DeclineAskExpected).
+		if c.Held != nil && (req.Action == "pick" || req.Action == "decline") {
 			if req.Held == nil {
 				return nil, errors.New("held: the card's held count is required")
 			}

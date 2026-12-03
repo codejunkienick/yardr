@@ -317,3 +317,107 @@ func TestCardsOverTheNetwork(t *testing.T) {
 		t.Fatalf("jo's device picking = %s", got)
 	}
 }
+
+// The requests Telegram's buttons send are taken: a preview's decision with
+// no revision, and a mapping card's put-aside and take-back with no held
+// count, which only its pick and decline name.
+func TestActCardTakesTheBridgesRequests(t *testing.T) {
+	ctx := context.Background()
+	y := newTurnYard(t)
+	bead, seq, _ := heldCard(t, y.st)
+	for app, port := range map[string]int{"site": 4000, "docs": 4001} {
+		if _, err := y.st.ProposePreview(ctx, store.NewPreview{App: app, Command: "npm run dev", Dir: t.TempDir(), Port: port}, "jo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sock := socket(t)
+	serve(t, sock, Handler(y.st, nil).ServeHTTP)
+	c := NewClient(sock)
+	if res, err := actCard(c, cards.CardAction{ID: "preview:site", Action: "approve_preview"}, "jo"); err != nil || res.State != "answered" {
+		t.Fatalf("approving a preview with no revision = %+v, %v", res, err)
+	}
+	if res, err := actCard(c, cards.CardAction{ID: "preview:docs", Action: "refuse_preview"}, "jo"); err != nil || res.State != "declined" {
+		t.Fatalf("refusing a preview with no revision = %+v, %v", res, err)
+	}
+	if _, err := actCard(c, cards.CardAction{ID: "preview:site", Action: "approve_preview"}, "jo"); err == nil || !strings.Contains(err.Error(), "does not offer") {
+		t.Fatalf("approving a decided preview again = %v, want refused", err)
+	}
+
+	id := fmt.Sprintf("ask:%s:%d", bead, seq)
+	m, err := getCard(c, id, "jo")
+	if err != nil || m.Kind != "identity" || m.Held == nil || !slices.Contains(actions(m), "defer") || !slices.Contains(actions(m), "take_back") {
+		t.Fatalf("the mapping card = %+v, %v", m, err)
+	}
+	if _, err := actCard(c, cards.CardAction{ID: id, Action: "decline", Turn: intp(0), Words: "spam"}, "jo"); err == nil || !strings.Contains(err.Error(), "held count is required") {
+		t.Fatalf("a decline with no held count = %v, want refused", err)
+	}
+	if res, err := actCard(c, cards.CardAction{ID: id, Action: "defer", Turn: intp(0)}, "jo"); err != nil || res.State != "put aside" {
+		t.Fatalf("putting the mapping card aside = %+v, %v", res, err)
+	}
+	if res, err := actCard(c, cards.CardAction{ID: id, Action: "take_back", Turn: intp(1), Words: "known"}, "jo"); err != nil || res.State != "taken back" {
+		t.Fatalf("taking the mapping card back = %+v, %v", res, err)
+	}
+}
+
+// A card offers an answer or an approval to whom its write takes it from:
+// a run command to the one it was asked of, never to an operator reading
+// their queue; a stage card to the stage's members, not to an operator
+// outside them, and in a group with no members to anyone.
+func TestCardsOfferWhatTheirWritesTake(t *testing.T) {
+	ctx := context.Background()
+	y := newCardYard(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := y.st.PutSource(ctx, "crm.yaml", secretDecl, "jo")
+	must(err)
+	_, err = y.st.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "herdr"}, "jo")
+	must(err)
+	grant, err := y.st.AddAsk(ctx, y.bead, store.Ask{Question: "Grant it?", To: "ada", Context: []string{"for the sync"},
+		Run: &store.AskRun{Argv: []string{"source", "grant", "crm", "read", "--crew", "yardmaster", "--as", "ada"}}}, "yardmaster")
+	must(err)
+	for _, seq := range []uint64{grant, pairAsk(t, y.st, y.bead, "ada", "watch", "ada")} {
+		id := fmt.Sprintf("ask:%s:%d", y.bead, seq)
+		if c, err := getCard(y.c, id, "ada"); err != nil || !slices.Contains(actions(c), "approve") {
+			t.Errorf("ada's run card %s offers %v, %v; want approve", id, actions(c), err)
+		}
+		if c, err := getCard(y.c, id, "jo"); err != nil || slices.Contains(actions(c), "approve") {
+			t.Errorf("the operator reading ada's run card %s is offered %v, %v; want no approve", id, actions(c), err)
+		}
+	}
+
+	repo := gitRepo(t, map[string]string{".yardr/flows/default.flow": "new -> review\nreview -> approved on done | new on changes\napproved terminal\n",
+		".yardr/flows/default/review.md": "Review it.\n\n## Ask\nkind: choice\nquestion: Ship it?\ncontext:\n- the diff\ndone: It ships.\nchanges: It goes back.\n"})
+	must(y.st.PutDepot(ctx, store.Depot{Name: "web", Kind: store.DepotGit, Path: repo, Base: "main"}, "jo"))
+	must(y.st.PutGroup(ctx, store.Group{Name: "reviewers", Runner: "manual"}, "jo"))
+	_, err = y.st.AddRoute(ctx, store.Route{Stage: "review", Group: "reviewers"}, "jo")
+	must(err)
+	stageCard := func(members []string) string {
+		t.Helper()
+		must(y.st.PutGroup(ctx, store.Group{Name: "reviewers", Runner: "manual", Members: members}, "jo"))
+		b, err := y.st.CreateBead(ctx, store.NewBead{Title: "Ship the shed", Depot: "web", Stage: "new"}, "jo")
+		must(err)
+		_, err = y.st.Advance(ctx, b.ID, "review", store.Expect{}, "jo")
+		must(err)
+		notes, err := y.st.Notes(ctx, b.ID)
+		must(err)
+		return fmt.Sprintf("ask:%s:%d", b.ID, notes[len(notes)-1].Seq)
+	}
+	id := stageCard([]string{"ada"})
+	if c, err := getCard(y.c, id, "ada"); err != nil || c.Kind != "stage_ask" || !slices.Equal(actions(c), []string{"pick", "defer", "decline"}) {
+		t.Errorf("the member's stage card = %+v, %v", c, err)
+	}
+	if c, err := getCard(y.c, id, "jo"); err != nil || slices.ContainsFunc(actions(c), func(a string) bool { return a != "take_back" }) {
+		t.Errorf("the operator outside the group is offered %v, %v; want take_back at most", actions(c), err)
+	}
+	id = stageCard(nil)
+	if c, err := getCard(y.c, id, "ada"); err != nil || c.To != "jo" || !slices.Contains(actions(c), "pick") {
+		t.Fatalf("the open group's fallback card, read by ada = %+v, %v", c, err)
+	}
+	if res, err := actCard(y.c, cards.CardAction{ID: id, Action: "pick", Turn: intp(0), Option: 1}, "ada"); err != nil || res.State != "answered" {
+		t.Fatalf("ada's pick on the fallback card = %+v, %v", res, err)
+	}
+}
