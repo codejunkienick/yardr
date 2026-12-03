@@ -839,14 +839,13 @@ func deriveCard(c *Card) {
 // actor. The card is read again first: a turn, held count or revision that
 // is not the card's now is refused as stale (store.ErrConflict, `conflict`),
 // and an action the card does not offer the caller is refused, so nothing
-// is made that Cards would not have offered. The guarded answers, put-aside
-// and decline are guarded again in their own write (the turn and held
-// count), and a move and a preview's decision by their revision; an
-// approval, a giving and a take-back are guarded by this read, and their
-// write refuses what is no longer open. A field the action does not take is
-// refused, so a retry is the request it was, refused by its guard once made. ActCard's read and write are made one at a time
-// (acting), so two cards' actions never act from one read; a write by
-// another call in between is not held off.
+// is made that Cards would not have offered. Answers, put-aside, decline,
+// and take-back check the turn again in their own writes. A mapping card's
+// pick and decline also check its held count, and a move and a preview's
+// decision check their revision. An approval or giving checks the turn in
+// this read and checks that the ask is still open in its write. A field the
+// action does not take is refused. ActCard serializes its reads and writes
+// with other ActCard calls, and another call can still write in between.
 func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*CardActionResult, error) {
 	if actor == "" {
 		return nil, errors.New("actor: who acts is required")
@@ -925,7 +924,7 @@ func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*Car
 	case "decline":
 		err = s.Store.DeclineAskExpected(ctx, c.Bead, c.Ask, turn, req.Words, actor, held)
 	case "take_back":
-		err = s.Store.TakeBackAsk(ctx, c.Bead, c.Ask, req.Words, actor)
+		err = s.Store.TakeBackAsk(store.ExpectTakeBackTurn(ctx, turn), c.Bead, c.Ask, req.Words, actor)
 	case "approve":
 		res.Approved, err = s.Store.ApproveAsk(ctx, c.Bead, c.Ask, actor, req.Weighed, req.Values)
 		res.CarryPending = err == nil && res.Approved.Result == store.CarryPending

@@ -192,9 +192,30 @@ func TestActCardWritesFromTheCardItRead(t *testing.T) {
 	if _, err := act(cards.CardAction{ID: ask0, Action: "pick", Turn: intp(0), Option: 1}); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("the pick again from the same read = %v, want a conflict", err)
 	}
-	if res, err = act(cards.CardAction{ID: ask1, Action: "take_back", Turn: intp(0), Words: "settled"}); err != nil || res.State != "taken back" {
-		t.Fatalf("the take-back = %+v, %v", res, err)
-	}
+	t.Run("defer between read and take-back", func(t *testing.T) {
+		ctx := context.Background()
+		src := cards.Source{Store: y.st, Allow: func(ctx context.Context, st *store.Store, name string) error {
+			// The card has read the ask when it checks whether to offer defer.
+			if name == "DeferAskExpected" {
+				if err := y.c.DeferAskExpected(ctx, y.bead, y.asks[1], 0, "jo"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return allowed(ctx, st, name)
+		}}
+		req := cards.CardAction{ID: ask1, Action: "take_back", Turn: intp(0), Words: "settled"}
+		if got, err := src.ActCard(ctx, req, "jo"); !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("take-back from before defer = %+v, %v; want a conflict", got, err)
+		}
+		a := y.ask(t, y.asks[1])
+		if a.State != store.AskAside.String() || a.Turn != 1 {
+			t.Fatalf("the ask after the conflict = %s at turn %d, want aside at turn 1", a.State, a.Turn)
+		}
+		req.Turn = intp(a.Turn)
+		if got, err := act(req); err != nil || got.State != "taken back" || got.Turn != 2 {
+			t.Fatalf("take-back at the current turn = %+v, %v", got, err)
+		}
+	})
 
 	m, err := getCard(y.c, "move:"+y.parked, "jo")
 	if err != nil {
@@ -229,6 +250,25 @@ func TestActCardWritesFromTheCardItRead(t *testing.T) {
 	}
 	if got := string(post(t, hc, "ActCard", `{"hunter2":1,"actor":"jo"}`)); !strings.Contains(got, "an argument: ActCard has none") || strings.Contains(got, "hunter2") {
 		t.Fatalf("ActCard with a stray argument = %s", got)
+	}
+}
+
+func TestActCardUsesSetupDefaultSignIn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	st, _ := apiStore(t)
+	sock := socket(t)
+	serve(t, sock, Handler(st, nil).ServeHTTP)
+	c := NewClient(sock)
+	card, err := getCard(c, fmt.Sprintf("ask:yd-crm:%d", apiSetupAsks[4]), "jo")
+	if err != nil || card == nil || card.Setup == nil || !slices.Equal(card.Setup.SignIn, []string{"yardr", "gws"}) {
+		t.Fatalf("GetCard of the hosted setup = %+v, %v", card, err)
+	}
+	res, err := actCard(c, cards.CardAction{
+		ID: card.ID, Action: "approve_setup", Turn: &card.Turn, Option: 1,
+		Values: map[string]string{"HOSTED_ACCOUNT": "ada@example.com"}, Weighed: true,
+	}, "jo")
+	if err != nil || res == nil || res.Setup == nil || res.Setup.SignIn != card.Setup.SignIn[0] {
+		t.Fatalf("ActCard setup approval = %+v, %v, want the card's default sign-in", res, err)
 	}
 }
 
