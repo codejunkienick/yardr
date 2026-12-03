@@ -86,7 +86,7 @@ var Calls = map[string][]string{
 	"MoveBead":             {"bead", "outcome", "to", "note", "revision", "actor"},
 	"Bead":                 {"bead", "viewer"},
 	"Cards":                {"user", "state", "kinds", "limit", "actor", "viewer"},
-	"GetCard":              {"id", "include_preview", "tz", "actor", "viewer"},
+	"GetCard":              {"id", "actor", "viewer"},
 	"ActCard":              {"req", "actor"},
 	"Arrivals":             {"viewer"},
 	"Flows":                {"viewer"},

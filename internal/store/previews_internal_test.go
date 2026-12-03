@@ -455,3 +455,48 @@ func TestPreviewProposalReadsItsOwnCommit(t *testing.T) {
 		t.Fatalf("relative directory err = %v", err)
 	}
 }
+
+// A decision made with ExpectPreview decides only the pending proposal its
+// read named, in its write: of two decisions from one read the second is a
+// conflict, and so is one from a read a forget and a new proposal passed.
+// A decision with no expectation keeps the rules it had.
+func TestPreviewDecisionExpectsItsProposal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := previewYard(t)
+	propose := func() string {
+		t.Helper()
+		p, err := s.ProposePreview(ctx, NewPreview{App: "demo", Command: "serve .", Dir: "/tmp/app", Port: 8080}, "builder")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return PreviewRevision(*p)
+	}
+	read := propose()
+	if _, err := s.ApprovePreview(ExpectPreview(ctx, read), "demo", "ada"); err != nil {
+		t.Fatal(err)
+	}
+	for name, decide := range map[string]func(context.Context, string, string) (*Preview, error){"approve": s.ApprovePreview, "refuse": s.RefusePreview} {
+		if _, err := decide(ExpectPreview(ctx, read), "demo", "ada"); !errors.Is(err, ErrConflict) {
+			t.Fatalf("%s again from the read = %v, want a conflict", name, err)
+		}
+	}
+	if _, err := s.ForgetPreview(ctx, "demo", "ada"); err != nil {
+		t.Fatal(err)
+	}
+	again := propose()
+	if again == read {
+		t.Fatalf("the new proposal names the old one's revision %s", read)
+	}
+	for name, decide := range map[string]func(context.Context, string, string) (*Preview, error){"approve": s.ApprovePreview, "refuse": s.RefusePreview} {
+		if _, err := decide(ExpectPreview(ctx, read), "demo", "ada"); !errors.Is(err, ErrConflict) {
+			t.Fatalf("%s of the new proposal from the old read = %v, want a conflict", name, err)
+		}
+	}
+	if p, err := s.GetPreview(ctx, "demo"); err != nil || p.State != PreviewPending {
+		t.Fatalf("after the stale decisions the proposal is %+v, %v; want pending", p, err)
+	}
+	if p, err := s.RefusePreview(ExpectPreview(ctx, again), "demo", "ada"); err != nil || p.State != PreviewRefused {
+		t.Fatalf("the refusal from the new read = %+v, %v", p, err)
+	}
+}

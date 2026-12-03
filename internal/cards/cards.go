@@ -3,10 +3,7 @@
 package cards
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -155,42 +152,72 @@ type CardDecision struct {
 
 // CardAction is one write on a card, ActCard's req. Turn (an ask's), Held (a
 // mapping card's) and Revision (a move's or a preview's) are what the card
-// was read at. IdempotencyKey is taken and kept nowhere: a retry is refused
-// by the guard it names, as a stale read is.
+// was read at; a retry of a write that was made is refused by them, as a
+// stale read is.
 type CardAction struct {
-	ID             string            `json:"id"`
-	Action         string            `json:"action"`
-	Turn           *int              `json:"turn,omitempty"`
-	Held           *int              `json:"held,omitempty"`
-	Revision       string            `json:"revision,omitempty"`
-	Option         int               `json:"option,omitempty"`
-	Words          string            `json:"words,omitempty"`
-	Values         map[string]string `json:"values,omitempty"`
-	Account        string            `json:"account,omitempty"`
-	Host           string            `json:"host,omitempty"`
-	Site           string            `json:"site,omitempty"`
-	Outcome        string            `json:"outcome,omitempty"`
-	To             string            `json:"to,omitempty"`
-	Note           string            `json:"note,omitempty"`
-	Weighed        bool              `json:"weighed,omitempty"`
-	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+	ID       string            `json:"id"`
+	Action   string            `json:"action"`
+	Turn     *int              `json:"turn,omitempty"`
+	Held     *int              `json:"held,omitempty"`
+	Revision string            `json:"revision,omitempty"`
+	Option   int               `json:"option,omitempty"`
+	Words    string            `json:"words,omitempty"`
+	Values   map[string]string `json:"values,omitempty"`
+	Account  string            `json:"account,omitempty"`
+	Host     string            `json:"host,omitempty"`
+	Site     string            `json:"site,omitempty"`
+	Outcome  string            `json:"outcome,omitempty"`
+	To       string            `json:"to,omitempty"`
+	Note     string            `json:"note,omitempty"`
+	Weighed  bool              `json:"weighed,omitempty"`
+
+	given []string // the fields the request named, zero values too
 }
+
+// takes is what each action takes beside id and action: its guard, then
+// what its write takes. A field of another action's is refused by ActCard,
+// a zero one too, so no field is sent that the write would silently drop.
+var takes = map[string][]string{
+	"pick":            {"turn", "held", "option", "weighed"},
+	"words":           {"turn", "words", "weighed"},
+	"defer":           {"turn"},
+	"decline":         {"turn", "held", "words"},
+	"take_back":       {"turn", "words"},
+	"approve":         {"turn", "values", "weighed"},
+	"approve_setup":   {"turn", "option", "values", "account", "host", "site", "weighed"},
+	"give_secret":     {"turn", "values", "weighed"},
+	"move":            {"revision", "outcome", "to", "note"},
+	"approve_preview": {"revision"},
+	"refuse_preview":  {"revision"},
+}
+
+// actionFields are the fields of a card action, as a request names them.
+var actionFields = []string{"id", "action", "turn", "held", "revision", "option", "words", "values", "account", "host", "site", "outcome", "to", "note", "weighed"}
 
 // UnmarshalJSON refuses a field a card action has not, without naming it: a
 // misspelt option or turn is otherwise a write that silently means another,
-// and the name may be a secret a client put in the wrong place.
+// and the name may be a secret a client put in the wrong place. A field is
+// named as it is spelt here, so the fields named are the ones given.
 func (a *CardAction) UnmarshalJSON(b []byte) error {
-	type plain CardAction
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	var p plain
-	if err := d.Decode(&p); err != nil {
-		if strings.HasPrefix(err.Error(), "json: unknown field") {
-			return errors.New("req: a field a card action has not (it takes id, action, turn, held, revision, option, words, values, account, host, site, outcome, to, note, weighed, idempotency_key)")
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(b, &keys); err != nil {
+		return fmt.Errorf("req: %w", err)
+	}
+	var given []string
+	for k := range keys {
+		if !slices.Contains(actionFields, k) {
+			return fmt.Errorf("req: a field a card action has not (it takes %s)", strings.Join(actionFields, ", "))
 		}
+		given = append(given, k)
+	}
+	type plain CardAction
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
 		return fmt.Errorf("req: %w", err)
 	}
 	*a = CardAction(p)
+	slices.Sort(given)
+	a.given = given
 	return nil
 }
 
@@ -211,6 +238,10 @@ type CardActionResult struct {
 
 // acting makes ActCard's read of a card and its write one step.
 var acting sync.Mutex
+
+// userAsks is the queue Cards reads its asks from; a test decides an ask
+// between it and the ask's own read through it.
+var userAsks = (*store.Store).UserAsks
 
 // Source is where the cards are read and written, and the door's rule.
 type Source struct {
@@ -353,7 +384,7 @@ func (s Source) Cards(ctx context.Context, user, state string, kinds []string, l
 	q := &store.AskQueue{}
 	if fam[cardAsk] || !fam[cardMove] {
 		// The queue's gate, read for the previews alone too.
-		if q, err = s.Store.UserAsks(ctx, user, actor, viewer); err != nil {
+		if q, err = userAsks(s.Store, ctx, user, actor, viewer); err != nil {
 			return nil, err
 		}
 		if !fam[cardAsk] {
@@ -373,16 +404,18 @@ func (s Source) Cards(ctx context.Context, user, state string, kinds []string, l
 		}
 		slices.SortStableFunc(previews, func(a, b store.Preview) int { return a.ProposedAt.Compare(b.ProposedAt) })
 	}
-	ask := func(bead string, seq uint64) error {
+	// An ask whose state left the list asked for between the queue's read
+	// and its own is left out, as the next read of the queue leaves it.
+	ask := func(bead string, seq uint64, open bool) error {
 		c, err := r.askCard(bead, seq)
-		if c != nil {
+		if c != nil && (c.State == store.AskOpen.String()) == open {
 			out = append(out, *c)
 		}
 		return err
 	}
 	if open {
 		for _, a := range q.Open {
-			if err := ask(a.Bead, a.Ask); err != nil {
+			if err := ask(a.Bead, a.Ask, true); err != nil {
 				return nil, err
 			}
 		}
@@ -392,19 +425,20 @@ func (s Source) Cards(ctx context.Context, user, state string, kinds []string, l
 				return nil, err
 			}
 			for _, w := range rows {
-				moves := w.Actions
-				if actor != user {
-					// The action is the caller's own move, as MoveBead reads it.
-					own, err := s.Store.BeadMoves(ctx, w.Bead, actor, actor, viewer)
-					if err != nil {
-						return nil, err
-					}
-					moves = nil
-					if own != nil {
-						moves = own.Actions
-					}
+				if actor == user {
+					out = append(out, r.moveCard(w))
+					continue
 				}
-				out = append(out, r.moveCard(w, user, moves))
+				// In another's queue a parked bead stands as the caller's own
+				// card on it, the one GetCard and ActCard read by its ID, and
+				// not where the caller has none.
+				c, err := r.moveOf(w.Bead)
+				if err != nil {
+					return nil, err
+				}
+				if c != nil {
+					out = append(out, *c)
+				}
 			}
 		}
 		for _, p := range previews {
@@ -415,7 +449,7 @@ func (s Source) Cards(ctx context.Context, user, state string, kinds []string, l
 	}
 	if decided {
 		for _, a := range q.Decided {
-			if err := ask(a.Bead, a.Ask); err != nil {
+			if err := ask(a.Bead, a.Ask, false); err != nil {
 				return nil, err
 			}
 		}
@@ -432,9 +466,8 @@ func (s Source) Cards(ctx context.Context, user, state string, kinds []string, l
 }
 
 // GetCard reads one card by its ID, with its bead's body. A move card is the
-// bead's moves for the caller (BeadMoves). preview and tz are taken from a
-// client that asks for the card as Markdown, which this yard renders none of.
-func (s Source) GetCard(ctx context.Context, id string, _ bool, _ string, actor, viewer string) (*Card, error) {
+// bead's moves for the caller (BeadMoves).
+func (s Source) GetCard(ctx context.Context, id, actor, viewer string) (*Card, error) {
 	r, err := s.reader(ctx, actor, viewer)
 	if err != nil {
 		return nil, err
@@ -473,13 +506,9 @@ func (r *reader) card(id string) (*Card, error) {
 		if rest == "" {
 			return nil, errCardID
 		}
-		w, err := r.Store.BeadMoves(r.ctx, rest, r.actor, r.actor, r.viewer)
-		if err != nil {
+		var err error
+		if c, err = r.moveOf(rest); err != nil {
 			return nil, err
-		}
-		if w != nil {
-			m := r.moveCard(*w, r.actor, w.Actions)
-			c = &m
 		}
 	case "preview":
 		if rest == "" {
@@ -692,20 +721,31 @@ func cardOptions(c *Card) []CardOption {
 	return out
 }
 
-// moveCard is the card of a parked bead's row in user's queue, with the
-// moves the caller makes of it.
-func (r *reader) moveCard(w store.WaitingBead, user string, moves []store.Move) Card {
+// moveOf is the caller's card of the bead parked for them, as BeadMoves
+// reads it, nil where it is not.
+func (r *reader) moveOf(bead string) (*Card, error) {
+	w, err := r.Store.BeadMoves(r.ctx, bead, r.actor, r.actor, r.viewer)
+	if err != nil || w == nil {
+		return nil, err
+	}
+	c := r.moveCard(*w)
+	return &c, nil
+}
+
+// moveCard is the card of a parked bead's row in the caller's queue, with
+// the moves they make of it.
+func (r *reader) moveCard(w store.WaitingBead) Card {
 	c := Card{
 		ID: "move:" + w.Bead, Kind: cardMove, State: store.AskOpen.String(), Revision: w.Revision,
-		Bead: w.Bead, BeadTitle: w.Title, Stage: w.Stage, To: user, Since: w.Since, Title: w.Title,
+		Bead: w.Bead, BeadTitle: w.Title, Stage: w.Stage, To: r.actor, Since: w.Since, Title: w.Title,
 		Moves: w.Actions, Group: w.Group, Depot: w.Depot, FlowError: w.FlowError, TemplateError: w.TemplateError,
 		Actions: []CardActionSpec{},
 	}
 	if len(c.Moves) == 0 {
 		c.Moves = nil
 	}
-	if len(moves) > 0 {
-		c.Actions = r.offer(c.Actions, CardActionSpec{Action: "move", Label: "Move", Moves: moves})
+	if len(w.Actions) > 0 {
+		c.Actions = r.offer(c.Actions, CardActionSpec{Action: "move", Label: "Move", Moves: w.Actions})
 	}
 	deriveCard(&c)
 	return c
@@ -723,7 +763,7 @@ func (r *reader) previewCard(p store.Preview) Card {
 	}
 	row := p
 	c := Card{
-		ID: "preview:" + p.App, Kind: cardPreview, State: state, Revision: previewRevision(p), Bead: p.Bead, Stage: p.Stage,
+		ID: "preview:" + p.App, Kind: cardPreview, State: state, Revision: store.PreviewRevision(p), Bead: p.Bead, Stage: p.Stage,
 		Asker: p.Proposer, Since: p.ProposedAt, Title: p.App, Depot: p.Depot, App: &row, Actions: []CardActionSpec{},
 	}
 	if state == store.AskOpen.String() && r.Store.May(r.ctx, r.actor, store.ActApprovePreview, store.Object{Kind: store.KindPreview, Name: p.App}) == nil {
@@ -732,19 +772,6 @@ func (r *reader) previewCard(p store.Preview) Card {
 	}
 	deriveCard(&c)
 	return c
-}
-
-// previewRevision names the proposal p as its card shows it: the form and
-// tree approved, when it was proposed, and its state and approval. A card
-// read before any of them changed names another.
-func previewRevision(p store.Preview) string {
-	var by string
-	if p.Approval != nil {
-		by = p.Approval.By + p.Approval.At.UTC().Format(time.RFC3339Nano)
-	}
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%d\x00%s\x00%t\x00%s\x00%s\x00%s", p.Command, p.Dir, p.Port,
-		p.Commit, p.Dirty, p.ProposedAt.UTC().Format(time.RFC3339Nano), p.State, by))
-	return hex.EncodeToString(sum[:8])
 }
 
 // deriveCard sets what a card says from its blocks: the weight marks, the
@@ -814,9 +841,10 @@ func deriveCard(c *Card) {
 // and an action the card does not offer the caller is refused, so nothing
 // is made that Cards would not have offered. The guarded answers, put-aside
 // and decline are guarded again in their own write (the turn and held
-// count), and a move by its revision; an approval, a giving, a take-back and
-// a preview's decision are guarded by this read, and their write refuses
-// what is no longer open. ActCard's read and write are made one at a time
+// count), and a move and a preview's decision by their revision; an
+// approval, a giving and a take-back are guarded by this read, and their
+// write refuses what is no longer open. A field the action does not take is
+// refused, so a retry is the request it was, refused by its guard once made. ActCard's read and write are made one at a time
 // (acting), so two cards' actions never act from one read; a write by
 // another call in between is not held off.
 func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*CardActionResult, error) {
@@ -826,6 +854,11 @@ func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*Car
 	method, ok := Writes[req.Action]
 	if !ok {
 		return nil, errors.New("action: not one of pick, words, defer, decline, take_back, approve, approve_setup, give_secret, move, approve_preview, refuse_preview")
+	}
+	for _, f := range req.given {
+		if f != "id" && f != "action" && !slices.Contains(takes[req.Action], f) {
+			return nil, fmt.Errorf("req: %s takes no %s (it takes id, action, %s)", req.Action, f, strings.Join(takes[req.Action], ", "))
+		}
 	}
 	r, err := s.reader(ctx, actor, actor)
 	if err != nil {
@@ -837,6 +870,13 @@ func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*Car
 	acting.Lock()
 	defer acting.Unlock()
 	c, err := r.card(req.ID)
+	if errors.Is(err, store.ErrNotFound) && req.Action == "move" && req.Revision != "" {
+		// A move takes its card away: a retry of it is refused as stale,
+		// as every other write's retry is, where the caller sees the bead.
+		if v, verr := r.view(strings.TrimPrefix(req.ID, "move:")); verr == nil && v != nil {
+			return nil, fmt.Errorf("card %s stands no more: read it again: %w", req.ID, store.ErrConflict)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -846,12 +886,10 @@ func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*Car
 	turn, held := 0, 0
 	switch c.Kind {
 	case cardMove, cardPreview:
-		// A preview's decision may name no revision: its guard is then the
-		// card's being open, which offering the action says.
-		if req.Revision == "" && c.Kind == cardMove {
+		if req.Revision == "" {
 			return nil, errors.New("revision: the card's revision is required")
 		}
-		if req.Revision != "" && req.Revision != c.Revision {
+		if req.Revision != c.Revision {
 			return nil, stale("revision", req.Revision, c.Revision)
 		}
 	default:
@@ -898,9 +936,9 @@ func (s Source) ActCard(ctx context.Context, req CardAction, actor string) (*Car
 	case "move":
 		res.Moved, err = s.Store.MoveBead(ctx, c.Bead, req.Outcome, req.To, req.Note, req.Revision, actor)
 	case "approve_preview":
-		res.Preview, err = s.Store.ApprovePreview(ctx, c.Title, actor)
+		res.Preview, err = s.Store.ApprovePreview(store.ExpectPreview(ctx, req.Revision), c.Title, actor)
 	case "refuse_preview":
-		res.Preview, err = s.Store.RefusePreview(ctx, c.Title, actor)
+		res.Preview, err = s.Store.RefusePreview(store.ExpectPreview(ctx, req.Revision), c.Title, actor)
 	}
 	if err != nil {
 		return nil, err

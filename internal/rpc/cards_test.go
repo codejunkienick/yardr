@@ -81,7 +81,7 @@ func getCards(c *Client, user, state string, kinds []string, limit int) ([]cards
 }
 
 func getCard(c *Client, id, actor string) (*cards.Card, error) {
-	return callV[*cards.Card](c, context.Background(), "GetCard", id, false, "", actor, actor)
+	return callV[*cards.Card](c, context.Background(), "GetCard", id, actor, actor)
 }
 
 func actCard(c *Client, req cards.CardAction, actor string) (*cards.CardActionResult, error) {
@@ -318,9 +318,9 @@ func TestCardsOverTheNetwork(t *testing.T) {
 	}
 }
 
-// The requests Telegram's buttons send are taken: a preview's decision with
-// no revision, and a mapping card's put-aside and take-back with no held
-// count, which only its pick and decline name.
+// A preview's decision names the proposal it was read at, and a mapping
+// card's put-aside and take-back take no held count, which only its pick
+// and decline name.
 func TestActCardTakesTheBridgesRequests(t *testing.T) {
 	ctx := context.Background()
 	y := newTurnYard(t)
@@ -333,14 +333,43 @@ func TestActCardTakesTheBridgesRequests(t *testing.T) {
 	sock := socket(t)
 	serve(t, sock, Handler(y.st, nil).ServeHTTP)
 	c := NewClient(sock)
-	if res, err := actCard(c, cards.CardAction{ID: "preview:site", Action: "approve_preview"}, "jo"); err != nil || res.State != "answered" {
-		t.Fatalf("approving a preview with no revision = %+v, %v", res, err)
+	for _, action := range []string{"approve_preview", "refuse_preview"} {
+		if _, err := actCard(c, cards.CardAction{ID: "preview:site", Action: action}, "jo"); err == nil || !strings.Contains(err.Error(), "revision is required") {
+			t.Fatalf("%s with no revision = %v, want refused", action, err)
+		}
 	}
-	if res, err := actCard(c, cards.CardAction{ID: "preview:docs", Action: "refuse_preview"}, "jo"); err != nil || res.State != "declined" {
-		t.Fatalf("refusing a preview with no revision = %+v, %v", res, err)
+	site, err := getCard(c, "preview:site", "jo")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := actCard(c, cards.CardAction{ID: "preview:site", Action: "approve_preview"}, "jo"); !errors.Is(err, store.ErrConflict) {
+	if res, err := actCard(c, cards.CardAction{ID: site.ID, Action: "approve_preview", Revision: site.Revision}, "jo"); err != nil || res.State != "answered" {
+		t.Fatalf("approving a preview = %+v, %v", res, err)
+	}
+	if _, err := actCard(c, cards.CardAction{ID: site.ID, Action: "approve_preview", Revision: site.Revision}, "jo"); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("approving a decided preview again = %v, want a conflict", err)
+	}
+	// A forget and a new proposal of the same form is a new card: the
+	// decision read before them decides nothing.
+	docs, err := getCard(c, "preview:docs", "jo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := y.st.RefusePreview(ctx, "docs", "jo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := y.st.ForgetPreview(ctx, "docs", "jo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := y.st.ProposePreview(ctx, store.NewPreview{App: "docs", Command: "npm run dev", Dir: docs.App.Dir, Port: 4001}, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"approve_preview", "refuse_preview"} {
+		if _, err := actCard(c, cards.CardAction{ID: docs.ID, Action: action, Revision: docs.Revision}, "jo"); !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("%s of the new proposal from the old read = %v, want a conflict", action, err)
+		}
+	}
+	if p, err := y.st.GetPreview(ctx, "docs"); err != nil || p.State != store.PreviewPending {
+		t.Fatalf("the new proposal after the stale decisions = %+v, %v; want pending", p, err)
 	}
 
 	id := fmt.Sprintf("ask:%s:%d", bead, seq)
@@ -478,5 +507,106 @@ func TestActCardActsOnceFromOneRead(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// A field the action does not take is refused, a zero one too, by name; the
+// fields its action takes pass.
+func TestActCardRefusesAnotherActionsFields(t *testing.T) {
+	y := newCardYard(t)
+	ask0 := fmt.Sprintf("ask:%s:%d", y.bead, y.asks[0])
+	hc := overSocket(y.sock)
+	for _, c := range []struct{ req, field string }{
+		{fmt.Sprintf(`{"id":%q,"action":"words","turn":0,"words":"later","option":0}`, ask0), "option"},
+		{fmt.Sprintf(`{"id":%q,"action":"defer","turn":0,"held":0}`, ask0), "held"},
+		{fmt.Sprintf(`{"id":%q,"action":"defer","turn":0,"revision":""}`, ask0), "revision"},
+		{fmt.Sprintf(`{"id":"move:%s","action":"move","revision":"x","outcome":"done","turn":0}`, y.parked), "turn"},
+		{`{"id":"preview:site","action":"approve_preview","revision":"x","weighed":false}`, "weighed"},
+		{fmt.Sprintf(`{"id":%q,"action":"pick","turn":0,"option":1,"values":{}}`, ask0), "values"},
+	} {
+		got := string(post(t, hc, "ActCard", `{"req":`+c.req+`,"actor":"jo"}`))
+		if !strings.Contains(got, "takes no "+c.field) {
+			t.Errorf("ActCard %s = %s, want %s refused", c.req, got, c.field)
+		}
+	}
+	// A field spelt in another case is no field of a card action.
+	if got := string(post(t, hc, "ActCard", fmt.Sprintf(`{"req":{"id":%q,"action":"pick","turn":0,"Option":1},"actor":"jo"}`, ask0))); !strings.Contains(got, "a field a card action has not") {
+		t.Errorf("ActCard with Option = %s, want refused", got)
+	}
+	if a := y.ask(t, y.asks[0]); a.State != store.AskOpen.String() {
+		t.Fatalf("after the refused requests the ask is %s", a.State)
+	}
+	if got := string(post(t, hc, "ActCard", fmt.Sprintf(`{"req":{"id":%q,"action":"pick","turn":0,"option":1,"weighed":false},"actor":"jo"}`, ask0))); !strings.Contains(got, `"state":"answered"`) {
+		t.Fatalf("a pick with its own fields = %s", got)
+	}
+}
+
+// A retried move is refused as stale, as every other retried write is,
+// though the move took its card away.
+func TestActCardRetriedMoveIsAConflict(t *testing.T) {
+	y := newCardYard(t)
+	m, err := getCard(y.c, "move:"+y.parked, "jo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := cards.CardAction{ID: m.ID, Action: "move", Revision: m.Revision, Outcome: "done"}
+	if _, err := actCard(y.c, req, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := actCard(y.c, req, "jo"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("the move again = %v, want a conflict", err)
+	}
+	if _, err := actCard(y.c, cards.CardAction{ID: "move:yd-none", Action: "move", Revision: "x", Outcome: "done"}, "jo"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a move of no bead = %v, want not found", err)
+	}
+}
+
+// An operator reading another user's queue is served each parked bead as
+// their own card on it, the one GetCard and ActCard read by its ID, and no
+// card where they have no move of the bead.
+func TestCardsOfAnotherQueueRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	y := newCardYard(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	park := func(group string, members ...string) string {
+		t.Helper()
+		must(y.st.PutGroup(ctx, store.Group{Name: group, Runner: "manual", Limit: 5, Members: members}, "jo"))
+		f, err := store.ParseFlow("draft -> " + group + "-edit on done\n" + group + "-edit -> published on done\npublished terminal\n")
+		must(err)
+		f.Name = group
+		_, err = y.st.PutFlow(ctx, *f, "jo")
+		must(err)
+		_, err = y.st.AddRoute(ctx, store.Route{Stage: group + "-edit", Group: group}, "jo")
+		must(err)
+		b, err := y.st.CreateBead(ctx, store.NewBead{Title: "Edit for " + group, Stage: group + "-edit", Metadata: map[string]any{"flow": group}}, "yardmaster")
+		must(err)
+		return b.ID
+	}
+	adas := park("scribes", "ada")
+	shared := park("editors", "ada", "jo")
+	if rows, err := y.st.Waiting(ctx, "ada", "jo", "jo"); err != nil || len(rows) != 2 {
+		t.Fatalf("ada's parked beads read by jo = %+v, %v; want both", rows, err)
+	}
+	list, err := getCards(y.c, "ada", "", []string{"move"}, 0)
+	if err != nil || !slices.Equal(ids(list), []string{"move:" + shared}) {
+		t.Fatalf("ada's move cards read by jo = %v, %v; want %s alone, not %s", ids(list), err, shared, adas)
+	}
+	got, err := getCard(y.c, list[0].ID, "jo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.Body = ""
+	listed, _ := json.Marshal(list[0])
+	read, _ := json.Marshal(got)
+	if string(listed) != string(read) {
+		t.Fatalf("the listed card\n%s\nis not the one GetCard reads\n%s", listed, read)
+	}
+	if res, err := actCard(y.c, cards.CardAction{ID: got.ID, Action: "move", Revision: list[0].Revision, Outcome: "done"}, "jo"); err != nil || res.Moved == nil {
+		t.Fatalf("jo's move of the listed card = %+v, %v", res, err)
 	}
 }
