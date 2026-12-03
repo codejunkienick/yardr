@@ -183,6 +183,9 @@ var Access = map[string]Class{
 	"IdentityHeldPayloads": Operator, // the raw body is only for the person the card asks
 	"WriterAsks":           Read,
 	"Bead":                 Read,
+	"Cards":                Read,
+	"GetCard":              Read,
+	"ActCard":              Agent, // then the class of the write its action stands for (cards.Writes): take_back alone for an agent
 	"Arrivals":             Read,
 	"Flows":                Read,
 	"Limits":               Read, // a read of the sources' limits commands; writes nothing

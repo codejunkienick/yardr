@@ -28,6 +28,9 @@ var selfArg = map[string][]string{
 	"RewordBead":           {"actor"},
 	"MoveBead":             {"actor"},
 	"Bead":                 {"viewer"},
+	"Cards":                {"user", "actor", "viewer"},
+	"GetCard":              {"actor", "viewer"},
+	"ActCard":              {"actor"},
 	"Arrivals":             {"viewer"},
 	"Flows":                {"viewer"},
 	"Mail":                 {"actor"},
@@ -90,7 +93,7 @@ func asUser(method string, body []byte, user string) (json.RawMessage, error) {
 			given[arg] = me
 		case method == "ProviderStep" && arg == "actor":
 			given[arg] = me
-		case name != user && isOperatorCall(method):
+		case name != user && (isOperatorCall(method) || method == "ActCard"):
 			// Not said back: such a call may carry a secret, and a client
 			// that put it where the name goes would read it in the refusal.
 			return nil, fmt.Errorf("this device calls as %s: %q is %s or left out", user, arg, user)

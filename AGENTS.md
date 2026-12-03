@@ -67,6 +67,10 @@ it lists every exported name with its comment, faster than grepping.
   part one call that fits the 1 MiB bound on a device's call: the parts wait
   in one file per upload under `<home>/blobs/parts/` until the file is whole
   and its hash is the one named, then go to `store.PutBlob`.
+- `cards`: a person's asks, parked beads and previews as one card model,
+  with the actions the caller may take (`Cards`, `GetCard`, `ActCard`): a
+  translation over the store's reads and guarded writes, which `rpc` serves
+  on the socket and the listener; no store state of its own.
 - `chat`: the `yardr chat` terminal UI (bubbletea); not the socket API it
   reads through.
 - `cli`: cobra commands, one file per area, registered in `root.go`; no

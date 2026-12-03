@@ -1,0 +1,319 @@
+package rpc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"yardr.dev/yardr/internal/cards"
+	"yardr.dev/yardr/internal/peer"
+	"yardr.dev/yardr/internal/store"
+)
+
+// cardYard is turnYard's two cards for jo, a bead parked in proof for the
+// manual group elders (jo), and a preview waiting for approval, served on
+// a socket.
+type cardYard struct {
+	turnYard
+	parked string
+	sock   string
+	c      *Client
+}
+
+func newCardYard(t *testing.T) cardYard {
+	t.Helper()
+	ctx := context.Background()
+	y := cardYard{turnYard: newTurnYard(t, "Move the links now?", "Close sketch PR #3?")}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(y.st.PutGroup(ctx, store.Group{Name: "elders", Runner: "manual", Limit: 5, Members: []string{"jo"}}, "jo"))
+	proofing, err := store.ParseFlow("draft -> proof on done\nproof -> published on done | draft on changes\npublished terminal\n")
+	must(err)
+	proofing.Name = "proofing"
+	_, err = y.st.PutFlow(ctx, *proofing, "jo")
+	must(err)
+	_, err = y.st.AddRoute(ctx, store.Route{Stage: "proof", Group: "elders"}, "jo")
+	must(err)
+	b, err := y.st.CreateBead(ctx, store.NewBead{Title: "Publish the notes", Stage: "proof", Metadata: map[string]any{"flow": "proofing"}}, "yardmaster")
+	must(err)
+	y.parked = b.ID
+	_, err = y.st.ProposePreview(ctx, store.NewPreview{App: "site", Command: "npm run dev", Dir: t.TempDir(), Port: 4000}, "jo")
+	must(err)
+	sock := socket(t)
+	serve(t, sock, Handler(y.st, nil).ServeHTTP)
+	y.sock, y.c = sock, NewClient(sock)
+	return y
+}
+
+func ids(list []cards.Card) []string {
+	var out []string
+	for _, c := range list {
+		out = append(out, c.ID)
+	}
+	return out
+}
+
+func actions(c *cards.Card) []string {
+	var out []string
+	for _, a := range c.Actions {
+		out = append(out, a.Action)
+	}
+	return out
+}
+
+func intp(n int) *int { return &n }
+
+// The three calls over a socket client, by position as yardr's own builds
+// make them.
+func getCards(c *Client, user, state string, kinds []string, limit int) ([]cards.Card, error) {
+	return callV[[]cards.Card](c, context.Background(), "Cards", user, state, kinds, limit, "jo", "jo")
+}
+
+func getCard(c *Client, id, actor string) (*cards.Card, error) {
+	return callV[*cards.Card](c, context.Background(), "GetCard", id, false, "", actor, actor)
+}
+
+func actCard(c *Client, req cards.CardAction, actor string) (*cards.CardActionResult, error) {
+	return callV[*cards.CardActionResult](c, context.Background(), "ActCard", req, actor)
+}
+
+// Cards reads jo's asks, parked bead and preview as one list, each card with
+// the guard its write names and the actions jo may take; GetCard reads one
+// by its ID with its bead's body; a state, family or ID it does not know is
+// refused by shape, never echoed.
+func TestCardsReadsAsksMovesAndPreviews(t *testing.T) {
+	y := newCardYard(t)
+	ask0, ask1 := fmt.Sprintf("ask:%s:%d", y.bead, y.asks[0]), fmt.Sprintf("ask:%s:%d", y.bead, y.asks[1])
+	list, err := getCards(y.c, "jo", "", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{ask0, ask1, "move:" + y.parked, "preview:site"}; !slices.Equal(ids(list), want) {
+		t.Fatalf("Cards = %v, want %v", ids(list), want)
+	}
+	a := list[0]
+	if a.Kind != "ask" || a.State != "open" || a.Turn != 0 || a.Title != "Move the links now?" || a.Summary != "the links." || len(a.Options) != 3 {
+		t.Errorf("ask card = %+v", a)
+	}
+	if got := actions(&a); !slices.Equal(got, []string{"pick", "defer", "decline", "take_back"}) {
+		t.Errorf("ask actions = %v", got)
+	}
+	if o := a.Actions[0].Options; len(o) != 3 || o[1].Number != 2 || o[1].Label != "After Friday" {
+		t.Errorf("pick options = %+v", o)
+	}
+	m := list[2]
+	if m.Kind != "move" || m.Revision == "" || m.Stage != "proof" || m.Group != "elders" || len(m.Actions) != 1 || len(m.Actions[0].Moves) != 2 {
+		t.Errorf("move card = %+v", m)
+	}
+	p := list[3]
+	if p.Kind != "preview" || p.State != "open" || p.Revision == "" || p.App == nil || p.Summary != "npm run dev" ||
+		!slices.Equal(actions(&p), []string{"approve_preview", "refuse_preview"}) {
+		t.Errorf("preview card = %+v", p)
+	}
+
+	for _, c := range []struct {
+		kinds []string
+		state string
+		limit int
+		want  []string
+	}{
+		{[]string{"move"}, "", 0, []string{"move:" + y.parked}},
+		{[]string{"ask", "preview"}, "open", 1, []string{ask0}},
+		{nil, "decided", 0, nil},
+	} {
+		got, err := getCards(y.c, "jo", c.state, c.kinds, c.limit)
+		if err != nil || !slices.Equal(ids(got), c.want) {
+			t.Errorf("Cards(%v, %q, %d) = %v, %v; want %v", c.kinds, c.state, c.limit, ids(got), err, c.want)
+		}
+	}
+	// ada's own queue holds no preview: they are the operator's decisions.
+	if got, err := getCards(y.c, "ada", "", nil, 0); err != nil || len(got) != 0 {
+		t.Errorf("ada's cards = %v, %v; want none", ids(got), err)
+	}
+
+	got, err := getCard(y.c, "move:"+y.parked, "jo")
+	if err != nil || got.ID != "move:"+y.parked || got.Revision != m.Revision {
+		t.Fatalf("GetCard move = %+v, %v", got, err)
+	}
+	if got, err = getCard(y.c, ask1, "jo"); err != nil || got.Title != "Close sketch PR #3?" || got.Bead != y.bead {
+		t.Fatalf("GetCard ask = %+v, %v", got, err)
+	}
+	if _, err := getCard(y.c, fmt.Sprintf("ask:%s:999", y.bead), "jo"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("GetCard of no ask = %v, want not found", err)
+	}
+	for _, bad := range []struct{ call func() error }{
+		{func() error { _, err := getCard(y.c, "secret:hunter2", "jo"); return err }},
+		{func() error { _, err := getCard(y.c, "ask:hunter2", "jo"); return err }},
+		{func() error { _, err := getCards(y.c, "jo", "hunter2", nil, 0); return err }},
+		{func() error { _, err := getCards(y.c, "jo", "", []string{"hunter2"}, 0); return err }},
+	} {
+		if err := bad.call(); err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("a read of what is no card = %v, want refused without echoing it", err)
+		}
+	}
+}
+
+// ActCard makes the write each action stands for, from the guard the card
+// was read at: a stale turn, held count or revision is a conflict and
+// writes nothing, an action the card does not offer is refused, and a
+// second write from the same read is a conflict too.
+func TestActCardWritesFromTheCardItRead(t *testing.T) {
+	y := newCardYard(t)
+	ask0, ask1 := fmt.Sprintf("ask:%s:%d", y.bead, y.asks[0]), fmt.Sprintf("ask:%s:%d", y.bead, y.asks[1])
+	act := func(req cards.CardAction) (*cards.CardActionResult, error) { return actCard(y.c, req, "jo") }
+
+	if _, err := act(cards.CardAction{ID: ask0, Action: "pick", Turn: intp(1), Option: 1}); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("a pick from a turn the card is not at = %v, want a conflict", err)
+	}
+	if _, err := act(cards.CardAction{ID: ask0, Action: "pick", Option: 1}); err == nil || !strings.Contains(err.Error(), "turn: the card's turn is required") {
+		t.Fatalf("a pick with no turn = %v, want refused", err)
+	}
+	if _, err := act(cards.CardAction{ID: ask0, Action: "approve", Turn: intp(0)}); err == nil || !strings.Contains(err.Error(), "does not offer approve") {
+		t.Fatalf("an approval of a plain ask = %v, want refused as not offered", err)
+	}
+	res, err := act(cards.CardAction{ID: ask0, Action: "pick", Turn: intp(0), Option: 2})
+	if err != nil || res.State != "answered" || res.Turn != 1 {
+		t.Fatalf("the pick = %+v, %v", res, err)
+	}
+	if got := y.ask(t, y.asks[0]); got.Option != 2 || got.Turn != 1 {
+		t.Fatalf("the picked card is %+v", got)
+	}
+	if _, err := act(cards.CardAction{ID: ask0, Action: "pick", Turn: intp(0), Option: 1}); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("the pick again from the same read = %v, want a conflict", err)
+	}
+	if res, err = act(cards.CardAction{ID: ask1, Action: "take_back", Turn: intp(0), Words: "settled"}); err != nil || res.State != "taken back" {
+		t.Fatalf("the take-back = %+v, %v", res, err)
+	}
+
+	m, err := getCard(y.c, "move:"+y.parked, "jo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := act(cards.CardAction{ID: m.ID, Action: "move", Revision: "stale", Outcome: "done"}); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("a move from another revision = %v, want a conflict", err)
+	}
+	if res, err = act(cards.CardAction{ID: m.ID, Action: "move", Revision: m.Revision, Outcome: "done"}); err != nil || res.Moved == nil || res.Moved.Stage != "published" {
+		t.Fatalf("the move = %+v, %v", res, err)
+	}
+
+	p, err := getCard(y.c, "preview:site", "jo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := act(cards.CardAction{ID: p.ID, Action: "refuse_preview", Revision: "stale"}); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("a refusal from another revision = %v, want a conflict", err)
+	}
+	if res, err = act(cards.CardAction{ID: p.ID, Action: "approve_preview", Revision: p.Revision}); err != nil || res.State != "answered" || res.Preview == nil {
+		t.Fatalf("the approval = %+v, %v", res, err)
+	}
+	if _, err := act(cards.CardAction{ID: p.ID, Action: "refuse_preview", Revision: p.Revision}); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("a refusal from the read before the approval = %v, want a conflict", err)
+	}
+
+	// A field a card action has not refuses the call, without naming it.
+	hc := overSocket(y.sock)
+	body := fmt.Sprintf(`{"req":{"id":%q,"action":"defer","turn":0,"hunter2":1},"actor":"jo"}`, ask0)
+	if got := string(post(t, hc, "ActCard", body)); !strings.Contains(got, "a field a card action has not") || strings.Contains(got, "hunter2") {
+		t.Fatalf("ActCard with a stray field = %s", got)
+	}
+	if got := string(post(t, hc, "ActCard", `{"hunter2":1,"actor":"jo"}`)); !strings.Contains(got, "an argument: ActCard has none") || strings.Contains(got, "hunter2") {
+		t.Fatalf("ActCard with a stray argument = %s", got)
+	}
+}
+
+// From a bead's agent's pane the cards offer, and ActCard makes, only what
+// its socket class lets an agent make: taking its own ask back.
+func TestActCardHoldsABeadsAgentToTakeBack(t *testing.T) {
+	ctx := context.Background()
+	y := newCardYard(t)
+	me, err := peer.Describe(os.Getpid())
+	if err != nil {
+		t.Skipf("the OS does not describe this process: %v", err)
+	}
+	if err := y.st.PutGroup(ctx, store.Group{Name: "builders", Runner: "herdr", Limit: 3}, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := y.st.Claim(ctx, y.bead, "builders", "new", "yard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := y.st.MarkRunning(ctx, sess.ID, map[string]any{"agent": "yardr-one", "shell_pid": os.Getpid(), "shell_start": me.Start}); err != nil {
+		t.Fatal(err)
+	}
+	if kind, err := y.st.CallerOf(store.WithCaller(ctx, os.Getpid())); err != nil || kind != store.CallerBead {
+		t.Fatalf("this process is %v, %v: want a bead's pane", kind, err)
+	}
+	// A socket that knows its peer: every call below is this pane's.
+	sock := socket(t)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: Handler(y.st, nil), ConnContext: ConnContext}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	pane := NewClient(sock)
+	seq, err := y.st.AddAsk(ctx, y.bead, store.Ask{Question: "Keep the old links?", To: "jo", Context: []string{"the links."}}, "yardr-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("ask:%s:%d", y.bead, seq)
+	c, err := getCard(pane, id, "yardr-one")
+	if err != nil || !slices.Equal(actions(c), []string{"take_back"}) {
+		t.Fatalf("the asker's card from the pane = %v, %v; want take_back alone", actions(c), err)
+	}
+	if _, err := actCard(pane, cards.CardAction{ID: id, Action: "words", Turn: intp(0), Words: "keep"}, "yardr-one"); err == nil || !strings.Contains(err.Error(), "not for a bead's agent") {
+		t.Fatalf("an answer from the pane = %v, want the socket's refusal", err)
+	}
+	if res, err := actCard(pane, cards.CardAction{ID: id, Action: "take_back", Turn: intp(0), Words: "done here"}, "yardr-one"); err != nil || res.State != "taken back" {
+		t.Fatalf("the take-back from the pane = %+v, %v", res, err)
+	}
+}
+
+// Over the network an operator's device reads its own user's cards, with no
+// preview and no approval among them, and makes the writes of Calls through
+// ActCard as its user and no one else; any other device is served no card.
+func TestCardsOverTheNetwork(t *testing.T) {
+	y := newCardYard(t)
+	h := NewUserServer(y.st, func(context.Context) string { return "south" }, nil).Handler()
+	var reply struct{ Result []cards.Card }
+	raw := call(t, h, y.phone, "Cards", `{"user":"jo"}`)
+	if err := json.Unmarshal([]byte(raw), &reply); err != nil {
+		t.Fatalf("Cards over the network = %s: %v", raw, err)
+	}
+	if got := ids(reply.Result); len(got) != 3 || slices.Contains(got, "preview:site") {
+		t.Fatalf("jo's device reads %v, want the asks and the move alone", got)
+	}
+	// ada is no operator: her device reads her queue with UserAsks, which
+	// the listener shapes, and is served no card, her own included.
+	if got := call(t, h, y.tabs, "Cards", `{"user":"ada"}`); !strings.Contains(got, "the cards are an operator's device's") {
+		t.Fatalf("ada's device reading her cards = %s, want refused", got)
+	}
+	if got := call(t, h, y.tabs, "Cards", `{"user":"jo"}`); !strings.Contains(got, "this device calls as ada") {
+		t.Fatalf("ada's device reading jo's cards = %s, want refused", got)
+	}
+	if got := call(t, h, y.phone, "GetCard", `{"id":"preview:site"}`); !strings.Contains(got, `"not-found"`) {
+		t.Fatalf("jo's device reading the preview card = %s, want not found", got)
+	}
+	if got := call(t, h, y.phone, "ActCard", `{"req":{"id":"preview:site","action":"approve_preview","revision":"x"}}`); !strings.Contains(got, "make it by its own call") {
+		t.Fatalf("jo's device approving a preview through ActCard = %s, want refused", got)
+	}
+	pick := fmt.Sprintf(`{"req":{"id":"ask:%s:%d","action":"pick","turn":0,"option":1}`, y.bead, y.asks[0])
+	if got := call(t, h, y.tabs, "ActCard", pick+`,"actor":"jo"}`); !strings.Contains(got, "this device calls as ada") {
+		t.Fatalf("ada's device acting as jo = %s, want refused", got)
+	}
+	if got := call(t, h, y.phone, "ActCard", pick+`}`); !strings.Contains(got, `"state":"answered"`) {
+		t.Fatalf("jo's device picking = %s", got)
+	}
+}

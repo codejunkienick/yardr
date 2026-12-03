@@ -34,6 +34,7 @@ import (
 
 	"yardr.dev/yardr/internal/agents"
 	"yardr.dev/yardr/internal/blobpart"
+	"yardr.dev/yardr/internal/cards"
 	"yardr.dev/yardr/internal/eta"
 	"yardr.dev/yardr/internal/limits"
 	"yardr.dev/yardr/internal/peer"
@@ -189,25 +190,12 @@ func newAPI(st *store.Store, writeTimeout time.Duration) *api {
 			}
 			return store.MailText(st, store.WithOn(ctx, on), to, text, actor, files...)
 		})}
-	// Arrivals and Flows are computed over the store API, not in the
-	// store: the boards stay on the socket's public calls while the store
-	// stays a leaf.
-	methods["Arrivals"] = method{"Arrivals", reflect.ValueOf(
-		func(ctx context.Context, viewer ...string) (*eta.ArrivalBoard, error) {
-			v := ""
-			if len(viewer) > 0 {
-				v = viewer[0]
-			}
-			return eta.ArrivalsViaStore(ctx, st, v, time.Now())
-		})}
-	methods["Flows"] = method{"Flows", reflect.ValueOf(
-		func(ctx context.Context, viewer ...string) (*store.FlowsBoard, error) {
-			v := ""
-			if len(viewer) > 0 {
-				v = viewer[0]
-			}
-			return eta.FlowsViaStore(ctx, st, v, time.Now())
-		})}
+	methods["Arrivals"] = method{"Arrivals", boardCall(st, eta.ArrivalsViaStore)}
+	methods["Flows"] = method{"Flows", boardCall(st, eta.FlowsViaStore)}
+	src := cards.Source{Store: st, Allow: allowed, Calls: Calls, Device: func(ctx context.Context) bool { return userOf(ctx) != "" }}
+	for name, fn := range src.Methods() {
+		methods[name] = method{name, reflect.ValueOf(fn)}
+	}
 	methods["Providers"] = method{"Providers", reflect.ValueOf(
 		func(ctx context.Context) (*ProvidersBoard, error) {
 			return providersBoard(ctx, st)
@@ -264,6 +252,16 @@ func newAPI(st *store.Store, writeTimeout time.Duration) *api {
 		return st.Logger()
 	})
 	return a
+}
+
+// boardCall keeps the positional viewer optional for the socket's board reads.
+func boardCall[T any](st store.API, read func(context.Context, store.API, string, time.Time) (*T, error)) reflect.Value {
+	return reflect.ValueOf(func(ctx context.Context, viewer ...string) (*T, error) {
+		if len(viewer) == 0 {
+			return read(ctx, st, "", time.Now())
+		}
+		return read(ctx, st, viewer[0], time.Now())
+	})
 }
 
 func (a *api) readLimits(lim *limits.Reader) {

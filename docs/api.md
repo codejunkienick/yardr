@@ -71,12 +71,15 @@ hold a bead and add an edge but not lift a hold or remove a `blocks` edge,
 which only a person or a crew member does. An advance along the edge
 `done-safe` takes is held to the depot's security paths as the outcome is. Every call this page names is read or agent but those of
 [`OperatorCalls`](#over-the-network), which are admin, all but
-`SourceGrants`, which is read on the socket and the operator's on the
-listener, `SessionScreen`, `Line`, `Prime`, `Teammates`, `TelemetryShow`,
+`SourceGrants` and `Limits`, which are read on the socket and the operator's
+on the listener, `SessionScreen`, `Line`, `Prime`, `Teammates`, `TelemetryShow`,
 `TelemetrySet`, `DevicePairState` and `DevicePairClose`, whose socket class
 is operator,
 and `UninviteTeammate`, whose socket class
-is agent.
+is agent. [`ActCard`](#actcard) is agent at this line, and is then held to
+the class of the write its action stands for, so a bead's agent takes its
+own ask back with it and makes no other; the actions [`Cards`](#cards)
+offers are those the caller's class lets through.
 
 It is a line against mistakes, not a wall. Every agent runs as the one OS
 user the yard runs as, and the pane is told by the process tree and the
@@ -135,7 +138,7 @@ the build of yardr that serves, and `X-Yardr-Pid`, its process.
 | code | what it says |
 |---|---|
 | `not-found` | the yard has no such user, crew member, peer |
-| `conflict` | a guarded write was drawn from a read that is stale: [`AnswerAskExpected`](#answeraskexpected), [`DeferAskExpected`](#deferaskexpected) and [`DeclineAskExpected`](#declineaskexpected) wrote nothing; read again |
+| `conflict` | a guarded write was drawn from a read that is stale: [`AnswerAskExpected`](#answeraskexpected), [`DeferAskExpected`](#deferaskexpected), [`DeclineAskExpected`](#declineaskexpected) and [`ActCard`](#actcard) wrote nothing; read again |
 | `device-taken` | the user has a device of the name already: [`DevicePairOpen`](#devicepairopen) opened nothing, and the edge's enrolment enrolled nothing; remove it first or choose another name |
 | `taken`, `at-limit`, `ambiguous` | none of the calls below answers these today |
 | `replacing` | the server is about to start a newer build of itself, and did not run the call: see [Builds](#builds) |
@@ -342,7 +345,7 @@ Mail was queued for one of a linked yard: the conversation with `<data.to>@<data
 
 ```json
 {
-  "seq": 211,
+  "seq": 212,
   "kind": "mail",
   "actor": "jo",
   "data": {
@@ -370,7 +373,7 @@ A user or a crew member acknowledged its mail: either everything through `data.t
 
 ```json
 {
-  "seq": 213,
+  "seq": 214,
   "kind": "mail_read",
   "data": {
     "reader": "jo",
@@ -393,13 +396,13 @@ A crew member acknowledged its inbox through at least one non-mail delivery, suc
 
 ```json
 {
-  "seq": 339,
+  "seq": 341,
   "kind": "inbox_read",
   "actor": "signalman",
   "data": {
     "reader": "signalman",
     "session": "",
-    "through": 337
+    "through": 339
   },
   "at": "2026-10-08T09:30:00Z"
 }
@@ -421,13 +424,13 @@ The yard typed an inbox line into a crew member's pane and advanced its notified
 
 ```json
 {
-  "seq": 338,
+  "seq": 340,
   "kind": "inbox_shown",
   "actor": "signalman",
   "data": {
     "reader": "signalman",
     "session": "",
-    "through": 337
+    "through": 339
   },
   "at": "2026-10-08T09:30:00Z"
 }
@@ -571,7 +574,7 @@ A user acknowledged their notifications, in this client or another.
 
 ```json
 {
-  "seq": 215,
+  "seq": 216,
   "kind": "notifications_read",
   "data": {
     "reader": "jo",
@@ -721,7 +724,7 @@ A hook's thread made its bounded few beads in a day, so the event that would hav
 
 ```json
 {
-  "seq": 198,
+  "seq": 199,
   "kind": "flap_held",
   "actor": "yard",
   "data": {
@@ -1606,7 +1609,7 @@ POST /call/Head
 {}
 
 {
-  "result": 208
+  "result": 209
 }
 ```
 
@@ -2175,7 +2178,7 @@ POST /call/Conversation
       "as": "jo"
     },
     {
-      "seq": 209,
+      "seq": 210,
       "at": "2026-10-08T09:30:00Z",
       "from": "jo",
       "to": "yardmaster",
@@ -2184,7 +2187,7 @@ POST /call/Conversation
       "on": "Line · footplate · default · review"
     },
     {
-      "seq": 210,
+      "seq": 211,
       "at": "2026-10-08T09:30:00Z",
       "from": "jo",
       "to": "yardmaster",
@@ -2210,7 +2213,7 @@ POST /call/Conversation
 {
   "result": [
     {
-      "seq": 209,
+      "seq": 210,
       "at": "2026-10-08T09:30:00Z",
       "from": "jo",
       "to": "yardmaster",
@@ -2219,7 +2222,7 @@ POST /call/Conversation
       "on": "Line · footplate · default · review"
     },
     {
-      "seq": 210,
+      "seq": 211,
       "at": "2026-10-08T09:30:00Z",
       "from": "jo",
       "to": "yardmaster",
@@ -2246,7 +2249,7 @@ POST /call/Conversation
 {
   "result": [
     {
-      "seq": 211,
+      "seq": 212,
       "at": "2026-10-08T09:30:00Z",
       "from": "jo",
       "to": "clerk@north",
@@ -3098,10 +3101,20 @@ POST /call/UserAsks
         "turn": 0
       },
       {
+        "bead": "yd-greet",
+        "bead_title": "The greeting",
+        "topic": "",
+        "ask": 73,
+        "question": "A plant for the newcomer's desk?",
+        "asker": "yardmaster",
+        "since": "2026-10-08T09:30:00Z",
+        "turn": 0
+      },
+      {
         "bead": "yd-crm",
         "bead_title": "Read the CRM",
         "topic": "",
-        "ask": 75,
+        "ask": 76,
         "question": "Set up the hosted source?",
         "asker": "yardmaster",
         "since": "2026-10-08T09:30:00Z",
@@ -3162,7 +3175,7 @@ POST /call/UserAsks
         "bead": "yd-crm",
         "bead_title": "Read the CRM",
         "topic": "",
-        "ask": 76,
+        "ask": 77,
         "question": "Set up the hosted source for the elders too?",
         "asker": "yardmaster",
         "since": "2026-10-08T09:30:00Z",
@@ -3226,7 +3239,7 @@ POST /call/UserAsks
         "bead": "yd-letin",
         "bead_title": "A message reached talk from U111 in channel C1. Who is this?",
         "topic": "",
-        "ask": 73,
+        "ask": 74,
         "question": "A message reached talk from U111 in channel C1. Who is this?",
         "asker": "yard",
         "since": "2026-10-08T09:30:00Z",
@@ -3234,7 +3247,7 @@ POST /call/UserAsks
         "state": "answered",
         "option": 6,
         "option_label": "Let in, once",
-        "delivered": [203, 204],
+        "delivered": [204, 205],
         "weight": [
           {
             "class": "as-user",
@@ -4645,10 +4658,20 @@ POST /call/UserOpenAsks
         "turn": 0
       },
       {
+        "bead": "yd-greet",
+        "bead_title": "The greeting",
+        "topic": "",
+        "ask": 73,
+        "question": "A plant for the newcomer's desk?",
+        "asker": "yardmaster",
+        "since": "2026-10-08T09:30:00Z",
+        "turn": 0
+      },
+      {
         "bead": "yd-crm",
         "bead_title": "Read the CRM",
         "topic": "",
-        "ask": 75,
+        "ask": 76,
         "question": "Set up the hosted source?",
         "asker": "yardmaster",
         "since": "2026-10-08T09:30:00Z",
@@ -4906,6 +4929,190 @@ POST /call/BeadMoves
 Every rule of [`Waiting`](#waiting) holds here, except that a bead at its flow's first stage is served too where the person is a member of its stage's manual group (or the group lists none). So a bead detail view can offer a person the moves of a bead in `backlog` or `triage` without putting every first-stage bead into their `Waiting` list. A bead the viewer may not see, or one that does not exist, answers `null` rather than `not-found`.
 
 `flow_error` and `template_error` ride on the row as in [`Waiting`](#waiting). Read it again on the same events as [`Waiting`](#waiting) for this bead.
+
+### `Cards`
+
+The person's decisions as one card model, so a client draws every kind of them without telling the calls apart: each open ask addressed to them, of any kind (a question, a stage's card, a run, a setup, a secret, a depot push, a mapping, a pairing), as [`UserAsks`](#userasks) lists it; each bead parked for them, as [`Waiting`](#waiting) lists it; and, in an operator's list, each app preview waiting for approval. Each card says what it is (`kind`), where it stands (`state`), the guard its write names (`turn`, `held` or `revision`), and what the caller may do with it (`actions`), each action one write of this page that [`ActCard`](#actcard) makes. It is a translation over those calls, with their gates: only the user reads their queue, and an operator any user's. Over the network the cards are an operator's device's alone, as the device's user, and offer no approval and no preview, which the device makes by their own calls; any other device reads [`UserAsks`](#userasks), [`Waiting`](#waiting) and [`Bead`](#bead), which the listener shapes for it.
+
+| argument | type | |
+|---|---|---|
+| `user` | string | the user |
+| `state` | string | `open` (left out, the same), `decided` or `all`; open cards come first, the asks, then the parked beads, then the previews, and the decided follow, newest first |
+| `kinds` | array of string | the families kept: `ask`, `move` and `preview`; left out, all three |
+| `limit` | number | the most cards answered; left out, `0`: no limit |
+| `actor` | string | who reads: the user's name, or an operator's; left out, the user |
+| `viewer` | string | who reads the cards: no bead they may not see stands among them; a device's viewer is its user; left out, the yard itself |
+
+```
+POST /call/Cards
+{"user":"jo","kinds":["move"],"actor":"jo","viewer":"jo"}
+
+{
+  "result": [
+    {
+      "id": "move:yd-notes",
+      "kind": "move",
+      "state": "open",
+      "turn": 0,
+      "revision": "01KJ8W3C5T0E9XRQ2NAM4PBD7F",
+      "bead": "yd-notes",
+      "bead_title": "Publish the release notes",
+      "stage": "proof",
+      "to": "jo",
+      "since": "2026-10-08T09:30:00Z",
+      "title": "Publish the release notes",
+      "summary": "waits in proof for elders",
+      "moves": [
+        {
+          "kind": "done",
+          "label": "done: finish as published (closes the bead)",
+          "outcome": "done",
+          "to": "published",
+          "terminal": true
+        },
+        {
+          "kind": "done",
+          "label": "changes: send back to draft (note required)",
+          "outcome": "changes",
+          "to": "draft",
+          "note_required": true
+        }
+      ],
+      "group": "elders",
+      "actions": [
+        {
+          "action": "move",
+          "label": "Move",
+          "moves": [
+            {
+              "kind": "done",
+              "label": "done: finish as published (closes the bead)",
+              "outcome": "done",
+              "to": "published",
+              "terminal": true
+            },
+            {
+              "kind": "done",
+              "label": "changes: send back to draft (note required)",
+              "outcome": "changes",
+              "to": "draft",
+              "note_required": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+| field of the result | type | |
+|---|---|---|
+| `[].id` | string | what names the card to [`GetCard`](#getcard) and [`ActCard`](#actcard): `ask:<bead>:<seq>`, `move:<bead>` or `preview:<app>` |
+| `[].kind` | string | `ask`, `stage_ask`, `run`, `setup`, `secret`, `depot_push`, `identity`, `pairing`, `move` or `preview`. A later build may add a kind: one a client does not know is drawn by its `title` and `actions` |
+| `[].state` | string | an ask's state as [`Bead`](#bead) tells it, `carrying` or `failed` for an approval the yard carries out or whose carrying out failed; `open` on a parked bead; on a preview `open`, `answered` once approved and `declined` once refused |
+| `[].turn` | number | an ask's `turn`, which a guarded write names; `0` on any other card |
+| `[].revision` | string, may be absent | a parked bead's revision, or a preview's proposal, which a write on it names; absent on an ask |
+| `[].bead` | string | the bead the card stands on |
+| `[].bead_title` | string | the bead's title |
+| `[].stage` | string | the stage the bead stands in |
+| `[].to` | string | whose decision it is |
+| `[].since` | time | when it began to wait |
+| `[].title` | string | the card's headline: an ask's question, a bead's title, a preview's app |
+| `[].summary` | string | the card's line beneath, in the yard's words |
+| `[].moves` | array | a parked bead's moves, as `actions` of its [`Waiting`](#waiting) row |
+| `[].group` | string | the manual group whose stage it is |
+| `[].actions` | array | what the caller may do with the card; empty where nothing |
+| `[].actions[].action` | string | the write: `pick`, `words`, `defer`, `decline`, `take_back`, `approve`, `approve_setup`, `give_secret`, `move`, `approve_preview` or `refuse_preview` |
+| `[].actions[].label` | string | a label for its button |
+| `[].actions[].moves` | array, may be absent | on `move`, the moves the caller makes, one of which the write names |
+
+An ask's card carries its blocks as [`Bead`](#bead) tells the ask: `context`, `options` with `recommend` and `why`, `about`, `secret`, `run`, `ran`, `setup`, `depot_push` and `identity` (whose `held` count stands at `held` too), with `weight`, `weighty`, `strong` and `fields`, the inputs an approval takes, and `decision`, what was done with an ask that is not open. A preview's carries its row as `app`. An action carries what its write takes: `options`, numbered as the pick names them, `fields`, `moves`, `requires_words`, `requires_weighed` (send `weighed` once the person passed the weight) and `operator_only`. A question another yard asked stands among them with no action: it is answered by its own calls. Read it again on the events of the calls it is made of.
+
+### `GetCard`
+
+One card of [`Cards`](#cards) by its `id`, with its bead's `body`. A `move:<bead>` card is the bead's moves for the caller, as [`BeadMoves`](#beadmoves) reads them. A card that stands no more is `not-found`; an `id` of no card's shape is refused by its shape.
+
+| argument | type | |
+|---|---|---|
+| `id` | string | the card's `id` |
+| `include_preview` | bool | taken from a client that asks for the card as a page as well; this yard sends none, and the card's fields are the card |
+| `tz` | string | the zone that page would tell times in; taken and unused, as `include_preview` |
+| `actor` | string | who reads: whose actions the card offers |
+| `viewer` | string | who reads the card: a bead they may not see is `not-found`; a device's viewer is its user; left out, the yard itself |
+
+```
+POST /call/GetCard
+{"id":"ask:yd-greet:73","actor":"jo","viewer":"jo"}
+
+{
+  "result": {
+    "id": "ask:yd-greet:73",
+    "kind": "ask",
+    "state": "open",
+    "turn": 0,
+    "bead": "yd-greet",
+    "ask": 73,
+    "asker": "yardmaster",
+    "title": "A plant for the newcomer's desk?",
+    "context": ["the newcomer arrives Monday."],
+    "options": [
+      {
+        "label": "Monday",
+        "consequence": "the welcome is Monday"
+      },
+      {
+        "label": "Friday",
+        "consequence": "the welcome waits for the week's end"
+      },
+      {
+        "label": "You decide",
+        "consequence": "leave it to yardmaster"
+      }
+    ],
+    "actions": [
+      {
+        "action": "pick",
+        "options": [
+          {
+            "number": 1
+          },
+          {
+            "number": 2
+          },
+          {
+            "number": 3
+          }
+        ]
+      },
+      {
+        "action": "defer"
+      },
+      {
+        "action": "decline"
+      },
+      {
+        "action": "take_back"
+      }
+    ]
+  }
+}
+```
+
+| field of the result | type | |
+|---|---|---|
+| `id` | string | as in [`Cards`](#cards) |
+| `kind` | string | as in [`Cards`](#cards) |
+| `state` | string | as in [`Cards`](#cards) |
+| `turn` | number | the ask's `turn` |
+| `bead` | string | the bead |
+| `ask` | number | the ask note's seq |
+| `asker` | string | who asked |
+| `title` | string | the question |
+| `context` | array of string | what the question is about |
+| `options` | array | the options, in order |
+| `actions[].action` | string | as in [`Cards`](#cards) |
+| `actions[].options[].number` | number, may be absent | on `pick`, the number the write names |
 
 ### `MoveBead`
 
@@ -6500,7 +6707,7 @@ POST /call/Bead
         ]
       },
       {
-        "ask": 75,
+        "ask": 76,
         "to": "jo",
         "asker": "yardmaster",
         "since": "2026-10-08T09:30:00Z",
@@ -6586,7 +6793,7 @@ POST /call/Bead
         ]
       },
       {
-        "ask": 76,
+        "ask": 77,
         "to": "jo",
         "asker": "yardmaster",
         "since": "2026-10-08T09:30:00Z",
@@ -6705,7 +6912,7 @@ POST /call/Bead
     "notes": [],
     "asks": [
       {
-        "ask": 73,
+        "ask": 74,
         "to": "jo",
         "asker": "yard",
         "since": "2026-10-08T09:30:00Z",
@@ -6748,7 +6955,7 @@ POST /call/Bead
         "state": "answered",
         "option": 6,
         "turn": 1,
-        "delivered": [203, 204],
+        "delivered": [204, 205],
         "weight": [
           {
             "class": "as-user",
@@ -8416,7 +8623,7 @@ POST /call/MailExchange
         ]
       },
       {
-        "seq": 245,
+        "seq": 246,
         "at": "2026-10-08T09:30:00Z",
         "from": "jo",
         "to": "yardmaster",
@@ -8450,6 +8657,38 @@ POST /call/MailExchange
 | `truncated` | bool | `true` when an ancestor was pruned from the log, so earlier mail of the thread is no longer in the yard |
 
 Over the network `user` and `actor` are the device's user: left out they are filled in, and one naming anyone else is refused with no call made; on the socket `actor` is the caller's word, as for [`UserInbox`](#userinbox). A letter from a name a linked yard trusts as the user, or one written through a device, carries `as` and `via`, and `on` where its client said what its window showed, as a letter of [`Conversation`](#conversation) does.
+
+### `ActCard`
+
+Makes one action a card of [`Cards`](#cards) offers, through the write of this page it stands for: `pick` and `words` are [`AnswerAskExpected`](#answeraskexpected), `defer` [`DeferAskExpected`](#deferaskexpected), `decline` [`DeclineAskExpected`](#declineaskexpected), `take_back` [`TakeBackAsk`](#takebackask), `approve` `ApproveAsk`, `approve_setup` `ApproveSetup`, `give_secret` `GiveSecret`, `move` [`MoveBead`](#movebead), and `approve_preview` and `refuse_preview` the preview's approval and refusal. The card is read again first: a `turn`, `held` or `revision` that is not the card's now is refused with the code `conflict` and writes nothing, and an action the card does not offer the caller is refused. The write keeps every rule of its own, and the guarded answers and the move check their guard again inside their write. On the socket the call is held to the class of the write it stands for, so a bead's agent takes its own ask back and makes no other; over the network it makes the writes of the calls above alone, as the device's user.
+
+| argument | type | |
+|---|---|---|
+| `req` | object | the action: `id` and `action`; `turn` on an ask, with `held` on a mapping card, and `revision` on a move or a preview, as the card was read; then what the write takes: `option`, `words` (a decline's and a take-back's reason too), `values`, `account`, `host`, `site`, `outcome`, `to`, `note` and `weighed`. A field it has not is refused without being named. `idempotency_key` is taken and kept nowhere: a retry is refused by the guard |
+| `actor` | string | who acts |
+
+```
+POST /call/ActCard
+{"req":{"id":"ask:yd-greet:73","action":"pick","turn":0,"option":1},"actor":"jo"}
+
+{
+  "result": {
+    "id": "ask:yd-greet:73",
+    "action": "pick",
+    "state": "answered",
+    "turn": 1
+  }
+}
+```
+
+| field of the result | type | |
+|---|---|---|
+| `id` | string | the card |
+| `action` | string | the action made |
+| `state` | string | the card's state read after the write; `answered` for a card that stands no more, a moved bead's |
+| `turn` | number | the card's turn read after the write |
+
+The write's own answer rides beside, where it has one: `approved` (`ApproveAsk`'s), `setup` (`ApproveSetup`'s), `keyed` (`GiveSecret`'s), `moved` ([`MoveBead`](#movebead)'s) and `preview`, the preview's row. When the call ends without a reply the write may have run: read the card again, never make the write again.
 
 <!-- /calls -->
 
@@ -9020,12 +9259,12 @@ POST /call/ApproveSetup
 
 ```
 POST /call/ApproveSetup
-{"bead":"yd-crm","ask":75,"option":1,"values":{"HOSTED_ACCOUNT":"ada@example.com"},"sign_in":"yardr","actor":"jo","weighed":true}
+{"bead":"yd-crm","ask":76,"option":1,"values":{"HOSTED_ACCOUNT":"ada@example.com"},"sign_in":"yardr","actor":"jo","weighed":true}
 
 {
   "result": {
     "bead": "yd-crm",
-    "ask": 75,
+    "ask": 76,
     "asker": "yardmaster",
     "pack": "hosted",
     "preset": "read",
@@ -10450,7 +10689,7 @@ POST /call/UninviteTeammate
 {
   "result": {
     "bead": "yd-uninvite",
-    "ask": 104
+    "ask": 106
   }
 }
 ```
@@ -11103,7 +11342,7 @@ Reads the messages a mapping card holds: the bodies of the deliveries of a sende
 
 ```
 POST /call/IdentityHeldPayloads
-{"bead":"yd-held","ask":105,"actor":"jo"}
+{"bead":"yd-held","ask":107,"actor":"jo"}
 
 {
   "result": ["{\"channel\":\"C1\",\"sender\":\"U222\",\"text\":\"Is the shed still free on Monday?\"}"]
@@ -11124,7 +11363,7 @@ Reads the stored body of a hook event, as `yardr hook show <seq>` does: the deli
 
 ```
 POST /call/HookPayload
-{"seq":203}
+{"seq":204}
 
 {
   "result": "eyJjaGFubmVsIjoiQzEiLCJzZW5kZXIiOiJVMTExIiwidGV4dCI6IkNhbiB0aGUgc2hlZCBsYW5kIG9uIE1vbmRheT8ifQ=="
@@ -11601,7 +11840,7 @@ POST /call/Limits
       }
     ],
     "unmapped": ["grok", "codex"],
-    "head": 335
+    "head": 337
   }
 }
 ```
@@ -11649,7 +11888,7 @@ POST /call/Limits
     ],
     "sources": [],
     "unmapped": [],
-    "head": 335
+    "head": 337
   }
 }
 ```
@@ -11692,7 +11931,7 @@ POST /call/Limits
       }
     ],
     "unmapped": [],
-    "head": 335
+    "head": 337
   }
 }
 ```
