@@ -151,32 +151,49 @@ func TestSameModelUnderAnotherNameIsNoMismatch(t *testing.T) {
 	}
 }
 
-// The context window is the asked name's bracketed suffix, or 200k: the
-// suffix modelWords holds no part of the name.
 func TestContextWindow(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		model string
-		want  int
+		kind, model string
+		want        int
 	}{
-		"no name":        {"", 200000},
-		"no suffix":      {"opus", 200000},
-		"a dated id":     {"claude-opus-5-5-20260801", 200000},
-		"a million":      {"opus[1m]", 1000000},
-		"thousands":      {"sonnet[200k]", 200000},
-		"bare tokens":    {"opus[500000]", 500000},
-		"upper unit":     {"opus[1M]", 1000000},
-		"no unit":        {"opus[]", 200000},
-		"no number":      {"opus[m]", 200000},
-		"no window":      {"opus[none]", 200000},
-		"zero":           {"opus[0]", 200000},
-		"unclosed":       {"opus[1m", 1000000},
-		"reported names": {"Opus 5.5", 200000},
+		"no name":             {"claude", "", 200000},
+		"200k Claude":         {"claude", "claude-sonnet-4-5-20250929", 200000},
+		"provider alias":      {"claude", "sonnet", 200000},
+		"opus alias":          {"claude", "opus", 400000},
+		"best alias":          {"claude", "best", 400000},
+		"opus 5.5":            {"claude", "claude-opus-5-5", 400000},
+		"opus 5":              {"claude", "claude-opus-5", 400000},
+		"opus 4.8":            {"claude", "claude-opus-4-8", 400000},
+		"opus 4.7":            {"claude", "claude-opus-4-7", 400000},
+		"fable alias":         {"claude", "fable", 400000},
+		"fable 5":             {"claude", "claude-fable-5", 400000},
+		"fable 5.1":           {"claude", "claude-fable-5-1", 400000},
+		"fable 5.2":           {"claude", "claude-fable-5-2", 400000},
+		"sonnet 5":            {"claude", "claude-sonnet-5", 400000},
+		"sonnet 5.5":          {"claude", "claude-sonnet-5-5", 400000},
+		"haiku 5.5":           {"claude", "claude-haiku-5-5", 400000},
+		"dated opus ID":       {"claude", "claude-opus-5-5-20260801", 400000},
+		"dated sonnet ID":     {"claude", "claude-sonnet-5-5-20260801", 400000},
+		"invalid date":        {"claude", "claude-opus-5-5-20261301", 200000},
+		"same alias in pi":    {"pi", "opus", 200000},
+		"same dated ID in pi": {"pi", "claude-opus-5-5-20260801", 200000},
+		"a million":           {"claude", "opus[1m]", 1000000},
+		"dated ID with size":  {"claude", "claude-opus-5-5-20260801[1m]", 1000000},
+		"thousands":           {"claude", "opus[200k]", 200000},
+		"bare tokens":         {"claude", "opus[500000]", 500000},
+		"upper unit":          {"claude", "opus[1M]", 1000000},
+		"no unit":             {"claude", "opus[]", 200000},
+		"no number":           {"claude", "opus[m]", 200000},
+		"no window":           {"claude", "opus[none]", 200000},
+		"zero":                {"claude", "opus[0]", 200000},
+		"unclosed":            {"claude", "opus[1m", 1000000},
+		"reported names":      {"claude", "Opus 5.5", 200000},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if got := dispatch.ContextWindow(tc.model); got != tc.want {
-				t.Errorf("ContextWindow(%q) = %d, want %d", tc.model, got, tc.want)
+			if got := dispatch.ContextWindow(tc.kind, tc.model); got != tc.want {
+				t.Errorf("ContextWindow(%q, %q) = %d, want %d", tc.kind, tc.model, got, tc.want)
 			}
 		})
 	}

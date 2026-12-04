@@ -101,6 +101,21 @@ func TestContextThresholds(t *testing.T) {
 			t.Fatalf("reading = %+v", r.CrewSession)
 		}
 	})
+	t.Run("a Claude snapshot uses its 400k default", func(t *testing.T) {
+		t.Parallel()
+		s, f, d := crewSetup(t, store.CrewMember{Config: map[string]any{"model": "claude-opus-5-5-20260801"}})
+		f.ctxOK, f.ctxUsed = true, 120000 // 30% of 400k.
+		must(t, d.Reconcile(ctx))
+		must(t, d.Reconcile(ctx))
+		if r, _ := s.GetCrew(ctx, "yardmaster"); r.ContextPct != 30 || r.ContextWindow != 400000 || r.ContextAskedAt != nil || len(f.nudges) != 0 {
+			t.Fatalf("at 120k: %+v; nudges %v", r.CrewSession, f.nudges)
+		}
+		f.ctxUsed = 240000 // 60% of 400k.
+		must(t, d.Reconcile(ctx))
+		if r, _ := s.GetCrew(ctx, "yardmaster"); r.ContextPct != 60 || r.ContextAskedAt == nil || len(f.nudges) != 1 {
+			t.Fatalf("at 240k: %+v; nudges %v", r.CrewSession, f.nudges)
+		}
+	})
 	t.Run("an agy window", func(t *testing.T) {
 		t.Parallel()
 		s, f, d := crewSetup(t, store.CrewMember{Config: map[string]any{"kind": "agy", "model": "gemini-4-hydrogen-high"}})
