@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -114,4 +116,51 @@ func TestContextSourceUsageIn(t *testing.T) {
 			t.Errorf("malformed model returned %d, %d, %v, %v, %v", used, window, ok, reset, err)
 		}
 	})
+}
+
+// A window read beside the session file is the file's while it names one,
+// the declared window before, and an error naming the file or field, never
+// its text, when it says something else.
+func TestContextSourceWindowBeside(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	session := filepath.Join(dir, "updates.jsonl")
+	grok := store.ContextSource{Usage: "params._meta", Tokens: []string{"totalTokens"}, Window: 256000, WindowFile: "signals.json", WindowField: "contextWindowTokens"}
+	// The line's window is not read: the file's is.
+	if used, window, ok, _, err := grok.ReadIn([]byte(`{"params":{"_meta":{"totalTokens":9}},"contextWindowTokens":1}`)); err != nil || !ok || used != 9 || window != 256000 {
+		t.Fatalf("ReadIn = %d, %d, %v, %v; want 9, 256000", used, window, ok, err)
+	}
+	put := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "signals.json"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name, file string
+		want       int
+		err        string
+	}{
+		{"no file yet", "", 256000, ""},
+		{"500k", `{"contextWindowTokens":500000}`, 500000, ""},
+		{"256k", `{"contextWindowTokens":256000}`, 256000, ""},
+		{"no window yet", `{"turnCount":0}`, 256000, ""},
+		{"not a number", `{"contextWindowTokens":"private text"}`, 0, "contextWindowTokens must be a positive integer"},
+		{"zero", `{"contextWindowTokens":0}`, 0, "contextWindowTokens must be a positive integer"},
+		{"no JSON", `private text`, 0, "signals.json is no JSON object"},
+		{"a list", `[1]`, 0, "signals.json is no JSON object"},
+		{"too long", `{"x":"` + strings.Repeat("a", 1<<20) + `"}`, 0, "signals.json is over"},
+	} {
+		if c.file != "" {
+			put(c.file)
+		}
+		window, err := grok.WindowBeside(session)
+		if c.err == "" && (err != nil || window != c.want) || c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err) || strings.Contains(err.Error(), "private text")) {
+			t.Errorf("%s: window %d, %v; want %d, %q", c.name, window, err, c.want, c.err)
+		}
+	}
+	// A source with no window file has its declared window.
+	if window, err := (store.ContextSource{Window: 1000}).WindowBeside(session); err != nil || window != 1000 {
+		t.Errorf("no window file: %d, %v", window, err)
+	}
 }

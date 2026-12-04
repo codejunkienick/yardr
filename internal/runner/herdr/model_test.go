@@ -81,7 +81,24 @@ func TestHerdrModelReadsTheAgentsSessionFile(t *testing.T) {
 	// second file of wtA's first session, makes nothing ambiguous.
 	write(filepath.Join(muse, "sessions", ".msp-view-g11", "a", "b", "hid", "session.jsonl"),
 		fmt.Sprintf("{\"sequence\":3,\"recorded_at\":%d,\"payload_type\":\"runtime.session.metadata\",\"payload\":{\"record\":{\"workspace_root\":%q}}}\n", claimA.Add(4*time.Second).UnixMicro(), wtA))
-	h := &Herdr{AgentHomes: map[string]string{"claude": claude, "codex": codex, "muse": muse}, Bin: fakeHerdrBin(t, `agent() { echo '{"id":"x","result":{"type":"agent_info","agent":{"agent":"'"$1"'","agent_session":{"kind":"id","value":"'"$2"'"},"agent_status":"idle"}}}'; }
+	// Grok names the worktree in the directory its session's directory stands
+	// in, percent-encoded, and no line names it: a file of another worktree,
+	// even of the same start, is no candidate and is never opened (this one
+	// cannot be), and a directory that does not decode names no worktree.
+	grok := t.TempDir()
+	wtG := "/work/wt-g"
+	grokFile := func(dir, id, model string, start time.Time, mode os.FileMode) {
+		t.Helper()
+		path := filepath.Join(grok, "sessions", dir, id, "updates.jsonl")
+		write(path, fmt.Sprintf(`{"timestamp":%d,"timestamp_us":%d,"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","_meta":{"modelId":%q}}}}`+"\n", start.Unix(), start.UnixMicro(), model))
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grokFile("%2Fwork%2Fwt-g", "ga", "grok-4.7", claimA.Add(4*time.Second), 0o600)
+	grokFile("%2Fwork%2Fwt-g-other", "gx", "grok-4.6", claimA.Add(4*time.Second), 0o000)
+	grokFile("%2Fwork%2Fwt-g%ZZ", "gz", "grok-4.6", claimA.Add(4*time.Second), 0o600)
+	h := &Herdr{AgentHomes: map[string]string{"claude": claude, "codex": codex, "muse": muse, "grok": grok}, Bin: fakeHerdrBin(t, `agent() { echo '{"id":"x","result":{"type":"agent_info","agent":{"agent":"'"$1"'","agent_session":{"kind":"id","value":"'"$2"'"},"agent_status":"idle"}}}'; }
 case "$3" in
   answered) agent claude c1 ;;
   silent)   agent claude c2 ;;
@@ -139,6 +156,9 @@ esac`)}
 		// No worktree, or a kind with no workspace, matches nothing.
 		{name: "no worktree", handle: map[string]any{"kind": "muse"}, startedAt: claimA},
 		{name: "a kind with no workspace", handle: map[string]any{"kind": "codex", "worktree": wtA}, startedAt: claimA},
+		{name: "grok matched by its directory", handle: map[string]any{"kind": "grok", "worktree": wtG}, startedAt: claimA, model: "grok-4.7", id: "ga"},
+		{name: "grok worktree with no directory", handle: map[string]any{"kind": "grok", "worktree": "/work/wt"}, startedAt: claimA},
+		{name: "grok file before the start", handle: map[string]any{"kind": "grok", "worktree": wtG}, startedAt: claimA.Add(5 * time.Second)},
 	} {
 		got, err := h.Model(ctx, c.handle, c.startedAt)
 		if err != nil || got != c.model {

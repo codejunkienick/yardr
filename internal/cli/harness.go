@@ -315,6 +315,14 @@ func printHarness(w io.Writer, h store.Harness, has bool) {
 		fmt.Fprintln(w, "  no source known: nothing is recorded and nothing compared")
 	} else {
 		fmt.Fprintf(w, "  %s: %s of the first %s that names one\n", sessionFiles(m.Home, m.HomeEnv, m.Glob), m.Field, lineOf(m.Type, m.TypeField))
+		if ws := m.Workspace; ws != nil {
+			// How a session herdr names no id for is found (a Muse or Grok pane).
+			names := fmt.Sprintf("a %s names it at %s", lineOf(ws.Type, m.TypeField), ws.Field)
+			if m.WorktreeInGlob() {
+				names = "its {workspace} segment, percent-decoded, is it"
+			}
+			fmt.Fprintf(w, "  with no session id from herdr: the one file that names the session's worktree (%s) and whose first %s falls in the session's start window\n", names, ws.At)
+		}
 	}
 	// Context reads the session file the session locator names, else the
 	// model source's; the loader refuses one with neither.
@@ -326,10 +334,14 @@ func printHarness(w io.Writer, h store.Harness, has bool) {
 		fmt.Fprintln(w, "\nThe context its agent holds: a crew member is asked for a handoff at its --context-handoff percent of the window")
 		fmt.Fprintf(w, "  %s: %s at %s of the last %s that has any of them\n",
 			sessionFiles(src.Home, src.HomeEnv, src.Glob), strings.Join(tokens, " + "), c.Usage, lineOf(c.Type, c.TypeField))
-		if c.Window > 0 {
+		switch {
+		case c.WindowFile != "" && c.Window > 0:
+			fmt.Fprintf(w, "  window: %s of %s beside the session file; %d tokens until it is there\n", c.WindowField, c.WindowFile, c.Window)
+		case c.WindowFile != "":
+			fmt.Fprintf(w, "  window: %s of %s beside the session file; the model's until it is there\n", c.WindowField, c.WindowFile)
+		case c.Window > 0:
 			fmt.Fprintf(w, "  window: %d tokens\n", c.Window)
-		}
-		if c.WindowField != "" {
+		case c.WindowField != "":
 			fmt.Fprintf(w, "  window: from %s of the same line; no reading until it is present\n", c.WindowField)
 		}
 		if c.ModelField != "" {

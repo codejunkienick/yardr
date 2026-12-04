@@ -3,6 +3,8 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -108,3 +110,68 @@ func fallbackProblems(cat Catalogue, subject string, cfg, old map[string]any) []
 	}
 	return nil
 }
+
+// SessionIn is the session id of a file found by Pattern(dir, "*"): the
+// segment of path (under dir) that stands where Glob has {session}. ok is
+// false when path is not under dir, does not have the glob's number of
+// segments, or the glob holds {session} inside a longer segment, which
+// names no id this way.
+func (s ModelSource) SessionIn(dir, path string) (id string, ok bool) {
+	return segmentIn(s.Glob, sessionID, dir, path)
+}
+
+// WorktreeInPath is the worktree the path of a matched file names: the
+// segment where Glob has {workspace}, percent-decoded, read as SessionIn
+// reads the id. ok is false where SessionIn's would be, when the glob holds
+// no {workspace}, and when the segment does not decode or decodes to
+// nothing.
+func (s ModelSource) WorktreeInPath(dir, path string) (worktree string, ok bool) {
+	seg, ok := segmentIn(s.Glob, worktreeSegment, dir, path)
+	if !ok {
+		return "", false
+	}
+	worktree, err := url.PathUnescape(seg)
+	return worktree, err == nil && worktree != ""
+}
+
+// WorktreeInGlob reports whether the glob holds {workspace} as a segment,
+// so that a file's path names its worktree.
+func (s ModelSource) WorktreeInGlob() bool {
+	return slices.Contains(strings.Split(s.Glob, "/"), worktreeSegment)
+}
+
+// segmentIn is the segment of path, a file under dir that glob matched,
+// that stands where glob has the whole segment want.
+func segmentIn(glob, want, dir, path string) (string, bool) {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return "", false
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	segs := strings.Split(rel, "/")
+	globs := strings.Split(glob, "/")
+	if len(segs) != len(globs) {
+		return "", false
+	}
+	for i, g := range globs {
+		if g == want {
+			return segs[i], true
+		}
+	}
+	return "", false
+}
+
+// globFor is glob with id in place of {session} and * in place of
+// {workspace}: a file of the session is found whatever worktree it names.
+func globFor(glob, id string) string {
+	return strings.NewReplacer(sessionID, id, worktreeSegment, "*").Replace(glob)
+}
+
+// sessionID is where a ModelSource's Glob takes the session id.
+const sessionID = "{session}"
+
+// worktreeSegment is where a ModelSource's Glob holds the worktree, encoded.
+const worktreeSegment = "{workspace}"

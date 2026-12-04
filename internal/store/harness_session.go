@@ -59,9 +59,10 @@ func (h Harness) SessionFile() *SessionSource {
 	return nil
 }
 
-// Pattern is the transcript glob under dir with id in place of {session}.
+// Pattern is the transcript glob under dir with id in place of {session},
+// and * in place of a model glob's {workspace} (SessionFile).
 func (s SessionSource) Pattern(dir, id string) string {
-	return filepath.Join(dir, strings.ReplaceAll(s.Glob, sessionID, id))
+	return filepath.Join(dir, globFor(s.Glob, id))
 }
 
 // IDIn reads the session id from one index value, rejecting an unfamiliar
@@ -114,6 +115,8 @@ func (s SessionSource) check() error {
 		return fmt.Errorf("home is needed")
 	case !strings.Contains(s.Glob, sessionID):
 		return fmt.Errorf("glob has no %s", sessionID)
+	case strings.Contains(s.Glob, worktreeSegment):
+		return fmt.Errorf("glob holds %s, which only the model source's workspace match reads", worktreeSegment)
 	case filepath.IsAbs(s.Glob) || hasParentSegment(s.Glob):
 		return fmt.Errorf("glob must stay under the harness home")
 	}

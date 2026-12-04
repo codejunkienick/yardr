@@ -142,7 +142,7 @@ func (h *Herdr) matchWorkspace(kind store.Harness, worktree string, startedAt ti
 	begin, end := startedAt.Add(-preStart), startedAt.Add(dispatch.ModelWindow)
 	var found string
 	for _, path := range files {
-		in, err := fileNamesWorktree(kind.Model, path, worktree, begin, end)
+		in, err := fileNamesWorktree(kind.Model, dir, path, worktree, begin, end)
 		if err != nil {
 			return "", false, err
 		}
@@ -164,10 +164,20 @@ func (h *Herdr) matchWorkspace(kind store.Harness, worktree string, startedAt ti
 // begin to end, its start being the time of its first line with one that
 // reads, and one of its lines names worktree. One read answers both: a file
 // that started outside the window is left after its first lines, and a
-// worktree line the read passed on its way to the start still counts.
-func fileNamesWorktree(src *store.ModelSource, path, worktree string, begin, end time.Time) (bool, error) {
+// worktree line the read passed on its way to the start still counts. A
+// glob that holds {workspace} names the worktree in the path under dir
+// instead: a file under another worktree's directory is not opened, and
+// its lines give the start alone.
+func fileNamesWorktree(src *store.ModelSource, dir, path, worktree string, begin, end time.Time) (bool, error) {
 	var start time.Time
 	var names, outside bool
+	if src.WorktreeInGlob() {
+		in, ok := src.WorktreeInPath(dir, path)
+		if !ok || in != worktree {
+			return false, nil
+		}
+		names = true
+	}
 	err := eachLine(path, func(line []byte) bool {
 		l, has := src.WorkspaceIn(line)
 		if !has {

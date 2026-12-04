@@ -150,6 +150,7 @@ func TestHarnessListAndShow(t *testing.T) {
 		"also set by --effort, which a group's args may not pass beside effort=",
 		`permission "yolo": --yolo`, `permission "no approval": --disable-approval`,
 		"~/.local/share/muse/sessions/[0-9]*/[0-9]*/[0-9]*/{session}/session.jsonl: payload.record.model_id of the first line whose payload_type is run.model.configured",
+		"  with no session id from herdr: the one file that names the session's worktree (a line whose payload_type is runtime.session.metadata names it at payload.record.workspace_root) and whose first recorded_at falls in the session's start window\n",
 		"  ~/.local/share/muse/sessions/[0-9]*/[0-9]*/[0-9]*/{session}/session.jsonl: input_tokens at payload.event.usage of the last line whose payload.event.kind is model_completed that has any of them\n",
 		"  window: 1007997 tokens\n",
 		"Login screen, drawn in place of its input: told of at once (nudge_held), never typed into",
@@ -161,6 +162,16 @@ func TestHarnessListAndShow(t *testing.T) {
 		"  1. every line whose payload.event.kind is goal_usage_attribution that has numbers at payload.event.record.quantity, added up\n",
 		"     counts: input input_tokens (includes the cache read), output output_tokens, cache read cached_tokens, cache write none (reads as 0)\n",
 		"     time:   from recorded_at, RFC 3339 when a string or Unix time in microseconds\n")
+	// Grok's lines name no worktree: its file's directory does.
+	wantText(t, ask(0, "harness", "show", "grok"),
+		"The model its agent reports\n"+
+			"  ~/.grok (or $GROK_HOME)/sessions/{workspace}/{session}/updates.jsonl: params.update._meta.modelId of the first line that names one\n"+
+			"  with no session id from herdr: the one file that names the session's worktree (its {workspace} segment, percent-decoded, is it) and whose first timestamp_us falls in the session's start window\n",
+		"  ~/.grok (or $GROK_HOME)/sessions/{workspace}/{session}/updates.jsonl: totalTokens at params._meta of the last line that has any of them\n"+
+			"  window: contextWindowTokens of signals.json beside the session file; 256000 tokens until it is there\n",
+		"  1. every line whose params.update.sessionUpdate is turn_completed that has numbers at params.update.usage, added up\n"+
+			"     counts: input inputTokens (includes the cache read), output outputTokens, cache read cachedReadTokens, cache write cacheCreationTokens\n"+
+			"     time:   from timestamp, RFC 3339 when a string or Unix time in seconds\n")
 	wantText(t, ask(0, "harness", "show", "kiro"), "kiro  Kiro, by AWS  (harnesses/kiro.yaml, version 1)",
 		"get it: curl -fsSL https://cli.kiro.dev/install | bash (https://kiro.dev/cli)",
 		"trust: yardr answers no trust dialog of it", "input begins with:    ›", "a message it took:    no mark known",

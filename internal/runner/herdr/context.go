@@ -75,7 +75,7 @@ func (h *Herdr) Context(ctx context.Context, handle map[string]any, startedAt ti
 		if p == "" || err != nil {
 			return 0, 0, false, err
 		}
-		return h.cachedContext(p, *kind.Context)
+		return h.readContext(p, *kind.Context)
 	}
 	// wide is the glob of every file a match judges, "" for an id herdr named.
 	var path, key, wide string
@@ -136,7 +136,19 @@ func (h *Herdr) Context(ctx context.Context, handle map[string]any, startedAt ti
 		path = p
 		h.pinContext(key, p, judge)
 	}
-	return h.cachedContext(path, *kind.Context)
+	return h.readContext(path, *kind.Context)
+}
+
+func (h *Herdr) readContext(path string, source store.ContextSource) (used, window int, ok bool, err error) {
+	used, window, ok, err = h.cachedContext(path, source)
+	if err != nil || !ok || source.WindowFile == "" {
+		return used, window, ok, err
+	}
+	// A change to the window file leaves the cached transcript unchanged.
+	if window, err = source.WindowBeside(path); err != nil {
+		return 0, 0, false, fmt.Errorf("read session context: %w", err)
+	}
+	return used, window, true, nil
 }
 
 // contextNamedFor is how long what herdr named as a session's id stands
@@ -252,7 +264,7 @@ type contextJudge struct {
 // qualifies reports whether the match this judge is from would judge the
 // candidate at path a match now, as matchWorkspace judges it.
 func (j contextJudge) qualifies(path string) (bool, error) {
-	in, err := fileNamesWorktree(j.src, path, j.worktree, j.begin, j.end)
+	in, err := fileNamesWorktree(j.src, j.home, path, j.worktree, j.begin, j.end)
 	if err != nil || !in {
 		return false, err
 	}
@@ -647,7 +659,7 @@ func (h *Herdr) cachedContext(path string, source store.ContextSource) (used, wi
 			return true
 		}
 		// A reset or newer usage with no known window clears the older sample.
-		if reset || has && w == 0 && (source.WindowField != "" || source.ModelField != "") {
+		if reset || has && w == 0 && (source.WindowField != "" && source.WindowFile == "" || source.ModelField != "") {
 			used, window, ok = 0, 0, false
 		} else if has {
 			used, window, ok = n, w, true

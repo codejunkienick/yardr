@@ -442,11 +442,14 @@ use first, by the clock as a failsafe.
 yardr reads what its agent holds from the agent's own session file while
 the session works, and again on each idle pass: Claude Code's last assistant
 line's usage, Muse's last `model_completed` input, Codex's last `token_count`
-call's input (not its running total), pi's last assistant message's
+call's input, Grok's last request size (`totalTokens`), pi's last assistant message's
 usage (its `input`, `cacheRead` and `cacheWrite`, without the `output` that
 pi's own footer adds), or Antigravity's last `PLANNER_RESPONSE` line's input
-and cache-read tokens added up. Muse and Codex input already includes its
-cache. Codex's window is read from the same call's `model_context_window`;
+and cache-read tokens added up. Muse, Codex and Grok report input with its
+cache included. Grok reads the window from `contextWindowTokens` in
+`signals.json` beside its transcript and uses 256,000 until that field
+appears. Set a Grok member's `--context-handoff` below its 80% compaction
+threshold. Codex's window is read from the same call's `model_context_window`;
 without it, no reading is recorded. Antigravity uses the declared capacity
 for the model that answered, such as 1,048,576 tokens for Gemini 4 Neon; a
 response that names an unknown model, and a `CHECKPOINT`, clear the reading
@@ -503,7 +506,7 @@ has the figures of a bead's `session_usage` (`input`, `fresh_input`, `output`,
 `cache_read`, `cache_write`, `read_at`, and `partial: true` when the count falls
 short), or `missing` with the reason in their place; the daemon waits as long
 for Claude Code's own total as it does for a bead's session. A kind herdr names
-no id for (Muse today) reads `missing: no session id`. `yardr events --kind
+no id for (Muse and Grok today) reads `missing: no session id`. `yardr events --kind
 crew_usage` lists them; no report adds them up yet.
 
 ## A nudge said again

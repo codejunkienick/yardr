@@ -266,7 +266,11 @@ type ModelSource struct {
 // is found: by the worktree the session works in. A file qualifies when one
 // of its lines is of Type (any line, for no Type) and names the worktree at
 // Field, a path of keys joined by dots, and when the file's start, the time
-// of its first line with one that reads, falls in the session's window. At
+// of its first line with one that reads, falls in the session's window. A
+// harness whose lines name no worktree (Grok keeps its files under a
+// directory named for it) names none at Field and holds {workspace} as a
+// whole segment of the model glob instead: that segment, percent-decoded,
+// is the worktree, and the lines give only the start (WorktreeInPath). At
 // is the path to a line's own time, read as a UsageSource's is: a string as
 // RFC 3339, a number as Unix time in AtUnit ("s", "ms" or "us"; "s" when
 // none is named). The type is read with the model source's own TypeField:
@@ -301,43 +305,12 @@ func (s ModelSource) WorkspaceIn(line []byte) (WorkspaceLine, bool) {
 	if key == "" {
 		key = "type"
 	}
-	if t, _ := v[key].(string); s.Workspace.Type == "" || t == s.Workspace.Type {
+	if t, _ := v[key].(string); s.Workspace.Field != "" && (s.Workspace.Type == "" || t == s.Workspace.Type) {
 		l.Workspace, _ = valueAt(v, s.Workspace.Field).(string)
 	}
 	l.At = atTime(v, s.Workspace.At, s.Workspace.AtUnit)
 	return l, l.Workspace != "" || !l.At.IsZero()
 }
-
-// SessionIn is the session id the path of a matched file holds: the segment
-// where Glob has {session}, when path is a file the glob matched with
-// {session} read as *. dir is the harness's own directory the pattern was
-// read under. ok is false when path is not under dir, has not the glob's
-// segments, or the glob holds {session} inside a longer segment, which
-// names no id this way.
-func (s ModelSource) SessionIn(dir, path string) (id string, ok bool) {
-	rel, err := filepath.Rel(dir, path)
-	if err != nil {
-		return "", false
-	}
-	rel = filepath.ToSlash(rel)
-	if rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", false
-	}
-	segs := strings.Split(rel, "/")
-	want := strings.Split(s.Glob, "/")
-	if len(segs) != len(want) {
-		return "", false
-	}
-	for i, w := range want {
-		if w == sessionID {
-			return segs[i], true
-		}
-	}
-	return "", false
-}
-
-// sessionID is where a ModelSource's Glob takes the session id.
-const sessionID = "{session}"
 
 // DefaultContextTokens are the fields of a usage object that add up to
 // what a session holds when its file names none: what the last request
@@ -363,6 +336,9 @@ type ContextSource struct {
 	Window int `yaml:"window" json:"window,omitempty"`
 	// WindowField reads the window from the same line as Usage, instead of Window.
 	WindowField string `yaml:"window_field" json:"window_field,omitempty"`
+	// WindowFile reads WindowField from that JSON file beside the session
+	// file instead of from the line, Window standing until it is there.
+	WindowFile string `yaml:"window_file" json:"window_file,omitempty"`
 	// ModelField reads the active model from the usage line and looks up its exact id in ModelWindows.
 	ModelField   string         `yaml:"model_field" json:"model_field,omitempty"`
 	ModelWindows map[string]int `yaml:"model_windows" json:"model_windows,omitempty"`
@@ -654,7 +630,7 @@ func (t *UsageTally) Usage() (u Usage, ok bool) {
 // Pattern is the glob of the session file of the session id, under the
 // harness's own directory dir.
 func (s ModelSource) Pattern(dir, id string) string {
-	return filepath.Join(dir, filepath.FromSlash(strings.ReplaceAll(s.Glob, sessionID, id)))
+	return filepath.Join(dir, filepath.FromSlash(globFor(s.Glob, id)))
 }
 
 // ModelIn is the model one line of the session file names, "" when it
@@ -824,33 +800,12 @@ func (h *Harness) Check() error {
 			return fmt.Errorf("model: glob %q has no %s, so it finds any session's file", m.Glob, sessionID)
 		}
 	}
-	if c := h.Context; c != nil {
-		switch {
-		case h.Model == nil && h.Session == nil:
+	if h.Context != nil {
+		if h.Model == nil && h.Session == nil {
 			return fmt.Errorf("context: without a model source or session locator there is no session file to read it from")
-		case c.Usage == "":
-			return fmt.Errorf("context: usage is needed, the path to the use its lines hold")
-		case c.ResetType != "" && (c.Type == "" || c.ResetType == c.Type):
-			return fmt.Errorf("context: reset_type needs a distinct usage type")
-		case slices.Contains(c.Tokens, ""):
-			return fmt.Errorf("context: tokens names an empty field")
-		case c.Window < 0:
-			return fmt.Errorf("context: window must be positive or 0 for the model's window")
-		case c.Window > 0 && c.WindowField != "":
-			return fmt.Errorf("context: window and window_field cannot both be set")
-		case c.WindowField != "" && slices.Contains(strings.Split(c.WindowField, "."), ""):
-			return fmt.Errorf("context: window_field names an empty key")
-		case (c.ModelField != "") != (len(c.ModelWindows) > 0):
-			return fmt.Errorf("context: model_field and model_windows are needed together")
-		case c.ModelField != "" && (c.Window != 0 || c.WindowField != ""):
-			return fmt.Errorf("context: model_windows cannot be combined with window or window_field")
-		case c.ModelField != "" && slices.Contains(strings.Split(c.ModelField, "."), ""):
-			return fmt.Errorf("context: model_field names an empty key")
 		}
-		for id, window := range c.ModelWindows {
-			if id == "" || window <= 0 {
-				return fmt.Errorf("context: model_windows needs model ids and positive windows")
-			}
+		if err := h.Context.check(); err != nil {
+			return err
 		}
 	}
 	if h.Session != nil {
@@ -872,28 +827,9 @@ func (h *Harness) Check() error {
 	if err := h.Forget.check(); err != nil {
 		return err
 	}
-	if h.Model != nil && h.Model.Workspace != nil {
-		w := h.Model.Workspace
-		switch {
-		case w.Field == "":
-			return fmt.Errorf("workspace: field is needed, the path to the worktree its lines hold")
-		case w.At == "":
-			return fmt.Errorf("workspace: at is needed, the path to the time its lines were written")
-		}
-		if _, ok := atUnit(w.AtUnit); !ok {
-			return fmt.Errorf("workspace: at_unit %q is none of s, ms, us", w.AtUnit)
-		}
-		whole := 0
-		for _, seg := range strings.Split(h.Model.Glob, "/") {
-			if strings.Contains(seg, sessionID) {
-				if seg != sessionID {
-					return fmt.Errorf("workspace: glob %q holds %s inside a longer segment, so a matched file names no session", h.Model.Glob, sessionID)
-				}
-				whole++
-			}
-		}
-		if whole != 1 {
-			return fmt.Errorf("workspace: glob %q must hold %s as one whole segment, so a matched file names its session", h.Model.Glob, sessionID)
+	if h.Model != nil {
+		if err := h.Model.checkWorktree(); err != nil {
+			return err
 		}
 	}
 	if len(h.Offers) > 0 {
@@ -995,4 +931,45 @@ func (h *Harness) Check() error {
 // names it.
 func PresetLabel(label string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(label)), " ", "-")
+}
+
+func (m ModelSource) checkWorktree() error {
+	w := m.Workspace
+	if w == nil {
+		if strings.Contains(m.Glob, worktreeSegment) {
+			return fmt.Errorf("model: glob holds %s with no workspace: block matches by it", worktreeSegment)
+		}
+		return nil
+	}
+	var sessions, workspaces int
+	for _, segment := range strings.Split(m.Glob, "/") {
+		switch {
+		case segment == sessionID:
+			sessions++
+		case segment == worktreeSegment:
+			workspaces++
+		case strings.Contains(segment, sessionID):
+			return fmt.Errorf("workspace: glob holds %s inside a longer segment, so a matched file names no session", sessionID)
+		case strings.Contains(segment, worktreeSegment):
+			return fmt.Errorf("workspace: glob holds %s inside a longer segment, so a matched file names no worktree", worktreeSegment)
+		}
+	}
+	switch {
+	case sessions != 1:
+		return fmt.Errorf("workspace: glob must hold %s as one whole segment, so a matched file names its session", sessionID)
+	case workspaces > 1:
+		return fmt.Errorf("workspace: glob holds %s more than once", worktreeSegment)
+	case w.Field == "" && workspaces == 0:
+		return fmt.Errorf("workspace: field is needed, or a %s segment in the glob", worktreeSegment)
+	case w.Field != "" && workspaces == 1:
+		return fmt.Errorf("workspace: field and the glob's %s segment both name the worktree", worktreeSegment)
+	case w.Type != "" && workspaces == 1:
+		return fmt.Errorf("workspace: type names the line field is read from, and the glob's %s segment reads none", worktreeSegment)
+	case w.At == "":
+		return fmt.Errorf("workspace: at is needed, the path to the time its lines were written")
+	}
+	if _, ok := atUnit(w.AtUnit); !ok {
+		return fmt.Errorf("workspace: at_unit %q is none of s, ms, us", w.AtUnit)
+	}
+	return nil
 }

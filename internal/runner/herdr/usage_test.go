@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +23,7 @@ import (
 func TestHerdrUsageReadsTheSessionsCount(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	claude, codex, muse := t.TempDir(), t.TempDir(), t.TempDir()
+	claude, codex, muse, grok := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	write := func(path string, lines ...string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -128,7 +129,30 @@ func TestHerdrUsageReadsTheSessionsCount(t *testing.T) {
 	museUsage("uq1", wtQ2, time.Date(2026, 10, 21, 18, 50, 0, 0, time.UTC), usageRecord(claimQ2.Add(6*time.Minute), 700, 7, 70))
 	museUsage("uq2", wtQ2, time.Date(2026, 10, 21, 18, 55, 0, 0, time.UTC), usageRecord(claimQ2.Add(11*time.Minute), 800, 8, 80))
 
-	h := &Herdr{AgentHomes: map[string]string{"claude": claude, "codex": codex, "muse": muse}}
+	// Grok sessions under the directory of the worktree they ran in, percent-
+	// encoded as Grok names it: two of one worktree an hour apart, one of
+	// another worktree with the same start, and two of a third that share a
+	// window. The first line gives the start; each turn_completed its turn.
+	wtG, wtGOther, wtG2 := "/work/wt-g.1", "/work/wt-g-other", "/work/wt-g2"
+	claimG := time.Date(2026, 12, 4, 13, 57, 27, 0, time.UTC)
+	grokTurn := func(at time.Time, input, output, cached int, written ...int) string {
+		return fmt.Sprintf(`{"timestamp":%d,"method":"_x.ai/session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":%d,"outputTokens":%d,"totalTokens":%d,"cachedReadTokens":%d,"cacheCreationTokens":%d}}}}`, at.Unix(), input, output, input+output, cached, append(written, 0)[0])
+	}
+	grokSession := func(id, wt string, start time.Time, turns ...string) {
+		t.Helper()
+		lines := append([]string{
+			fmt.Sprintf(`{"timestamp":%d,"timestamp_us":%d,"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","_meta":{"modelId":"grok-4.7"}}}}`, start.Unix(), start.UnixMicro()),
+		}, turns...)
+		write(filepath.Join(grok, "sessions", url.PathEscape(wt), id, "updates.jsonl"), lines...)
+	}
+	gaStart := claimG.Add(4 * time.Second)
+	grokSession("ga", wtG, gaStart, grokTurn(gaStart.Add(time.Minute), 1000, 50, 400), grokTurn(gaStart.Add(2*time.Minute), 2000, 60, 1500, 17))
+	grokSession("gb", wtG, claimG.Add(time.Hour), grokTurn(claimG.Add(time.Hour+time.Minute), 9, 9, 0))
+	grokSession("gx", wtGOther, gaStart, grokTurn(gaStart.Add(time.Minute), 7, 7, 0))
+	grokSession("gq1", wtG2, gaStart, grokTurn(gaStart.Add(time.Minute), 7, 7, 0))
+	grokSession("gq2", wtG2, gaStart.Add(10*time.Minute), grokTurn(gaStart.Add(11*time.Minute), 8, 8, 0))
+
+	h := &Herdr{AgentHomes: map[string]string{"claude": claude, "codex": codex, "muse": muse, "grok": grok}}
 	handle := func(kind, id, until string) map[string]any {
 		hd := map[string]any{"kind": kind, "agent_session": id}
 		if until != "" {
@@ -230,6 +254,16 @@ func TestHerdrUsageReadsTheSessionsCount(t *testing.T) {
 		{name: "muse no file in the window", handle: matchHandle(wtU, ""), started: time.Date(2026, 10, 21, 20, 0, 0, 0, time.UTC), missing: noID},
 		{name: "muse no file for the worktree", handle: matchHandle("/nowhere", ""), started: claimU, missing: noID},
 		{name: "muse no worktree and no id", handle: map[string]any{"kind": "muse"}, started: claimU, missing: noID},
+
+		// Grok is matched by the worktree its file's directory names: the sum
+		// of its turns, the cache inside the input. Another worktree's file of
+		// the same start is no candidate, and a session an hour later is
+		// outside the window.
+		{name: "grok matched by worktree", handle: map[string]any{"kind": "grok", "worktree": wtG}, started: claimG, usage: store.Usage{Input: 3000, FreshInput: 1100, Output: 110, CacheRead: 1900, CacheWrite: 17}},
+		{name: "grok kept id", handle: map[string]any{"kind": "grok", "agent_session": "gb"}, usage: store.Usage{Input: 9, FreshInput: 9, Output: 9}},
+		{name: "grok ambiguous match", handle: map[string]any{"kind": "grok", "worktree": wtG2}, started: claimG, missing: ambiguous},
+		{name: "grok no file for the worktree", handle: map[string]any{"kind": "grok", "worktree": "/work/wt-g"}, started: claimG, missing: noID},
+		{name: "grok no file in the window", handle: map[string]any{"kind": "grok", "worktree": wtG}, started: claimG.Add(-time.Hour), missing: noID},
 
 		// An agent left running is counted up to a time: lines at or before
 		// it, the line at it included, and none after it.

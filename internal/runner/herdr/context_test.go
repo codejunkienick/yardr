@@ -402,6 +402,101 @@ fi`)
 		check(12000, true) // A reported id takes precedence over the match.
 	})
 
+	t.Run("Grok worktree match", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root opens what chmod 000 closes")
+		}
+		home := t.TempDir()
+		startedAt := time.Date(2026, 12, 4, 13, 57, 27, 0, time.UTC)
+		first := func(at time.Time) string {
+			return fmt.Sprintf("{\"timestamp\":%d,\"timestamp_us\":%d,\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"_meta\":{\"modelId\":\"grok-4.7\"}}}}\n", at.Unix(), at.UnixMicro())
+		}
+		request := func(total int) string {
+			return fmt.Sprintf("{\"timestamp\":1,\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\"},\"_meta\":{\"totalTokens\":%d,\"requestTrimmedTokens\":0}}}\n", total)
+		}
+		done := "{\"timestamp\":1,\"method\":\"_x.ai/session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"inputTokens\":900000,\"outputTokens\":10}}}}\n"
+		sessions := filepath.Join(home, "sessions")
+		crew := filepath.Join(sessions, "%2Fwork%2Fcrew")
+		g1 := filepath.Join(crew, "g1", "updates.jsonl")
+		write(g1, first(startedAt.Add(4*time.Second))+request(20113)+request(53319)+done)
+		// Another worktree's session of the same start, which cannot be
+		// opened: the path alone rules it out, so it is never read.
+		other := filepath.Join(sessions, "%2Fwork%2Fother", "g0", "updates.jsonl")
+		write(other, first(startedAt.Add(4*time.Second))+request(111))
+		if err := os.Chmod(other, 0o200); err != nil {
+			t.Fatal(err)
+		}
+		h := &Herdr{AgentHomes: map[string]string{"grok": home}, Bin: fakeHerdrBin(t, `echo '{"id":"x","result":{"type":"agent_info","agent":{"agent":"grok","agent_status":"idle"}}}'`)}
+		check := func(h *Herdr, handle map[string]any, want int, has bool, what string) {
+			t.Helper()
+			used, window, ok, err := h.Context(ctx, handle, startedAt)
+			if err != nil || used != want || ok != has || (has && window != 256000) || (!has && window != 0) {
+				t.Fatalf("%s: grok context = %d, %d, %v, %v; want %d, %v", what, used, window, ok, err, want, has)
+			}
+		}
+		// A crew member is matched by its directory; a bead's session by its worktree.
+		crewHandle := map[string]any{"agent": "grok", "kind": "grok", "dir": "/work/crew", "context_started_at": startedAt.Format(time.RFC3339Nano)}
+		check(&Herdr{AgentHomes: h.AgentHomes, Bin: h.Bin}, crewHandle, 53319, true, "crew directory")
+		beadHandle := map[string]any{"agent": "grok", "kind": "grok", "worktree": "/work/crew"}
+		check(h, beadHandle, 53319, true, "bead worktree")
+		// The other session grows between passes: the pin holds, and its file
+		// is still never opened.
+		if err := os.Chmod(other, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		appendLine(t, other, request(222))
+		if err := os.Chmod(other, 0o200); err != nil {
+			t.Fatal(err)
+		}
+		appendLine(t, g1, request(61000))
+		check(h, beadHandle, 61000, true, "the pin after another worktree's session grew")
+		// The session's window is the one its signals.json names: the same
+		// model runs at 256k or 500k, and 256k stands until the file is there.
+		signals := filepath.Join(crew, "g1", "signals.json")
+		window := func(want int, what string) {
+			t.Helper()
+			used, window, ok, err := h.Context(ctx, beadHandle, startedAt)
+			if err != nil || !ok || window != want {
+				t.Fatalf("%s: grok context = %d, %d, %v, %v; want window %d", what, used, window, ok, err, want)
+			}
+		}
+		write(signals, `{"turnCount":6,"contextWindowUsage":7,"contextTokensUsed":39409,"contextWindowTokens":500000,"primaryModelId":"grok-4.7"}`)
+		appendLine(t, g1, request(39409))
+		window(500000, "a 500k session")
+		if used, window, _, _ := h.Context(ctx, beadHandle, startedAt); used*100/window != 7 {
+			t.Fatalf("a 500k session's 39,409 reads %d%%, want 7%% as Grok says", used*100/window)
+		}
+		// signals.json is rewritten apart from updates.jsonl, so it is read
+		// again though the transcript did not change.
+		write(signals, `{"turnCount":7,"contextTokensUsed":39409,"contextWindowTokens":256000}`)
+		window(256000, "a 256k session")
+		write(signals, `{"turnCount":0}`)
+		window(256000, "a signals.json with no window yet")
+		write(signals, `{"contextWindowTokens":"500k"}`)
+		if _, _, ok, err := h.Context(ctx, beadHandle, startedAt); ok || err == nil || !strings.Contains(err.Error(), "contextWindowTokens") || strings.Contains(err.Error(), "500k") {
+			t.Fatalf("a window that is no number = %v, %v; want an error naming the field, not the value", ok, err)
+		}
+		write(signals, `{"contextWindowTokens":`)
+		if _, _, ok, err := h.Context(ctx, beadHandle, startedAt); ok || err == nil || !strings.Contains(err.Error(), "signals.json") {
+			t.Fatalf("a signals.json that is no JSON = %v, %v; want an error naming the file", ok, err)
+		}
+		if err := os.Remove(signals); err != nil {
+			t.Fatal(err)
+		}
+		// A session after a compaction reads low at its next request.
+		appendLine(t, g1, request(9000))
+		check(h, beadHandle, 9000, true, "after a compaction")
+		// A session of the same directory before the start, or after the
+		// window, is no second candidate.
+		write(filepath.Join(crew, "gold", "updates.jsonl"), first(startedAt.Add(-time.Second))+request(1))
+		write(filepath.Join(crew, "glate", "updates.jsonl"), first(startedAt.Add(15*time.Minute+time.Second))+request(1))
+		check(&Herdr{AgentHomes: h.AgentHomes, Bin: h.Bin}, beadHandle, 9000, true, "files outside the window")
+		// A second session in the window makes the match ambiguous: no reading.
+		write(filepath.Join(crew, "g2", "updates.jsonl"), first(startedAt.Add(10*time.Minute))+request(2))
+		check(&Herdr{AgentHomes: h.AgentHomes, Bin: h.Bin}, beadHandle, 0, false, "two sessions in the window")
+		check(h, beadHandle, 0, false, "the pin once a second session qualifies")
+	})
+
 	t.Run("Muse crew startup", func(t *testing.T) {
 		dir, muse := t.TempDir(), t.TempDir()
 		h, st := shellHerdr(t, dir)

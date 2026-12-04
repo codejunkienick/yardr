@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -866,6 +867,14 @@ func TestLoadRefuses(t *testing.T) {
 		"workspace, a field not known":        {"claude.yaml", "version: 1\nlabel: x\nmodel: {home: .x, glob: 's/{session}/f.jsonl', field: m, workspace: {field: f, at: t, when: x}}\n", "field when not found"},
 		"workspace, {session} inside a word":  {"claude.yaml", "version: 1\nlabel: x\nmodel: {home: .x, glob: '{session}.jsonl', field: m, workspace: {field: f, at: t}}\n", "workspace: glob"},
 		"workspace, {session} twice":          {"claude.yaml", "version: 1\nlabel: x\nmodel: {home: .x, glob: 's/{session}/{session}/f.jsonl', field: m, workspace: {field: f, at: t}}\n", "workspace: glob"},
+		"workspace, no field and no segment":  {"claude.yaml", "version: 1\nlabel: x\nmodel: {home: .x, glob: 's/{session}/f.jsonl', field: m, workspace: {at: t}}\n", "or a {workspace} segment in the glob"},
+		"workspace, field and segment":        {"claude.yaml", "version: 1\nlabel: x\nmodel: {home: .x, glob: 's/{workspace}/{session}/f.jsonl', field: m, workspace: {field: f, at: t}}\n", "both name the worktree"},
+		"workspace, type with segment":        {"claude.yaml", "version: 1\nlabel: x\nmodel: {home: .x, glob: 's/{workspace}/{session}/f.jsonl', field: m, workspace: {type: y, at: t}}\n", "workspace: type names the line"},
+		"workspace, segment inside a word":    {"claude.yaml", "version: 1\nlabel: x\nmodel: {home: .x, glob: 's/w-{workspace}/{session}/f.jsonl', field: m, workspace: {at: t}}\n", "inside a longer segment, so a matched file names no worktree"},
+		"workspace, segment twice":            {"claude.yaml", "version: 1\nlabel: x\nmodel: {home: .x, glob: '{workspace}/{workspace}/{session}/f.jsonl', field: m, workspace: {at: t}}\n", "more than once"},
+		"workspace, segment and no at":        {"claude.yaml", "version: 1\nlabel: x\nmodel: {home: .x, glob: 's/{workspace}/{session}/f.jsonl', field: m, workspace: {at_unit: us}}\n", "workspace: at is needed"},
+		"model, segment and no workspace":     {"claude.yaml", "version: 1\nlabel: x\nmodel: {home: .x, glob: 's/{workspace}/{session}/f.jsonl', field: m}\n", "no workspace: block matches by it"},
+		"session, segment in its glob":        {"claude.yaml", "version: 1\nlabel: x\nsession: {home: .x, glob: 's/{workspace}/{session}.jsonl'}\n", "glob holds {workspace}"},
 		"forget, no days":                     {"claude.yaml", "version: 1\nlabel: x\nforget: {args: [delete, '{session}']}\n", "forget.after_days: 0 is not"},
 		"forget, no arguments":                {"claude.yaml", "version: 1\nlabel: x\nforget: {after_days: 7}\n", "forget.args: the arguments"},
 		"forget, no id":                       {"claude.yaml", "version: 1\nlabel: x\nforget: {after_days: 7, args: [delete, --force]}\n", "forget.args: 0 words are {session}"},
@@ -918,10 +927,16 @@ func TestModelIn(t *testing.T) {
 	codex, _ := Lookup("codex")
 	muse, _ := Lookup("muse")
 	pi, _ := Lookup("pi")
+	grok, _ := Lookup("grok")
 	for _, c := range []struct {
 		src        *store.ModelSource
 		line, want string
 	}{
+		// Grok's lines are trimmed from updates.jsonl of Grok 1.0.98: only a
+		// user_message_chunk names the model it was sent to.
+		{grok.Model, `{"timestamp":1796396400,"timestamp_us":1796396400123456,"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"(the brief)"},"_meta":{"modelId":"grok-4.7","promptIndex":0}}}}`, "grok-4.7"},
+		{grok.Model, `{"timestamp":1796396401,"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}},"_meta":{"totalTokens":20113}}}`, ""},
+		{grok.Model, `{"timestamp":1796396402,"method":"_x.ai/session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":20113,"outputTokens":9}}}}`, ""},
 		{claude.Model, `{"type":"assistant","message":{"model":"claude-fable-5-1"}}`, "claude-fable-5-1"},
 		{claude.Model, `{"type":"user","message":{"model":"claude-fable-5-1"}}`, ""},
 		{claude.Model, `{"type":"assistant","message":{"model":"<synthetic>"}}`, ""},
@@ -956,6 +971,13 @@ func TestModelIn(t *testing.T) {
 	if got, want := muse.Model.Pattern("/h", "x1"), "/h/sessions/[0-9]*/[0-9]*/[0-9]*/x1/session.jsonl"; got != want {
 		t.Errorf("pattern %q, want %q", got, want)
 	}
+	// Grok's session is found under whatever worktree directory it stands in.
+	if got, want := grok.Model.Pattern("/h", "x1"), "/h/sessions/*/x1/updates.jsonl"; got != want {
+		t.Errorf("pattern %q, want %q", got, want)
+	}
+	if got, want := grok.SessionFile().Pattern("/h", "x1"), "/h/sessions/*/x1/updates.jsonl"; got != want {
+		t.Errorf("session file pattern %q, want %q", got, want)
+	}
 	// pi's id is its file's name, which herdr's path for the session ends in.
 	if got, want := pi.Model.Pattern("/h", "2026-10-28T09-00-00-000Z_s1.jsonl"), "/h/sessions/*/2026-10-28T09-00-00-000Z_s1.jsonl"; got != want {
 		t.Errorf("pattern %q, want %q", got, want)
@@ -982,6 +1004,11 @@ func TestWorkspaceIn(t *testing.T) {
 	if claude.Model.Workspace != nil || codex.Model.Workspace != nil {
 		t.Fatal("Claude or Codex unexpectedly matches its sessions by worktree")
 	}
+	grok, _ := Lookup("grok")
+	if grok.Model.Workspace == nil || grok.Model.Workspace.Field != "" || !grok.Model.WorktreeInGlob() || muse.Model.WorktreeInGlob() {
+		t.Fatalf("grok's worktree is its glob's {workspace}, muse's a line's field: %+v, %+v", grok.Model, muse.Model)
+	}
+	grokAt := time.Date(2026, 12, 4, 13, 57, 31, 123456000, time.UTC)
 	at := time.Date(2026, 10, 21, 18, 46, 17, 253217000, time.UTC)
 	copilotAt := time.Date(2026, 11, 30, 10, 24, 49, 0, time.UTC)
 	any := &store.ModelSource{Workspace: &store.WorkspaceSource{Field: "ws", At: "at"}}
@@ -1007,6 +1034,10 @@ func TestWorkspaceIn(t *testing.T) {
 		{any, `{"type":"anything","ws":"/work/w","at":"2026-10-21T18:46:17.253217Z"}`, "/work/w", at, true},
 		{any, `{"ws":"/work/w"}`, "/work/w", time.Time{}, true},
 		{any, `{"at":"2026-10-21T18:46:17.253217Z"}`, "", at, true},
+		// Grok's lines name no worktree, its path does: a line gives its time alone.
+		{grok.Model, fmt.Sprintf(`{"timestamp":%d,"timestamp_us":%d,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk"}}}`, grokAt.Unix(), grokAt.UnixMicro()), "", grokAt, true},
+		{grok.Model, `{"timestamp":1796396400,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk"}}}`, "", time.Time{}, false},
+		{grok.Model, `{"timestamp_us":1796396400123456,"cwd":"/work/w","params":{"update":{"workspace":"/work/w"}}}`, "", time.UnixMicro(1796396400123456).UTC(), true},
 	} {
 		got, ok := c.src.WorkspaceIn([]byte(c.line))
 		if got.Workspace != c.workspace || !got.At.Equal(c.when) || ok != c.ok {
@@ -1045,6 +1076,31 @@ func TestSessionIn(t *testing.T) {
 		if got, ok := c.src.SessionIn(c.dir, c.path); got != c.want || ok != c.ok {
 			t.Errorf("%s in %s under %s: %q, %v; want %q, %v", c.src.Glob, c.path, c.dir, got, ok, c.want, c.ok)
 		}
+	}
+	// Grok's path names its worktree percent-encoded, / as %2F, in the
+	// segment where its glob has {workspace}; the id stands beside it.
+	grok, _ := Lookup("grok")
+	for _, c := range []struct {
+		dir, path string
+		id        string
+		worktree  string
+		ok        bool
+	}{
+		{"/h", "/h/sessions/%2Fwork%2Fcrew/s1/updates.jsonl", "s1", "/work/crew", true},
+		{"/h", "/h/sessions/%2Fwork%2Fyard%2Fwt%2Fyardr-ab.c_d~e/s1/updates.jsonl", "s1", "/work/yard/wt/yardr-ab.c_d~e", true},
+		{"/h", "/h/sessions/%2Fwork%2Fa%20b%2B/s1/updates.jsonl", "s1", "/work/a b+", true},
+		{"/h", "/h/sessions/%2Fwork%2Fbad%ZZ/s1/updates.jsonl", "s1", "", false},
+		{"/h", "/h/sessions/s1/updates.jsonl", "", "", false},
+		{"/h", "/other/sessions/%2Fwork%2Fcrew/s1/updates.jsonl", "", "", false},
+	} {
+		id, okID := grok.Model.SessionIn(c.dir, c.path)
+		worktree, ok := grok.Model.WorktreeInPath(c.dir, c.path)
+		if id != c.id || okID != (c.id != "") || worktree != c.worktree || ok != c.ok {
+			t.Errorf("grok %s: id %q, %v, worktree %q, %v; want %q, %q, %v", c.path, id, okID, worktree, ok, c.id, c.worktree, c.ok)
+		}
+	}
+	if w, ok := muse.Model.WorktreeInPath("/h", "/h/sessions/2026/10/21/abc/session.jsonl"); ok || w != "" {
+		t.Errorf("muse's glob holds no {workspace}, and its path named %q", w)
 	}
 }
 
@@ -1224,6 +1280,15 @@ func TestContextSource(t *testing.T) {
 			}
 			continue
 		}
+		if h.Kind == "grok" {
+			if h.Context == nil || h.Context.Type != "" || h.Context.Usage != "params._meta" ||
+				!slices.Equal(h.Context.Tokens, []string{"totalTokens"}) || h.Context.Window != 256000 ||
+				h.Context.WindowFile != "signals.json" || h.Context.WindowField != "contextWindowTokens" ||
+				h.Context.ResetType != "" || h.Context.ModelField != "" {
+				t.Fatalf("Grok's context source = %+v", h.Context)
+			}
+			continue
+		}
 		if h.Kind == "agy" {
 			windows := map[string]int{}
 			if h.Context != nil {
@@ -1299,6 +1364,37 @@ func TestContextSource(t *testing.T) {
 		t.Fatal("the type is read from type_field, not type")
 	}
 
+	// Grok's lines are trimmed from updates.jsonl of Grok 1.0.98 (4 Dec 2026),
+	// content and ids left out: every line of a request carries its size at
+	// params._meta.totalTokens, net of what Grok trimmed from it, and the
+	// lines with no _meta (the user's, a turn's end) read nothing. The last
+	// is the session's: 53,319 here, as its signals.json said.
+	grok, _ := Lookup("grok")
+	used, ok = 0, false
+	for _, c := range []struct {
+		line string
+		used int
+		ok   bool
+	}{
+		{`{"timestamp":1796396400,"timestamp_us":1796396400123456,"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"user_message_chunk","_meta":{"modelId":"grok-4.7","promptIndex":0}}}}`, 0, false},
+		{`{"timestamp":1796396404,"timestamp_us":1796396404000000,"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_thought_chunk"},"_meta":{"totalTokens":20113,"requestTrimmedTokens":0,"updateType":"thought"}}}`, 20113, true},
+		{`{"timestamp":1796396409,"timestamp_us":1796396409000000,"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1"},"_meta":{"totalTokens":48211,"requestTrimmedTokens":0}}}`, 48211, true},
+		// Grok trimmed 3,000 tokens from this request: the total already falls by them.
+		{`{"timestamp":1796396415,"timestamp_us":1796396415000000,"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"},"_meta":{"totalTokens":53319,"requestTrimmedTokens":3000}}}`, 53319, true},
+		{`{"timestamp":1796396416,"timestamp_us":1796396416000000,"method":"_x.ai/session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":121432,"outputTokens":1205,"totalTokens":122637,"cachedReadTokens":98112,"cacheCreationTokens":0}},"_meta":{"agentTimestampMs":1796396416000}}}`, 0, false},
+	} {
+		n, has := grok.Context.UsageIn([]byte(c.line))
+		if n != c.used || has != c.ok {
+			t.Errorf("grok in %.90q: %d, %v; want %d, %v", c.line, n, has, c.used, c.ok)
+		}
+		if has {
+			used, ok = n, true
+		}
+	}
+	if !ok || used != 53319 || 100*used/grok.Context.Window != 20 {
+		t.Errorf("grok's last use = %d, %v; want 53,319, 20%% of 256k", used, ok)
+	}
+
 	// pi's lines are trimmed from real session files of pi 0.84.3 (session
 	// format 3): the first seven are one session's, with three turns at 150k
 	// of use, nearly all of it cache read; the next two are the first turns of
@@ -1351,6 +1447,11 @@ func TestContextSourceChecked(t *testing.T) {
 		"nonpositive model window": "version: 1\nlabel: Q\n" + session + "context:\n  usage: .\n  model_field: model\n  model_windows: {x: 0}\n",
 		"reset on usage type":      "version: 1\nlabel: Q\n" + session + "context:\n  usage: .\n  type: reply\n  reset_type: reply\n",
 		"reset without type":       "version: 1\nlabel: Q\n" + session + "context:\n  usage: .\n  reset_type: done\n",
+		"window file, no field":    "version: 1\nlabel: Q\n" + model + "context:\n  usage: message.usage\n  window_file: signals.json\n",
+		"window file in a dir":     "version: 1\nlabel: Q\n" + model + "context:\n  usage: message.usage\n  window_file: ../signals.json\n  window_field: w\n",
+		"window file the dir":      "version: 1\nlabel: Q\n" + model + "context:\n  usage: message.usage\n  window_file: ..\n  window_field: w\n",
+		"window file and model": "version: 1\nlabel: Q\n" + session +
+			"context:\n  usage: .\n  window_file: signals.json\n  window_field: w\n  model_field: model\n  model_windows: {x: 123456}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := loadFiles(t, map[string]string{"qwen.yaml": body}); err == nil {
@@ -1378,6 +1479,11 @@ func TestContextSourceChecked(t *testing.T) {
 	if hs, err := loadFiles(t, map[string]string{"qwen.yaml": "version: 1\nlabel: Q\n" + model +
 		"context:\n  usage: message.usage\n  window_field: info.window\n"}); err != nil || hs[0].Context.WindowField != "info.window" {
 		t.Fatalf("reported window: %v, %v", hs, err)
+	}
+	// A window read beside the session file may have a window until it is there.
+	if hs, err := loadFiles(t, map[string]string{"qwen.yaml": "version: 1\nlabel: Q\n" + model +
+		"context:\n  usage: message.usage\n  window_file: signals.json\n  window_field: w\n  window: 256000\n"}); err != nil || hs[0].Context.WindowFile != "signals.json" {
+		t.Fatalf("window beside the session file: %v, %v", hs, err)
 	}
 }
 
@@ -1518,7 +1624,7 @@ func tally(src store.UsageSource, lines ...string) (store.Usage, bool) {
 // Codex and Muse, whose input holds it. No other kind names a source yet.
 func TestUsageSources(t *testing.T) {
 	for _, h := range Harnesses {
-		if want := map[string]int{"claude": 2, "codex": 1, "copilot": 2, "muse": 1}[h.Kind]; len(h.Usage) != want {
+		if want := map[string]int{"claude": 2, "codex": 1, "copilot": 2, "muse": 1, "grok": 1}[h.Kind]; len(h.Usage) != want {
 			t.Errorf("%s names %d usage sources, want %d", h.Kind, len(h.Usage), want)
 		}
 	}
@@ -1684,6 +1790,39 @@ func TestUsageSources(t *testing.T) {
 		t.Errorf("muse record's time: %v, %v; want %v", l.At, ok, want)
 	}
 
+	// Grok writes each turn's tokens once, on its turn_completed line, so the
+	// session's count is their sum. Synthetic content in Grok 1.0.98's shape,
+	// with the counts of two real turns: the input includes its cache read,
+	// so the fresh input is the input less it; the reasoning is inside the
+	// output and is not added; the cache writes of real turns are 0, and one
+	// that is not is read as the write. A turn ended with no usage, and the
+	// lines of other types, add nothing.
+	grok, _ := Lookup("grok")
+	turns := grok.Usage[0]
+	if turns.Partial {
+		t.Error("grok's sum of its turns falls short of the session")
+	}
+	grokLines := []string{
+		`{"timestamp":1796396400,"timestamp_us":1796396400123456,"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"user_message_chunk","_meta":{"modelId":"grok-4.7","promptIndex":0}}}}`,
+		`{"timestamp":1796396404,"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk"},"_meta":{"totalTokens":20113,"requestTrimmedTokens":0}}}`,
+		`{"timestamp":1796396416,"method":"_x.ai/session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"turn_completed","stop_reason":"end_turn","usage":{"inputTokens":121432,"outputTokens":1205,"totalTokens":122637,"cachedReadTokens":98112,"cacheCreationTokens":0,"reasoningTokens":611,"modelCalls":4}}}}`,
+		`{"timestamp":1796396500,"method":"_x.ai/session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"turn_completed","stop_reason":"cancelled"}}}`,
+		`{"timestamp":1796396600,"method":"_x.ai/session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"turn_completed","stop_reason":"end_turn","usage":{"inputTokens":1166924,"outputTokens":8432,"totalTokens":1175356,"cachedReadTokens":1136576,"cacheCreationTokens":0,"reasoningTokens":5120,"modelCalls":31}}}}`,
+		`{"timestamp":1796396601,"method":"_x.ai/session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"session_recap"}}}`,
+	}
+	if got, ok := tally(turns, grokLines[:2]...); ok {
+		t.Errorf("grok lines before a turn ended read %+v", got)
+	}
+	if got, ok := tally(turns, grokLines...); !ok || got != (store.Usage{Input: 1288356, FreshInput: 1288356 - 1234688, Output: 9637, CacheRead: 1234688}) {
+		t.Errorf("grok's turns read %+v, %v; want 1,288,356 input, 1,234,688 of it cached, 9,637 output", got, ok)
+	}
+	written := `{"timestamp":1796396700,"method":"_x.ai/session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"turn_completed","stop_reason":"end_turn","usage":{"inputTokens":121432,"outputTokens":1205,"totalTokens":122637,"cachedReadTokens":98112,"cacheCreationTokens":17}}}}`
+	if got, ok := tally(turns, written); !ok || got != (store.Usage{Input: 121432, FreshInput: 121432 - 98112, Output: 1205, CacheRead: 98112, CacheWrite: 17}) {
+		t.Errorf("grok's turn with a cache write reads %+v, %v; want 17 written", got, ok)
+	}
+	if l, ok := turns.UsageIn([]byte(grokLines[2])); !ok || !l.At.Equal(time.Unix(1796396416, 0)) {
+		t.Errorf("grok turn's time: %+v, %v; want Unix seconds 1796396416", l, ok)
+	}
 	// Every unit a file may name is one it loads with.
 	for _, unit := range []string{"s", "ms", "us"} {
 		body := "version: 1\nlabel: Q\nmodel: {home: .x, glob: '{session}.jsonl', field: m}\nusage: [{usage: u, input: i, at: t, at_unit: " + unit + "}]\n"

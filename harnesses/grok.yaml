@@ -33,3 +33,38 @@ models:
   run: [grok, models]
   from: 'Available models'
   pick: '(?m)^[ \t]*(?:\* )?([^\s(]+)(?: \(.*)?[ \t]*$'
+
+# Grok's update stream names its model on user message chunks. Its path
+# holds the percent-encoded working directory, so the first timestamped
+# line can place the transcript in the launch window when herdr has no id.
+model:
+  home: .grok
+  home_env: GROK_HOME
+  glob: sessions/{workspace}/{session}/updates.jsonl
+  field: params.update._meta.modelId
+  workspace:
+    at: timestamp_us
+    at_unit: us
+
+# The last request reports its token count after trimming. The window is
+# per session (256,000 or 500,000), and Grok writes it as turns end.
+context:
+  usage: params._meta
+  tokens: [totalTokens]
+  window_file: signals.json
+  window_field: contextWindowTokens
+  window: 256000
+
+# Each completed turn reports its usage. Cache reads are included in its
+# input, and reasoning is included in its output.
+usage:
+  - type_field: params.update.sessionUpdate
+    type: turn_completed
+    usage: params.update.usage
+    read: sum
+    at: timestamp
+    input: inputTokens
+    cache_in_input: true
+    cache_read: cachedReadTokens
+    cache_write: cacheCreationTokens
+    output: outputTokens
