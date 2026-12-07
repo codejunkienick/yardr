@@ -720,7 +720,7 @@ func (s *Store) addAnswer(ctx context.Context, id string, ans Answer, actor stri
 // recordAnswer is addAnswer's write, with the hold on the pairing a card's
 // answer confirms (nil for any other ask).
 func (s *Store) recordAnswer(ctx context.Context, id string, ans Answer, actor string, expect answerExpect, weighed bool, card *cardAnswer) error {
-	unlock := s.askLocks.lock(askLockKey(id, ans.Ask))
+	unlock := s.lockAsk(id, ans.Ask)
 	defer unlock()
 	if err := answerShape(id, &ans); err != nil {
 		return err
@@ -1025,7 +1025,7 @@ func (s *Store) TakeBackAsk(ctx context.Context, id string, seq uint64, reason, 
 		// A bead's handle never holds an "@" (validID).
 		return fmt.Errorf("ask %d on %s was asked in another yard, and is taken back there by whoever asked it", seq, id)
 	}
-	unlock := s.askLocks.lock(askLockKey(id, seq))
+	unlock := s.lockAsk(id, seq)
 	defer unlock()
 	return s.writeVia(ctx, func(w *wtx) error {
 		who, err := paneAuthor(w.Tx, callerOf(ctx), actor)
@@ -1041,25 +1041,14 @@ func (s *Store) TakeBackAsk(ctx context.Context, id string, seq uint64, reason, 
 		if err != nil {
 			return err
 		}
-		var r *ResolvedAsk
-		resolved := ResolveAsks(notes, now())
-		for i := range resolved {
-			if resolved[i].Note.Seq == seq {
-				r = &resolved[i]
-			}
-		}
-		switch {
-		case r == nil && slices.ContainsFunc(notes, func(n Note) bool { return n.Seq == seq }):
-			return fmt.Errorf("note %d on bead %s is not an ask", seq, row.ID)
-		case r == nil:
-			return fmt.Errorf("bead %s has no ask %d", row.ID, seq)
-		case r.AskErr != nil:
-			return r.AskErr
+		r, err := findAsk(row.ID, notes, seq, now())
+		if err != nil {
+			return err
 		}
 		if err := w.may(ctx, actor, ActTakeBackAsk, Object{Kind: KindAsk, Name: row.ID, Seq: seq, Whose: r.Note.Author}); err != nil {
 			return err
 		}
-		expect, _ := ctx.Value(takeBackTurnKey{}).(answerExpect)
+		expect := expectedAskTurn(ctx)
 		if err := expect.check(row, r); err != nil {
 			return err
 		}

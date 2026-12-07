@@ -4,14 +4,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -387,5 +390,157 @@ func TestSourceGrantOfUploadIsStrong(t *testing.T) {
 	rule := y.ask(t, callAsk("source grant cfmail email_rule --crew yardmaster"), "yardmaster")
 	if classes := weightClasses(y.asked(t, rule).Ask.Weight); slices.Contains(classes, WeightCode) {
 		t.Fatalf("the grant of the rule weighs %v, want no code", classes)
+	}
+}
+
+// A phased approval (source call) using the bead handle and a concurrent
+// native defer, decline, or take-back using another accepted bead spelling
+// (UUID or uppercase UUID) serialize on the bead's canonical UUID before
+// external work starts and through the final write.
+func TestPhasedApprovalSerializesAcrossBeadSpellings(t *testing.T) {
+	t.Parallel()
+	waitForLockContention := func(s *Store, uuid string, seq uint64) {
+		key := askLockKey(uuid, seq)
+		for {
+			s.askLocks.mu.Lock()
+			l := s.askLocks.locks[key]
+			refs := 0
+			if l != nil {
+				refs = l.refs
+			}
+			s.askLocks.mu.Unlock()
+			if refs == 2 {
+				return
+			}
+			runtime.Gosched()
+		}
+	}
+
+	type raceCase struct {
+		name     string
+		compete  func(y *askYard, uuid string, seq uint64) error
+		checkErr func(t *testing.T, err error)
+	}
+	cases := []raceCase{
+		{
+			name: "defer_by_uuid",
+			compete: func(y *askYard, uuid string, seq uint64) error {
+				return y.DeferAskExpected(y.ctx, uuid, seq, 0, "mckean")
+			},
+			checkErr: func(t *testing.T, err error) {
+				if !errors.Is(err, ErrConflict) {
+					t.Fatalf("concurrent defer by UUID = %v, want ErrConflict", err)
+				}
+			},
+		},
+		{
+			name: "decline_by_upper_uuid",
+			compete: func(y *askYard, uuid string, seq uint64) error {
+				return y.DeclineAsk(y.ctx, strings.ToUpper(uuid), seq, "not now", "mckean")
+			},
+			checkErr: func(t *testing.T, err error) {
+				if err == nil || !strings.Contains(err.Error(), "approved already") {
+					t.Fatalf("concurrent decline by uppercase UUID = %v, want already-approved refusal", err)
+				}
+			},
+		},
+		{
+			name: "take_back_by_uuid",
+			compete: func(y *askYard, uuid string, seq uint64) error {
+				return y.TakeBackAsk(y.ctx, uuid, seq, "withdrawn", "yardmaster")
+			},
+			checkErr: func(t *testing.T, err error) {
+				if err == nil || !strings.Contains(err.Error(), "answered already") {
+					t.Fatalf("concurrent take-back by UUID = %v, want answered-already refusal", err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("source_call/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var mu sync.Mutex
+			var hits int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				hits++
+				mu.Unlock()
+				close(entered)
+				<-release
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"success":true,"result":{"id":"rule-1"}}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			y, _ := runYard(t)
+			decl := "\nname: cfmail\nbase: " + srv.URL + `
+credential: { env: CF_TOKEN }
+calls:
+  email_rule:
+    kind: update
+    params:
+      zone: { type: string, log: true }
+      address: { type: string, log: true }
+      worker: { type: string, log: true }
+    request:
+      method: POST
+      path: /zones/{zone}/email/routing/rules
+      body: { name: "{address} to {worker}", enabled: true }
+`
+			if _, err := y.PutSource(y.ctx, "cfmail.yaml", decl, "mckean"); err != nil {
+				t.Fatal(err)
+			}
+			env := filepath.Join(t.TempDir(), "cf.env")
+			if err := os.WriteFile(env, []byte("CF_TOKEN=the-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := y.SetSource(y.ctx, "cfmail", SourceEnvFile, env, "mckean"); err != nil {
+				t.Fatal(err)
+			}
+			seq := y.ask(t, callAsk("call cfmail email_rule zone=z address=a@b.example worker=w"), "yardmaster")
+			bead, err := y.GetBead(y.ctx, y.bead)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			approveErr := make(chan error, 1)
+			go func() {
+				_, err := y.ApproveAsk(ExpectAskTurn(y.ctx, 0), y.bead, seq, "mckean", true, nil)
+				approveErr <- err
+			}()
+			<-entered
+
+			otherErr := make(chan error, 1)
+			go func() {
+				otherErr <- tc.compete(y, bead.UUID, seq)
+			}()
+			waitForLockContention(y.Store, bead.UUID, seq)
+			select {
+			case err := <-otherErr:
+				close(release)
+				t.Fatalf("competing call %s returned %v while phased source call was in flight", tc.name, err)
+			default:
+			}
+
+			close(release)
+			if err := <-approveErr; err != nil {
+				t.Fatalf("phased ApproveAsk = %v", err)
+			}
+			tc.checkErr(t, <-otherErr)
+
+			mu.Lock()
+			gotHits := hits
+			mu.Unlock()
+			if gotHits != 1 {
+				t.Fatalf("external source calls = %d, want 1", gotHits)
+			}
+			got := y.asked(t, seq)
+			if got.State != AskAnswered || got.Turn() != 1 {
+				t.Fatalf("ask state after serialized race = %s at turn %d, want answered at turn 1", got.State, got.Turn())
+			}
+		})
 	}
 }

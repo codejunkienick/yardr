@@ -376,7 +376,7 @@ func (s *Store) ExpireGeneralCards(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, d := range due {
-		unlock := s.askLocks.lock(askLockKey(d.bead, d.seq))
+		unlock := s.lockAsk(d.bead, d.seq)
 		took := false
 		err := s.write(func(w *wtx) error {
 			took = false

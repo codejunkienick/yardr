@@ -771,10 +771,13 @@ func (w *wtx) depotPushStale(seq uint64, was, now AskDepotPush) error {
 // write: it holds the approval to the card as the yard stands now,
 // records CarryPending with its carrying record, and runs nothing
 // itself. The server carries both halves out after the write.
-func (w *wtx) approveDepotPush(ctx context.Context, row *beadRow, r *ResolvedAsk, actor string, weighed bool) (*AskApproved, error) {
+func (w *wtx) approveDepotPush(ctx context.Context, row *beadRow, r *ResolvedAsk, actor string, weighed bool, expect answerExpect) (*AskApproved, error) {
 	seq := r.Note.Seq
 	was := *r.Ask.DepotPush
 	if err := w.may(ctx, actor, ActApproveRun, Object{Kind: KindAsk, Name: row.ID, Seq: seq, To: r.Ask.To}); err != nil {
+		return nil, err
+	}
+	if err := checkExpectedAsk(expect, row, r, "a depot-push card runs once for one ask"); err != nil {
 		return nil, err
 	}
 	// Re-read the group's cmd and the depot's git config as they stand:

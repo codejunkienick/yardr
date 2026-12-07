@@ -225,7 +225,7 @@ func (s *Store) askedAgain(ctx context.Context, id string, seq uint64, actor str
 	if err != nil {
 		return fmt.Errorf("%s, and the yard could not ask again: %w. %s", stale.why, err, nothingRan)
 	}
-	defer s.askLocks.lock(askLockKey(id, seq))()
+	defer s.lockAsk(id, seq)()
 	var fresh uint64
 	err = s.writeVia(ctx, func(w *wtx) error {
 		who, err := paneAuthor(w.Tx, callerOf(ctx), actor)
@@ -248,6 +248,9 @@ func (s *Store) askedAgain(ctx context.Context, id string, seq uint64, actor str
 		}
 		r := resolved[i]
 		if err := w.may(ctx, who, ActTakeBackAsk, Object{Kind: KindAsk, Name: row.ID, Seq: seq, Whose: r.Note.Author}); err != nil {
+			return err
+		}
+		if err := expectedAskTurn(ctx).check(row, &r); err != nil {
 			return err
 		}
 		if fresh, err = add(w, id); err != nil {

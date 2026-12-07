@@ -5,7 +5,6 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 )
 
 // finishPhasedRun is the last write of a phased approval
@@ -27,25 +26,15 @@ func (w *wtx) finishPhasedRun(ctx context.Context, id string, seq uint64, actor,
 	if err != nil {
 		return nil, err
 	}
-	var ask *ResolvedAsk
-	resolved := ResolveAsks(notes, now())
-	for i := range resolved {
-		if resolved[i].Note.Seq == seq {
-			ask = &resolved[i]
-			break
-		}
+	ask, err := findAsk(row.ID, notes, seq, now())
+	if err != nil {
+		return nil, err
 	}
-	switch {
-	case ask == nil:
-		return nil, fmt.Errorf("bead %s has no ask %d", row.ID, seq)
-	case ask.AskErr != nil:
-		return nil, ask.AskErr
-	case ask.State == AskDeclined:
-		return nil, fmt.Errorf("ask %d was declined: %s", seq, declinedLine(*ask.Current))
-	case ask.State == AskTakenBack:
-		return nil, fmt.Errorf("ask %d is asked no more: %s", seq, takenBackLine(*ask.Current))
-	case ask.State == AskAnswered:
-		return nil, fmt.Errorf("ask %d was approved already, by %s: a command runs once for one ask", seq, ask.Current.Note.Author)
+	if err := expectedAskTurn(ctx).check(row, ask); err != nil {
+		return nil, err
+	}
+	if err := closedAskErr(seq, ask, "a command runs once for one ask"); err != nil {
+		return nil, err
 	}
 	text, err := json.Marshal(Answer{Ask: seq, Ran: &AskRan{Argv: argv, Result: result}})
 	if err != nil {

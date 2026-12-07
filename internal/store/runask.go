@@ -728,12 +728,12 @@ func (s *Store) ApproveAsk(ctx context.Context, id string, ask uint64, actor str
 		return s.approveDevicePair(ctx, id, ask, actor, weighed, values)
 	}
 	if name, ok := s.hookRegisterTarget(id, ask); ok {
-		defer s.askLocks.lock(askLockKey(id, ask))()
+		defer s.lockAsk(id, ask)()
 		defer s.askLocks.lock(hookLockKey(name))()
 		return s.approveHookRegister(ctx, id, ask, actor, weighed, values)
 	}
 	if s.sourceCheckTarget(id, ask) || s.sourceCallTarget(id, ask) || s.packInstallTarget(id, ask) {
-		defer s.askLocks.lock(askLockKey(id, ask))()
+		defer s.lockAsk(id, ask)()
 		if s.sourceCallTarget(id, ask) {
 			return s.approveSourceCall(ctx, id, ask, actor, weighed)
 		}
@@ -780,42 +780,29 @@ func (w *wtx) approveAsk(ctx context.Context, id string, seq uint64, actor strin
 	if err != nil {
 		return nil, err
 	}
-	var r *ResolvedAsk
-	resolved := ResolveAsks(notes, now())
-	for i := range resolved {
-		if resolved[i].Note.Seq == seq {
-			r = &resolved[i]
-		}
+	expect := expectedAskTurn(ctx)
+	r, err := findAsk(row.ID, notes, seq, now())
+	if err != nil {
+		return nil, err
 	}
-	if r != nil && r.AskErr == nil && r.Ask.DepotPush != nil {
-		switch r.State {
-		case AskDeclined:
-			return nil, fmt.Errorf("ask %d was declined: %s", seq, declinedLine(*r.Current))
-		case AskTakenBack:
-			return nil, fmt.Errorf("ask %d is asked no more: %s", seq, takenBackLine(*r.Current))
-		case AskAnswered:
-			return nil, fmt.Errorf("ask %d was approved already, by %s: a depot-push card runs once for one ask", seq, r.Current.Note.Author)
+	if r.Ask.DepotPush != nil {
+		if !expect.turned {
+			if err := closedAskErr(seq, r, "a depot-push card runs once for one ask"); err != nil {
+				return nil, err
+			}
 		}
 		if len(values) > 0 {
 			return nil, fmt.Errorf("ask %d takes no values: its card asks for none", seq)
 		}
-		return w.approveDepotPush(ctx, row, r, actor, weighed)
+		return w.approveDepotPush(ctx, row, r, actor, weighed, expect)
 	}
-	switch {
-	case r == nil && slices.ContainsFunc(notes, func(n Note) bool { return n.Seq == seq }):
-		return nil, fmt.Errorf("note %d on bead %s is not an ask", seq, row.ID)
-	case r == nil:
-		return nil, fmt.Errorf("bead %s has no ask %d", row.ID, seq)
-	case r.AskErr != nil:
-		return nil, r.AskErr
-	case r.Ask.Run == nil:
+	if r.Ask.Run == nil {
 		return nil, fmt.Errorf("ask %d proposes no command to approve: it is answered with yardr bead answer %s %d <n> [words], or --words", seq, row.ID, seq)
-	case r.State == AskDeclined:
-		return nil, fmt.Errorf("ask %d was declined: %s", seq, declinedLine(*r.Current))
-	case r.State == AskTakenBack:
-		return nil, fmt.Errorf("ask %d is asked no more: %s", seq, takenBackLine(*r.Current))
-	case r.State == AskAnswered:
-		return nil, fmt.Errorf("ask %d was approved already, by %s: a command runs once for one ask", seq, r.Current.Note.Author)
+	}
+	if !expect.turned {
+		if err := closedAskErr(seq, r, "a command runs once for one ask"); err != nil {
+			return nil, err
+		}
 	}
 	// A hook the yard registers itself is approved in phases, before
 	// this write (approveHookRegister); every other row takes no
@@ -838,6 +825,9 @@ func (w *wtx) approveAsk(ctx context.Context, id string, seq uint64, actor strin
 		err = w.may(ctx, actor, ActApproveRun, Object{Kind: KindAsk, Name: row.ID, Seq: seq, To: r.Ask.To})
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := checkExpectedAsk(expect, row, r, "a command runs once for one ask"); err != nil {
 		return nil, err
 	}
 	if !slices.Equal(argv, was.Argv) {

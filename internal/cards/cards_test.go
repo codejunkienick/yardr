@@ -1,14 +1,14 @@
-package cards
+package cards_test
 
 import (
 	"context"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
 
-	"yardr.dev/yardr/internal/agents"
+	"yardr.dev/yardr/internal/cards"
 	"yardr.dev/yardr/internal/store"
+	"yardr.dev/yardr/internal/storetest"
 )
 
 // An ask decided between the queue's read and its own stands in the open
@@ -16,18 +16,14 @@ import (
 // for as the card was read.
 func TestCardsKeepTheStateAsked(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(filepath.Join(t.TempDir(), "yard.db"), agents.Catalogue())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close(context.Background()) })
+	_, st := storetest.NewOwned(t)
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	_, err = st.AddUser(ctx, "jo", "jo")
+	_, err := st.AddUser(ctx, "jo", "jo")
 	must(err)
 	must(st.SetSetting(ctx, store.OperatorSetting, "jo", "jo"))
 	b, err := st.CreateBead(ctx, store.NewBead{Title: "Move the links"}, "yardmaster")
@@ -40,18 +36,16 @@ func TestCardsKeepTheStateAsked(t *testing.T) {
 		return seq
 	}
 	first, second := ask("Move them now?"), ask("Tell the readers?")
-	src := Source{Store: st, Allow: func(context.Context, *store.Store, string) error { return nil }}
-	read := userAsks
-	t.Cleanup(func() { userAsks = read })
+	src := cards.Source{Store: st, Allow: func(context.Context, *store.Store, string) error { return nil }}
 	// between is made after the queue is read and before any ask is.
 	var between func()
-	userAsks = func(s *store.Store, ctx context.Context, name, actor string, viewer ...string) (*store.AskQueue, error) {
-		q, err := read(s, ctx, name, actor, viewer...)
+	t.Cleanup(cards.SwapUserAsksForTest(func(s *store.Store, ctx context.Context, name, actor string, viewer ...string) (*store.AskQueue, error) {
+		q, err := s.UserAsks(ctx, name, actor, viewer...)
 		if between != nil {
 			between()
 		}
 		return q, err
-	}
+	}))
 	cardIDs := func(state string) []string {
 		t.Helper()
 		list, err := src.Cards(ctx, "jo", state, []string{"ask"}, 0, "jo", "jo")

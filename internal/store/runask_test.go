@@ -572,6 +572,38 @@ func TestRunAskTakesNoOtherAnswer(t *testing.T) {
 	}
 }
 
+// ExpectAskTurn guards ApproveAsk against an intervening defer (or other
+// write) while leaving unguarded direct ApproveAsk calls working on put-aside
+// asks. Unauthorized callers are refused by policy before the turn check so
+// they learn nothing of the live turn.
+func TestExpectAskTurnGuardsRunApproval(t *testing.T) {
+	t.Parallel()
+	y, _ := runYard(t)
+	seq := y.ask(t, runAsk("peer allow airy --mail-limit 300"), "yardmaster")
+	if err := y.DeferAskExpected(y.ctx, y.bead, seq, 0, "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := y.ApproveAsk(ExpectAskTurn(y.ctx, 0), y.bead, seq, "ada", true, nil); err == nil ||
+		errors.Is(err, ErrConflict) || strings.Contains(err.Error(), "at turn") {
+		t.Fatalf("unauthorized stale approval = %v, want policy refusal without turn", err)
+	}
+	if _, err := y.ApproveAsk(ExpectAskTurn(y.ctx, 0), y.bead, seq, "mckean", true, nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale approval after defer = %v, want ErrConflict", err)
+	}
+	if r := y.asked(t, seq); r.State != AskAside || r.Turn() != 1 {
+		t.Fatalf("ask after conflict = %s at turn %d, want aside at turn 1", r.State, r.Turn())
+	}
+	if got := y.limit(t); got != 30 {
+		t.Fatalf("stale approval changed mail limit to %d, want 30", got)
+	}
+	if _, err := y.ApproveAsk(ExpectAskTurn(y.ctx, 1), y.bead, seq, "mckean", true, nil); err != nil {
+		t.Fatalf("approval at current turn 1 = %v", err)
+	}
+	if got := y.limit(t); got != 300 {
+		t.Fatalf("mail limit after approval at turn 1 = %d, want 300", got)
+	}
+}
+
 // An approval is refused when the yard changed since the ask: the link
 // takes another number of mails than the card says, in the words of the
 // change. Nothing runs, and the ask stays open to be declined.

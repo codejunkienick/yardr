@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -518,5 +519,30 @@ func TestPushHelpersAreThoseGitRuns(t *testing.T) {
 	githubGit(t, repo, "config", "--add", depotHelperKey, "/pack")
 	if got, _ := PushHelpers(repo, "github.com"); strings.Join(got, ",") != "/pack" {
 		t.Fatalf("helpers after a reset = %q, want /pack", got)
+	}
+}
+
+// ExpectAskTurn guards depot-push approvals against an intervening defer
+// after authorization, leaving no carry record on conflict and succeeding
+// once retried at the live turn.
+func TestExpectAskTurnGuardsDepotPushApproval(t *testing.T) {
+	t.Parallel()
+	y := depotPushYard(t)
+	seq := y.ask(t, depotPushAsk("web", false), "yardmaster")
+	if err := y.DeferAskExpected(y.ctx, y.bead, seq, 0, "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := y.ApproveAsk(ExpectAskTurn(y.ctx, 0), y.bead, seq, "yardmaster", true, nil); err == nil ||
+		errors.Is(err, ErrConflict) || strings.Contains(err.Error(), "at turn") {
+		t.Fatalf("unauthorized stale depot-push approval = %v, want policy refusal without turn", err)
+	}
+	if _, err := y.ApproveAsk(ExpectAskTurn(y.ctx, 0), y.bead, seq, "mckean", true, nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale depot-push approval after defer = %v, want ErrConflict", err)
+	}
+	if carry, err := y.CarryOf(y.ctx, y.bead, seq); err != nil || carry != nil {
+		t.Fatalf("carry record after conflict = %+v, %v; want none", carry, err)
+	}
+	if done, err := y.ApproveAsk(ExpectAskTurn(y.ctx, 1), y.bead, seq, "mckean", true, nil); err != nil || done.Result != CarryPending {
+		t.Fatalf("depot-push approval at current turn 1 = %+v, %v", done, err)
 	}
 }

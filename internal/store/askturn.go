@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
+	"time"
 )
 
 // An ask's turn counts its answer notes: each pick, words answer,
@@ -39,12 +41,89 @@ type answerExpect struct {
 	heldSet  bool
 }
 
-type takeBackTurnKey struct{}
+type askTurnKey struct{}
+
+// ExpectAskTurn makes guarded ask writes (ApproveAsk, GiveSecret and
+// TakeBackAsk) return ErrConflict if the live ask is at a different turn.
+func ExpectAskTurn(ctx context.Context, turn int) context.Context {
+	return context.WithValue(ctx, askTurnKey{}, answerExpect{turn: turn, turned: true})
+}
 
 // ExpectTakeBackTurn makes TakeBackAsk return ErrConflict if the live ask
 // is at a different turn.
 func ExpectTakeBackTurn(ctx context.Context, turn int) context.Context {
-	return context.WithValue(ctx, takeBackTurnKey{}, answerExpect{turn: turn, turned: true})
+	return ExpectAskTurn(ctx, turn)
+}
+
+func expectedAskTurn(ctx context.Context) answerExpect {
+	expect, _ := ctx.Value(askTurnKey{}).(answerExpect)
+	return expect
+}
+
+// closedAskErr refuses an ask that is already declined, taken back or (when
+// once is set) answered.
+func closedAskErr(seq uint64, r *ResolvedAsk, once string) error {
+	switch r.State {
+	case AskDeclined:
+		return fmt.Errorf("ask %d was declined: %s", seq, declinedLine(*r.Current))
+	case AskTakenBack:
+		return fmt.Errorf("ask %d is asked no more: %s", seq, takenBackLine(*r.Current))
+	case AskAnswered:
+		if once != "" {
+			return fmt.Errorf("ask %d was approved already, by %s: %s", seq, r.Current.Note.Author, once)
+		}
+	}
+	return nil
+}
+
+// findAsk resolves seq among notes on bead id at at, returning the ask or
+// the standard missing/malformed refusal.
+func findAsk(id string, notes []Note, seq uint64, at time.Time) (*ResolvedAsk, error) {
+	var r *ResolvedAsk
+	resolved := ResolveAsks(notes, at)
+	for i := range resolved {
+		if resolved[i].Note.Seq == seq {
+			r = &resolved[i]
+		}
+	}
+	switch {
+	case r == nil && slices.ContainsFunc(notes, func(n Note) bool { return n.Seq == seq }):
+		return nil, fmt.Errorf("note %d on bead %s is not an ask", seq, id)
+	case r == nil:
+		return nil, fmt.Errorf("bead %s has no ask %d", id, seq)
+	case r.AskErr != nil:
+		return nil, r.AskErr
+	}
+	return r, nil
+}
+
+// findRunAsk resolves a run ask and checks its terminal state for unguarded calls.
+func findRunAsk(id string, notes []Note, seq uint64, expect answerExpect) (*ResolvedAsk, error) {
+	r, err := findAsk(id, notes, seq, now())
+	if err != nil {
+		return nil, err
+	}
+	if r.Ask.Run == nil {
+		return nil, fmt.Errorf("ask %d proposes no command to approve: it is answered with yardr bead answer %s %d <n> [words], or --words", seq, id, seq)
+	}
+	if !expect.turned {
+		if err := closedAskErr(seq, r, "a command runs once for one ask"); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+// checkExpectedAsk checks the caller's expected turn and terminal state after
+// authorization, so unauthorized callers are never told the live turn.
+func checkExpectedAsk(expect answerExpect, row *beadRow, r *ResolvedAsk, once string) error {
+	if !expect.turned {
+		return nil
+	}
+	if err := expect.check(row, r); err != nil {
+		return err
+	}
+	return closedAskErr(r.Note.Seq, r, once)
 }
 
 // guards reports whether e expects anything.

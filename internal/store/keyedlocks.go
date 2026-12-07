@@ -2,7 +2,10 @@ package store
 
 import (
 	"fmt"
+	"strings"
 	"sync"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 // keyedLocks serializes operations on one named object without blocking
@@ -43,5 +46,20 @@ func (k *keyedLocks) lock(key string) func() {
 }
 
 func askLockKey(id string, seq uint64) string { return fmt.Sprintf("ask\x00%s\x00%d", id, seq) }
+
+// lockAsk serializes operations on an ask across every accepted bead spelling
+// (UUID, handle, or unique handle prefix) by locking the bead's immutable UUID.
+func (s *Store) lockAsk(id string, seq uint64) func() {
+	key := id
+	if !strings.Contains(id, "@") {
+		_ = s.read(func(tx *bolt.Tx) error {
+			if u, err := resolve(tx, id); err == nil {
+				key = u
+			}
+			return nil
+		})
+	}
+	return s.askLocks.lock(askLockKey(key, seq))
+}
 
 func hookLockKey(name string) string { return "hook\x00" + name }

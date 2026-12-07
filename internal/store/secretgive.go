@@ -126,10 +126,12 @@ func (w *wtx) giveSecret(ctx context.Context, s *Store, home, id string, ask uin
 	if err != nil {
 		return err
 	}
-	asked, err := givable(row.ID, notes, ask, values, now())
+	expect := expectedAskTurn(ctx)
+	r, err := givableResolved(row.ID, notes, ask, values, now(), !expect.turned)
 	if err != nil {
 		return err
 	}
+	asked := &r.Ask
 	sec := asked.Secret
 	// Before the note is put: an agent's giving writes nothing, not even
 	// what the transaction would take back.
@@ -151,6 +153,9 @@ func (w *wtx) giveSecret(ctx context.Context, s *Store, home, id string, ask uin
 		err = w.may(ctx, actor, ActSetSourceKey, Object{Kind: KindSource, Name: sec.Source})
 	}
 	if err != nil {
+		return err
+	}
+	if err := checkExpectedAsk(expect, row, r, ""); err != nil {
 		return err
 	}
 	// Weighed again, as an approval weighs every card: an ask written
@@ -487,26 +492,25 @@ func (w *wtx) giveLogin(s *Store, row *beadRow, ask uint64, sec *AskSecret, to s
 // keyUser; the values are the writer's to check (WriteEnvFile,
 // loginValueError for a waiting login).
 func givable(id string, notes []Note, seq uint64, values map[string]string, at time.Time) (*Ask, error) {
-	var r *ResolvedAsk
-	resolved := ResolveAsks(notes, at)
-	for i := range resolved {
-		if resolved[i].Note.Seq == seq {
-			r = &resolved[i]
-		}
+	r, err := givableResolved(id, notes, seq, values, at, true)
+	if err != nil {
+		return nil, err
 	}
-	switch {
-	case r == nil && slices.ContainsFunc(notes, func(n Note) bool { return n.Seq == seq }):
-		return nil, fmt.Errorf("note %d on bead %s is not an ask", seq, id)
-	case r == nil:
-		return nil, fmt.Errorf("bead %s has no ask %d", id, seq)
-	case r.AskErr != nil:
-		return nil, r.AskErr
-	case r.Ask.Secret == nil:
+	return &r.Ask, nil
+}
+
+func givableResolved(id string, notes []Note, seq uint64, values map[string]string, at time.Time, checkState bool) (*ResolvedAsk, error) {
+	r, err := findAsk(id, notes, seq, at)
+	if err != nil {
+		return nil, err
+	}
+	if r.Ask.Secret == nil {
 		return nil, fmt.Errorf("ask %d asks for no secret: it is answered with yardr bead answer %s %d <n> [words], or --words", seq, id, seq)
-	case r.State == AskDeclined:
-		return nil, fmt.Errorf("ask %d was declined: %s", seq, declinedLine(*r.Current))
-	case r.State == AskTakenBack:
-		return nil, fmt.Errorf("ask %d is asked no more: %s", seq, takenBackLine(*r.Current))
+	}
+	if checkState {
+		if err := closedAskErr(seq, r, ""); err != nil {
+			return nil, err
+		}
 	}
 	sec := r.Ask.Secret
 	// What was sent is not said back: a client that put a value where a
@@ -521,5 +525,5 @@ func givable(id string, notes []Note, seq uint64, values map[string]string, at t
 			return nil, fmt.Errorf("ask %d asks for %s: %s was not given", seq, sec.Names(), n)
 		}
 	}
-	return &r.Ask, nil
+	return r, nil
 }

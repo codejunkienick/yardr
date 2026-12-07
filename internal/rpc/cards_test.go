@@ -7,14 +7,18 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"yardr.dev/yardr/internal/cards"
 	"yardr.dev/yardr/internal/peer"
 	"yardr.dev/yardr/internal/store"
+	"yardr.dev/yardr/internal/yardkey"
 )
 
 // cardYard is turnYard's two cards for jo, a bead parked in proof for the
@@ -250,6 +254,267 @@ func TestActCardWritesFromTheCardItRead(t *testing.T) {
 	}
 	if got := string(post(t, hc, "ActCard", `{"hunter2":1,"actor":"jo"}`)); !strings.Contains(got, "an argument: ActCard has none") || strings.Contains(got, "hunter2") {
 		t.Fatalf("ActCard with a stray argument = %s", got)
+	}
+}
+
+// An intervening direct defer between ActCard's read and its store write
+// makes approve (single-phase and phased) and give_secret return ErrConflict,
+// keep the defer intact, and produce no approval, external call, or
+// secret-file effect. Retrying at the new turn succeeds.
+func TestActCardRefusesStaleTurnOnInterveningDefer(t *testing.T) {
+	t.Run("approve", func(t *testing.T) {
+		ctx := context.Background()
+		y := newCardYard(t)
+		key, _, err := yardkey.Ensure(filepath.Join(t.TempDir(), "north.key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := y.st.AddPeer(ctx, store.Peer{Name: "north", Key: store.Public(key), URL: "http://north.test"}, "jo"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := y.st.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "herdr"}, "jo"); err != nil {
+			t.Fatal(err)
+		}
+		seq, err := y.st.AddAsk(ctx, y.bead, store.Ask{
+			Question: "Raise north's mail limit?",
+			To:       "jo",
+			Context:  []string{"busy day"},
+			Run:      &store.AskRun{Argv: []string{"peer", "allow", "north", "--mail-limit", "300"}},
+		}, "yardmaster")
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := cards.Source{Store: y.st, Allow: func(ctx context.Context, st *store.Store, name string) error {
+			// The card has read the ask at turn 0 when it checks whether to offer defer.
+			if name == "DeferAskExpected" {
+				if err := y.c.DeferAskExpected(ctx, y.bead, seq, 0, "jo"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return allowed(ctx, st, name)
+		}}
+		id := fmt.Sprintf("ask:%s:%d", y.bead, seq)
+		req := cards.CardAction{ID: id, Action: "approve", Turn: intp(0), Weighed: true}
+		if got, err := src.ActCard(ctx, req, "jo"); !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("approve from before defer = %+v, %v; want ErrConflict", got, err)
+		}
+		if a := y.ask(t, seq); a.State != store.AskAside.String() || a.Turn != 1 {
+			t.Fatalf("ask after conflict = %s at turn %d, want aside at turn 1", a.State, a.Turn)
+		}
+		p, err := y.st.GetPeer(ctx, "north")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.MailsAnHour(); got != store.PeerMailLimit {
+			t.Fatalf("peer mail limit after conflict = %d, want %d", got, store.PeerMailLimit)
+		}
+		req.Turn = intp(1)
+		if got, err := actCard(y.c, req, "jo"); err != nil || got.State != "answered" || got.Turn != 2 {
+			t.Fatalf("approve at current turn = %+v, %v", got, err)
+		}
+		p, err = y.st.GetPeer(ctx, "north")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.MailsAnHour(); got != 300 {
+			t.Fatalf("peer mail limit after approval at turn 1 = %d, want 300", got)
+		}
+	})
+
+	t.Run("approve_phased", func(t *testing.T) {
+		ctx := context.Background()
+		y := newCardYard(t)
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		t.Cleanup(srv.Close)
+		decl := "\nname: notify\nbase: " + srv.URL + `
+credential: { env: NOTIFY_TOKEN }
+calls:
+  ping:
+    kind: update
+    params:
+      room: { type: string, log: true }
+    request:
+      method: POST
+      path: /rooms/{room}/ping
+`
+		if _, err := y.st.PutSource(ctx, "notify.yaml", decl, "jo"); err != nil {
+			t.Fatal(err)
+		}
+		env := filepath.Join(t.TempDir(), "notify.env")
+		if err := os.WriteFile(env, []byte("NOTIFY_TOKEN=tok\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := y.st.SetSource(ctx, "notify", store.SourceEnvFile, env, "jo"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := y.st.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "herdr"}, "jo"); err != nil {
+			t.Fatal(err)
+		}
+		seq, err := y.st.AddAsk(ctx, y.bead, store.Ask{
+			Question: "Ping the room?",
+			To:       "jo",
+			Context:  []string{"check alert"},
+			Run:      &store.AskRun{Argv: []string{"call", "notify", "ping", "room=ops"}},
+		}, "yardmaster")
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := cards.Source{Store: y.st, Allow: func(ctx context.Context, st *store.Store, name string) error {
+			if name == "DeferAskExpected" {
+				if err := y.c.DeferAskExpected(ctx, y.bead, seq, 0, "jo"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return allowed(ctx, st, name)
+		}}
+		id := fmt.Sprintf("ask:%s:%d", y.bead, seq)
+		req := cards.CardAction{ID: id, Action: "approve", Turn: intp(0), Weighed: true}
+		if got, err := src.ActCard(ctx, req, "jo"); !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("phased approve from before defer = %+v, %v; want ErrConflict", got, err)
+		}
+		if got := hits.Load(); got != 0 {
+			t.Fatalf("external source calls on stale phased approve = %d, want 0", got)
+		}
+		if a := y.ask(t, seq); a.State != store.AskAside.String() || a.Turn != 1 {
+			t.Fatalf("phased ask after conflict = %s at turn %d, want aside at turn 1", a.State, a.Turn)
+		}
+		req.Turn = intp(1)
+		if got, err := actCard(y.c, req, "jo"); err != nil || got.State != "answered" || got.Turn != 2 {
+			t.Fatalf("phased approve at current turn = %+v, %v", got, err)
+		}
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("external source calls after approval at turn 1 = %d, want 1", got)
+		}
+	})
+
+	t.Run("give_secret", func(t *testing.T) {
+		ctx := context.Background()
+		y := newCardYard(t)
+		if _, err := y.st.PutSource(ctx, "crm.yaml", secretDecl, "jo"); err != nil {
+			t.Fatal(err)
+		}
+		seq, err := y.st.AddAsk(ctx, y.bead, store.Ask{
+			Question: "Give crm credential?",
+			To:       "jo",
+			Context:  []string{"needed for sync"},
+			Secret:   &store.AskSecret{Source: "crm"},
+		}, "jo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := cards.Source{Store: y.st, Allow: func(ctx context.Context, st *store.Store, name string) error {
+			if name == "DeferAskExpected" {
+				if err := y.c.DeferAskExpected(ctx, y.bead, seq, 0, "jo"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return allowed(ctx, st, name)
+		}}
+		id := fmt.Sprintf("ask:%s:%d", y.bead, seq)
+		req := cards.CardAction{
+			ID: id, Action: "give_secret", Turn: intp(0),
+			Values: map[string]string{"CRM_TOKEN": "tok-123"}, Weighed: true,
+		}
+		if got, err := src.ActCard(ctx, req, "jo"); !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("give_secret from before defer = %+v, %v; want ErrConflict", got, err)
+		}
+		if a := y.ask(t, seq); a.State != store.AskAside.String() || a.Turn != 1 {
+			t.Fatalf("secret ask after conflict = %s at turn %d, want aside at turn 1", a.State, a.Turn)
+		}
+		gotSrc, err := y.st.GetSource(ctx, "crm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotSrc.EnvFile != "" || gotSrc.EnvFileUnset != "" {
+			t.Fatalf("source credential written on conflict: env_file=%q unset=%q", gotSrc.EnvFile, gotSrc.EnvFileUnset)
+		}
+		if _, err := y.st.GiveSecret(store.ExpectAskTurn(ctx, 0), y.bead, seq, req.Values, "ada", true); err == nil ||
+			errors.Is(err, store.ErrConflict) || strings.Contains(err.Error(), "at turn") {
+			t.Fatalf("unauthorized stale secret giving = %v, want policy refusal without turn", err)
+		}
+		req.Turn = intp(1)
+		if got, err := actCard(y.c, req, "jo"); err != nil || got.Keyed == nil || got.State != "answered" || got.Turn != 2 {
+			t.Fatalf("give_secret at current turn = %+v, %v", got, err)
+		}
+		if gotSrc, err := y.st.GetSource(ctx, "crm"); err != nil || gotSrc.EnvFile == "" {
+			t.Fatalf("source credential after give_secret at turn 1 = %+v, %v; want env_file set", gotSrc, err)
+		}
+	})
+}
+
+// A slow phased approval on one card does not block ActCard on an unrelated
+// card: each card write is guarded by its own store write rather than a
+// package-wide mutex.
+func TestActCardDoesNotBlockUnrelatedCardsDuringSlowApproval(t *testing.T) {
+	ctx := context.Background()
+	y := newCardYard(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	decl := "\nname: slow\nbase: " + srv.URL + `
+credential: { env: SLOW_TOKEN }
+calls:
+  ping:
+    kind: update
+    params:
+      room: { type: string, log: true }
+    request:
+      method: POST
+      path: /rooms/{room}/ping
+`
+	if _, err := y.st.PutSource(ctx, "slow.yaml", decl, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	env := filepath.Join(t.TempDir(), "slow.env")
+	if err := os.WriteFile(env, []byte("SLOW_TOKEN=tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := y.st.SetSource(ctx, "slow", store.SourceEnvFile, env, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := y.st.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "herdr"}, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	slowSeq, err := y.st.AddAsk(ctx, y.bead, store.Ask{
+		Question: "Ping slow source?",
+		To:       "jo",
+		Context:  []string{"check alert"},
+		Run:      &store.AskRun{Argv: []string{"call", "slow", "ping", "room=ops"}},
+	}, "yardmaster")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	approveErr := make(chan error, 1)
+	go func() {
+		_, err := actCard(y.c, cards.CardAction{
+			ID: fmt.Sprintf("ask:%s:%d", y.bead, slowSeq), Action: "approve", Turn: intp(0), Weighed: true,
+		}, "jo")
+		approveErr <- err
+	}()
+	<-entered
+
+	// An unrelated card completes while the phased approval is still blocked.
+	ask0 := fmt.Sprintf("ask:%s:%d", y.bead, y.asks[0])
+	if res, err := actCard(y.c, cards.CardAction{ID: ask0, Action: "pick", Turn: intp(0), Option: 1}, "jo"); err != nil || res.State != "answered" {
+		close(release)
+		t.Fatalf("unrelated pick during slow approval = %+v, %v", res, err)
+	}
+
+	close(release)
+	if err := <-approveErr; err != nil {
+		t.Fatalf("slow approval = %v", err)
 	}
 }
 
@@ -544,10 +809,22 @@ func TestActCardRefusesAnotherActionsFields(t *testing.T) {
 		{fmt.Sprintf(`{"id":"move:%s","action":"move","revision":"x","outcome":"done","turn":0}`, y.parked), "turn"},
 		{`{"id":"preview:site","action":"approve_preview","revision":"x","weighed":false}`, "weighed"},
 		{fmt.Sprintf(`{"id":%q,"action":"pick","turn":0,"option":1,"values":{}}`, ask0), "values"},
+		{fmt.Sprintf(`{"id":%q,"action":"pick","turn":0,"option":1,"held":0}`, ask0), "held"},
+		{fmt.Sprintf(`{"id":%q,"action":"pick","turn":0,"option":1,"held":null}`, ask0), "held"},
+		{fmt.Sprintf(`{"id":%q,"action":"decline","turn":0,"words":"later","held":0}`, ask0), "held"},
+		{fmt.Sprintf(`{"id":%q,"action":"decline","turn":0,"words":"later","held":null}`, ask0), "held"},
 	} {
 		got := string(post(t, hc, "ActCard", `{"req":`+c.req+`,"actor":"jo"}`))
 		if !strings.Contains(got, "takes no "+c.field) {
 			t.Errorf("ActCard %s = %s, want %s refused", c.req, got, c.field)
+		}
+	}
+	for _, req := range []cards.CardAction{
+		{ID: ask0, Action: "pick", Turn: intp(0), Option: 1, Held: intp(0)},
+		{ID: ask0, Action: "decline", Turn: intp(0), Words: "later", Held: intp(0)},
+	} {
+		if _, err := actCard(y.c, req, "jo"); err == nil || !strings.Contains(err.Error(), "takes no held") {
+			t.Errorf("direct ActCard %+v = %v, want held refused", req, err)
 		}
 	}
 	// A field spelt in another case is no field of a card action.

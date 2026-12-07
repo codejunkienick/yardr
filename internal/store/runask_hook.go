@@ -699,28 +699,10 @@ func (w *wtx) prepareHookRegister(ctx context.Context, id string, seq uint64, ac
 	if err != nil {
 		return nil, err
 	}
-	var r *ResolvedAsk
-	resolved := ResolveAsks(notes, now())
-	for i := range resolved {
-		if resolved[i].Note.Seq == seq {
-			r = &resolved[i]
-		}
-	}
-	switch {
-	case r == nil && slices.ContainsFunc(notes, func(n Note) bool { return n.Seq == seq }):
-		return nil, fmt.Errorf("note %d on bead %s is not an ask", seq, row.ID)
-	case r == nil:
-		return nil, fmt.Errorf("bead %s has no ask %d", row.ID, seq)
-	case r.AskErr != nil:
-		return nil, r.AskErr
-	case r.Ask.Run == nil:
-		return nil, fmt.Errorf("ask %d proposes no command to approve: it is answered with yardr bead answer %s %d <n> [words], or --words", seq, row.ID, seq)
-	case r.State == AskDeclined:
-		return nil, fmt.Errorf("ask %d was declined: %s", seq, declinedLine(*r.Current))
-	case r.State == AskTakenBack:
-		return nil, fmt.Errorf("ask %d is asked no more: %s", seq, takenBackLine(*r.Current))
-	case r.State == AskAnswered:
-		return nil, fmt.Errorf("ask %d was approved already, by %s: a command runs once for one ask", seq, r.Current.Note.Author)
+	expect := expectedAskTurn(ctx)
+	r, err := findRunAsk(row.ID, notes, seq, expect)
+	if err != nil {
+		return nil, err
 	}
 	was := *r.Ask.Run
 	c, argv, err := parseRun(was.Argv)
@@ -728,6 +710,9 @@ func (w *wtx) prepareHookRegister(ctx context.Context, id string, seq uint64, ac
 		return nil, fmt.Errorf("ask %d: %w", seq, err)
 	}
 	if err := w.may(ctx, actor, ActApproveRun, Object{Kind: KindAsk, Name: row.ID, Seq: seq, To: r.Ask.To}); err != nil {
+		return nil, err
+	}
+	if err := checkExpectedAsk(expect, row, r, "a command runs once for one ask"); err != nil {
 		return nil, err
 	}
 	if !slices.Equal(argv, was.Argv) {
