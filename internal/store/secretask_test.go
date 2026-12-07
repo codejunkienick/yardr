@@ -2,12 +2,15 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -921,4 +924,170 @@ func TestGiveSecretRunTwice(t *testing.T) {
 	if n := sourceSetEvents(t, y.Store); n != 1 {
 		t.Fatalf("%d source_set events, want 1", n)
 	}
+}
+
+// armRollbackWithConcurrentDefer forces the first write attempt in s.write to
+// roll back after its external effect has run, while starting a concurrent
+// DeferAskExpected on the same ask under altID (a different bead spelling).
+// The returned finish func waits for the defer, restores s, and reports the
+// defer error and total write attempts.
+func armRollbackWithConcurrentDefer(t *testing.T, ctx context.Context, s *Store, uuid, altID string, seq uint64, actor string, onAttempt1 func()) func() (int32, error) {
+	t.Helper()
+	origMaxBatch := s.db.MaxBatchSize
+	s.db.MaxBatchSize = 1
+	var attempts atomic.Int32
+	deferErrCh := make(chan error, 1)
+	key := askLockKey(uuid, seq)
+	forced := errors.New("forced batch rollback")
+
+	s.afterWriteAttempt = func() error {
+		if attempts.Add(1) != 1 {
+			return nil
+		}
+		if onAttempt1 != nil {
+			onAttempt1()
+		}
+		go func() {
+			deferErrCh <- s.DeferAskExpected(ctx, altID, seq, 0, actor)
+		}()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			s.askLocks.mu.Lock()
+			l := s.askLocks.locks[key]
+			refs := 0
+			if l != nil {
+				refs = l.refs
+			}
+			s.askLocks.mu.Unlock()
+			if refs >= 2 || s.writing.Load() >= 2 {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if s.writing.Load() >= 2 {
+			// Unserialized path: give the defer's batch goroutine time to park
+			// on bbolt's write lock before rollback releases it.
+			time.Sleep(10 * time.Millisecond)
+		}
+		return forced
+	}
+
+	return func() (int32, error) {
+		var deferErr error
+		select {
+		case deferErr = <-deferErrCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for concurrent DeferAskExpected")
+		}
+		s.afterWriteAttempt = nil
+		s.db.MaxBatchSize = origMaxBatch
+		return attempts.Load(), deferErr
+	}
+}
+
+// GiveSecret serializes its external effect (credential file rename or waiting
+// login handoff) and all bbolt batch retry attempts against same-ask decisions
+// such as DeferAskExpected, so a rolled-back attempt cannot lose its turn and
+// leave the ask aside while the external change is already in force.
+func TestGiveSecretSerializesRollbackRetryWithConcurrentDefer(t *testing.T) {
+	t.Parallel()
+
+	t.Run("existing credential file", func(t *testing.T) {
+		t.Parallel()
+		y, file := secretYard(t)
+		if _, err := y.KeySource(y.ctx, "crm", map[string]string{"CRM_TOKEN": "old-secret"}, "mckean"); err != nil {
+			t.Fatal(err)
+		}
+		bead, err := y.GetBead(y.ctx, y.bead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq := y.ask(t, secretAsk("crm"), "yardmaster")
+
+		var sawFileChanged atomic.Bool
+		finish := armRollbackWithConcurrentDefer(t, y.ctx, y.Store, bead.UUID, strings.ToUpper(bead.UUID), seq, "mckean", func() {
+			if b, err := os.ReadFile(file); err == nil && string(b) == "CRM_TOKEN=new-secret\n" {
+				sawFileChanged.Store(true)
+			}
+		})
+
+		keyed, err := y.GiveSecret(ExpectAskTurn(y.ctx, 0), y.bead, seq, map[string]string{"CRM_TOKEN": "new-secret"}, "mckean", true)
+		attempts, deferErr := finish()
+		if !sawFileChanged.Load() {
+			t.Fatal("attempt 1 did not write the credential file before rollback")
+		}
+		if attempts < 2 {
+			t.Fatalf("expected batch rollback and retry, got %d attempt(s)", attempts)
+		}
+		if err != nil {
+			t.Fatalf("GiveSecret failed across rollback retry: %v", err)
+		}
+		if keyed == nil || keyed.File != file {
+			t.Fatalf("GiveSecret keyed = %+v, want file %q", keyed, file)
+		}
+		if !errors.Is(deferErr, ErrConflict) {
+			t.Fatalf("concurrent DeferAskExpected = %v, want ErrConflict", deferErr)
+		}
+		if got := y.asked(t, seq); got.State != AskAnswered || got.Turn() != 1 {
+			t.Fatalf("ask state = %s turn %d, want answered turn 1", got.State, got.Turn())
+		}
+		if b, err := os.ReadFile(file); err != nil || string(b) != "CRM_TOKEN=new-secret\n" {
+			t.Fatalf("credential file = %q (err=%v), want CRM_TOKEN=new-secret", b, err)
+		}
+
+		// When a defer commits first, a stale GiveSecret refuses without
+		// changing the standing credential file.
+		seq2 := y.ask(t, secretAsk("crm"), "yardmaster")
+		if err := y.DeferAskExpected(y.ctx, strings.ToUpper(bead.UUID), seq2, 0, "mckean"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := y.GiveSecret(ExpectAskTurn(y.ctx, 0), y.bead, seq2, map[string]string{"CRM_TOKEN": "stale-secret"}, "mckean", true); !errors.Is(err, ErrConflict) {
+			t.Fatalf("stale GiveSecret = %v, want ErrConflict", err)
+		}
+		if b, err := os.ReadFile(file); err != nil || string(b) != "CRM_TOKEN=new-secret\n" {
+			t.Fatalf("stale GiveSecret modified credential file to %q (err=%v)", b, err)
+		}
+	})
+
+	t.Run("waiting login", func(t *testing.T) {
+		t.Parallel()
+		y, _ := secretYard(t)
+		bead, err := y.GetBead(y.ctx, y.bead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waited := waitFor(t, y, "claude-retry", "")
+		waitingOwner(t, y, "claude-retry")
+		seq := y.ask(t, loginAsk("claude-retry"), "yardmaster")
+
+		var handed atomic.Value
+		finish := armRollbackWithConcurrentDefer(t, y.ctx, y.Store, bead.UUID, strings.ToUpper(bead.UUID), seq, "mckean", func() {
+			select {
+			case code := <-waited:
+				handed.Store(code)
+			case <-time.After(time.Second):
+			}
+		})
+
+		keyed, err := y.GiveSecret(ExpectAskTurn(y.ctx, 0), y.bead, seq, map[string]string{"INPUT": "one-time-code"}, "mckean", true)
+		attempts, deferErr := finish()
+		if got, _ := handed.Load().(string); got != "one-time-code" {
+			t.Fatalf("attempt 1 handed %q to waiting login before rollback, want one-time-code", got)
+		}
+		if attempts < 2 {
+			t.Fatalf("expected batch rollback and retry, got %d attempt(s)", attempts)
+		}
+		if err != nil {
+			t.Fatalf("GiveSecret login failed across rollback retry: %v", err)
+		}
+		if keyed == nil || keyed.Login != "claude-retry" {
+			t.Fatalf("GiveSecret login keyed = %+v, want claude-retry", keyed)
+		}
+		if !errors.Is(deferErr, ErrConflict) {
+			t.Fatalf("concurrent DeferAskExpected = %v, want ErrConflict", deferErr)
+		}
+		if got := y.asked(t, seq); got.State != AskAnswered || got.Turn() != 1 {
+			t.Fatalf("ask state = %s turn %d, want answered turn 1", got.State, got.Turn())
+		}
+	})
 }

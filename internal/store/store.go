@@ -244,6 +244,10 @@ type Store struct {
 	// takeRead runs between TakeBead's read and its write, where a test
 	// changes the yard under a take; nil everywhere else.
 	takeRead func()
+	// afterWriteAttempt runs inside write's bbolt batch callback after fn
+	// succeeds, where a test forces a batch rollback and retry; nil everywhere
+	// else.
+	afterWriteAttempt func() error
 	// writing counts the writes in flight (write). A read that has its
 	// answer already and would write only to record it (ResolveDevice's
 	// last use) looks at it: bbolt has the one writer, so such a write
@@ -267,8 +271,9 @@ type Store struct {
 	// its hour to the write that counts it, so that no two of them look at
 	// bases for the same room (lockPeerBatch).
 	peerBeadLocks keyedLocks
-	// askLocks keep an external hook registration together with answers to
-	// that ask, and with removal of the hook it is registering.
+	// askLocks serialize same-ask decisions, approvals and secret givings
+	// across phases and bbolt batch retries, and keep hook registration
+	// serialized with removal of the hook it is registering (ask before hook).
 	askLocks keyedLocks
 
 	// closing ends when Close begins, and stops the pump and the settler with
@@ -528,6 +533,9 @@ func (s *Store) write(fn func(*wtx) error) error {
 	err := s.db.Batch(func(tx *bolt.Tx) error {
 		w := &wtx{Tx: tx, store: s, home: s.home, mentions: &s.mentions, stageWrote: &stageWrote}
 		err := fn(w)
+		if err == nil && s.afterWriteAttempt != nil {
+			err = s.afterWriteAttempt()
+		}
 		settle, queued = w.settle, w.queued // of the run that is committed: a batch may run fn twice
 		heldFiles = w.heldFiles
 		return err

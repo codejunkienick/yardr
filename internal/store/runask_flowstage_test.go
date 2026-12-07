@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 )
@@ -760,4 +761,115 @@ func TestFlowSetStaleNamesTheFlowsWriteNotAStageFiles(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "by ada)") || strings.Contains(err.Error(), "by mckean)") {
 		t.Errorf("the refusal is %v, want it to name ada's write of the flow", err)
 	}
+}
+
+// ApproveAsk on the ordinary branch serializes external file writes (such as
+// flow set-stage) across bbolt batch rollbacks and retries against same-ask
+// decisions, while preserving the ask -> hook lock order and releasing lockAsk
+// before askedAgain takes it.
+func TestApproveAskOrdinarySerializesRollbackRetryWithConcurrentDefer(t *testing.T) {
+	t.Parallel()
+
+	t.Run("flow set-stage file and ask agree after rollback retry", func(t *testing.T) {
+		t.Parallel()
+		y := stageYard(t)
+		original := "Original instructions.\n"
+		updated := "Updated instructions.\n"
+		y.putStage(t, "work", original, 0o644)
+		bead, err := y.GetBead(y.ctx, y.bead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq := y.ask(t, stageAsk(updated, "code", "work", "--digest", sha256Hex(original)), "yardmaster")
+
+		var sawFileChanged atomic.Bool
+		finish := armRollbackWithConcurrentDefer(t, y.ctx, y.Store, bead.UUID, strings.ToUpper(bead.UUID), seq, "mckean", func() {
+			if b, err := os.ReadFile(y.stagePath("work")); err == nil && string(b) == updated {
+				sawFileChanged.Store(true)
+			}
+		})
+
+		done, err := y.ApproveAsk(ExpectAskTurn(y.ctx, 0), y.bead, seq, "mckean", true, nil)
+		attempts, deferErr := finish()
+		if !sawFileChanged.Load() {
+			t.Fatal("attempt 1 did not write the stage file before rollback")
+		}
+		if attempts < 2 {
+			t.Fatalf("expected batch rollback and retry, got %d attempt(s)", attempts)
+		}
+		if err != nil {
+			t.Fatalf("ApproveAsk failed across rollback retry: %v", err)
+		}
+		if want := "stage file code/work: " + y.stagePath("work"); done == nil || done.Result != want {
+			t.Fatalf("ApproveAsk result = %+v, want %q", done, want)
+		}
+		if !errors.Is(deferErr, ErrConflict) {
+			t.Fatalf("concurrent DeferAskExpected = %v, want ErrConflict", deferErr)
+		}
+		if got := y.asked(t, seq); got.State != AskAnswered || got.Turn() != 1 {
+			t.Fatalf("ask state = %s turn %d, want answered turn 1", got.State, got.Turn())
+		}
+		y.stageIs(t, "work", updated, 0o644)
+		y.historyHolds(t, original)
+
+		// When a defer commits first, a stale ApproveAsk refuses without
+		// changing the standing stage file.
+		third := "Stale instructions.\n"
+		seq2 := y.ask(t, stageAsk(third, "code", "work", "--digest", sha256Hex(updated)), "yardmaster")
+		if err := y.DeferAskExpected(y.ctx, strings.ToUpper(bead.UUID), seq2, 0, "mckean"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := y.ApproveAsk(ExpectAskTurn(y.ctx, 0), y.bead, seq2, "mckean", true, nil); !errors.Is(err, ErrConflict) {
+			t.Fatalf("stale ApproveAsk = %v, want ErrConflict", err)
+		}
+		y.stageIs(t, "work", updated, 0o644)
+	})
+
+	t.Run("askedAgain does not deadlock on askLock", func(t *testing.T) {
+		t.Parallel()
+		y := listYard(t)
+		seq := y.ask(t, listAsk("mckean", "crew", "set", "yardmaster", "preset=bypass"), "yardmaster")
+		// Mutate the crew member so ApproveAsk hits replanError -> askedAgain.
+		y.crew(t, map[string]any{"kind": "claude", "args": []string{"--safe"}})
+		_, err := y.ApproveAsk(ExpectAskTurn(y.ctx, 0), y.bead, seq, "mckean", true, nil)
+		if err == nil || !strings.Contains(err.Error(), "asked again as ask") {
+			t.Fatalf("ApproveAsk on stale plan = %v, want askedAgain refusal", err)
+		}
+		again := askedAgainSeq(t, err)
+		if got := y.asked(t, seq); got.State != AskTakenBack {
+			t.Fatalf("original ask state = %s, want taken back", got.State)
+		}
+		if got := y.asked(t, again); got.State != AskOpen {
+			t.Fatalf("replacement ask %d state = %s, want open", again, got.State)
+		}
+	})
+
+	t.Run("hook rm preserves ask-then-hook serialization across rollback retry", func(t *testing.T) {
+		t.Parallel()
+		y := hookRmYard(t)
+		bead, err := y.GetBead(y.ctx, y.bead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq := y.ask(t, hookRmAsk("yardr hook rm linear"), "yardmaster")
+
+		finish := armRollbackWithConcurrentDefer(t, y.ctx, y.Store, bead.UUID, strings.ToUpper(bead.UUID), seq, "mckean", nil)
+		done, err := y.ApproveAsk(ExpectAskTurn(y.ctx, 0), y.bead, seq, "mckean", true, nil)
+		attempts, deferErr := finish()
+		if attempts < 2 {
+			t.Fatalf("expected batch rollback and retry, got %d attempt(s)", attempts)
+		}
+		if err != nil || done == nil || done.Result != "linear: removed" {
+			t.Fatalf("hook rm ApproveAsk = %+v, %v", done, err)
+		}
+		if !errors.Is(deferErr, ErrConflict) {
+			t.Fatalf("concurrent DeferAskExpected = %v, want ErrConflict", deferErr)
+		}
+		if got := y.asked(t, seq); got.State != AskAnswered || got.Turn() != 1 {
+			t.Fatalf("ask state = %s turn %d, want answered turn 1", got.State, got.Turn())
+		}
+		if _, err := y.GetHook(y.ctx, "linear"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("GetHook(linear) = %v, want ErrNotFound", err)
+		}
+	})
 }

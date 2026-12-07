@@ -742,9 +742,7 @@ func (s *Store) ApproveAsk(ctx context.Context, id string, ask uint64, actor str
 		}
 		return s.approveSourceCheck(ctx, id, ask, actor, weighed)
 	}
-	if name, ok := s.hookRmTarget(id, ask); ok {
-		defer s.askLocks.lock(hookLockKey(name))()
-	}
+	hookRmName, hookRm := s.hookRmTarget(id, ask)
 	// What the ask's card needs of git, or of the packs repository, is
 	// read before the write.
 	repos, ctx, err := s.approvalRepos(ctx, id, ask)
@@ -752,11 +750,20 @@ func (s *Store) ApproveAsk(ctx context.Context, id string, ask uint64, actor str
 		return nil, fmt.Errorf("ask %d: %w. %s", ask, err, nothingRan)
 	}
 	var out *AskApproved
-	err = s.writeVia(ctx, func(w *wtx) (err error) {
-		w.repos, w.urlPack = repos, urlPackOf(ctx)
-		out, err = w.approveAsk(ctx, id, ask, actor, weighed, values)
-		return err
-	})
+	err = func() error {
+		// Serialize external writes (e.g. stage files) and all bbolt batch
+		// retry attempts against same-ask decisions. Keep the ask -> hook
+		// lock order and release before askedAgain, which takes lockAsk itself.
+		defer s.lockAsk(id, ask)()
+		if hookRm {
+			defer s.askLocks.lock(hookLockKey(hookRmName))()
+		}
+		return s.writeVia(ctx, func(w *wtx) (err error) {
+			w.repos, w.urlPack = repos, urlPackOf(ctx)
+			out, err = w.approveAsk(ctx, id, ask, actor, weighed, values)
+			return err
+		})
+	}()
 	if err != nil {
 		return nil, s.askedAgain(ctx, id, ask, actor, err)
 	}

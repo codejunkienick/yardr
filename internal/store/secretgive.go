@@ -94,6 +94,9 @@ import (
 // (addGiven) where it came through no device. A giving that carries none
 // behaves exactly as it always has, on a device or a terminal alike.
 func (s *Store) GiveSecret(ctx context.Context, id string, ask uint64, values map[string]string, actor string, weighed bool) (*SourceKeyed, error) {
+	// Serialize the external effect (credential file rename or waiting-login
+	// handoff) and all bbolt batch retry attempts against same-ask decisions.
+	defer s.lockAsk(id, ask)()
 	var k sourceKey
 	var lg loginSent
 	err := s.writeVia(ctx, func(w *wtx) error { return w.giveSecret(ctx, s, s.home, id, ask, values, actor, weighed, &k, &lg) })
