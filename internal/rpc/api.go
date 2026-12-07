@@ -85,6 +85,9 @@ var Calls = map[string][]string{
 	"RewordBead":           {"bead", "title", "body", "actor"},
 	"MoveBead":             {"bead", "outcome", "to", "note", "revision", "actor"},
 	"Bead":                 {"bead", "viewer"},
+	"Cards":                {"user", "state", "kinds", "limit", "actor", "viewer"},
+	"GetCard":              {"id", "actor", "viewer"},
+	"ActCard":              {"req", "actor"},
 	"Arrivals":             {"viewer"},
 	"Flows":                {"viewer"},
 	"TakeBead":             {"bead", "actor"},
@@ -361,7 +364,7 @@ func named(method string, body json.RawMessage) ([]json.RawMessage, error) {
 		if len(names) > 0 {
 			takes = strings.Join(names, ", ")
 		}
-		if _, secret := OperatorCalls[method]; secret {
+		if _, secret := OperatorCalls[method]; secret || method == "ActCard" { // ActCard may carry GiveSecret's values
 			// Not said back: a client that put a secret's value where a name
 			// goes would read it in the refusal.
 			return nil, fmt.Errorf("an argument: %s has none of that name (it takes %s)", method, takes)

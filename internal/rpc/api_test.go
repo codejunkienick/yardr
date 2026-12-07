@@ -586,6 +586,64 @@ var apiCalls = []apiCall{
 			"`flow_error` and `template_error` ride on the row as in [`Waiting`](#waiting). Read it again on the same events as [`Waiting`](#waiting) for this bead.",
 	},
 	{
+		method: "Cards",
+		says:   "The person's decisions as one card model, so a client draws every kind of them without telling the calls apart: each open ask addressed to them, of any kind (a question, a stage's card, a run, a secret, a depot push, a mapping, a pairing), as [`UserAsks`](#userasks) lists it; each bead parked for them, as [`Waiting`](#waiting) lists it; and, in an operator's list, each app preview waiting for approval. Each card says what it is (`kind`), where it stands (`state`), the guard its write names (`turn`, `held` or `revision`), and what the caller may do with it (`actions`), each action one write of this page that [`ActCard`](#actcard) makes. It is a translation over those calls, with their gates: only the user reads their queue, and an operator any user's. In another user's queue a parked bead stands as the reader's own card on it, the one [`GetCard`](#getcard) and [`ActCard`](#actcard) read by its `id`, and is left out where the reader has no moves of it. Each card stands in the `state` asked for as it was read: an ask decided between the queue's read and its own is left out. Over the network the cards are an operator's device's alone, as the device's user, and offer no approval and no preview, which the device makes by their own calls; any other device reads [`UserAsks`](#userasks), [`Waiting`](#waiting) and [`Bead`](#bead), which the listener shapes for it.",
+		args: []field{
+			{"user", "string", "the user"},
+			{"state", "string", "`open` (left out, the same), `decided` or `all`; open cards come first, the asks, then the parked beads, then the previews, and the decided follow, newest first"},
+			{"kinds", "array of string", "the families kept: `ask`, `move` and `preview`; left out, all three"},
+			{"limit", "number", "the most cards answered; left out, `0`: no limit"},
+			{"actor", "string", "who reads: the user's name, or an operator's; left out, the user"},
+			{"viewer", "string", "who reads the cards: no bead they may not see stands among them; a device's viewer is its user; left out, the yard itself"},
+		},
+		requests: []string{`{"user":"jo","kinds":["move"],"actor":"jo","viewer":"jo"}`},
+		fields: []field{
+			{"[].id", "string", "what names the card to [`GetCard`](#getcard) and [`ActCard`](#actcard): `ask:<bead>:<seq>`, `move:<bead>` or `preview:<app>`"},
+			{"[].kind", "string", "`ask`, `stage_ask`, `run`, `secret`, `depot_push`, `identity`, `pairing`, `move` or `preview`. A later build may add a kind: one a client does not know is drawn by its `title` and `actions`"},
+			{"[].state", "string", "an ask's state as [`Bead`](#bead) tells it, `carrying` or `failed` for an approval the yard carries out or whose carrying out failed; `open` on a parked bead; on a preview `open`, `answered` once approved and `declined` once refused"},
+			{"[].turn", "number", "an ask's `turn`, which a guarded write names; `0` on any other card"},
+			{"[].revision", "string?", "a parked bead's revision, or a preview's proposal, which a write on it must name; absent on an ask"},
+			{"[].bead", "string", "the bead the card stands on"},
+			{"[].bead_title", "string", "the bead's title"},
+			{"[].stage", "string", "the stage the bead stands in"},
+			{"[].to", "string", "whose decision it is"},
+			{"[].since", "time", "when it began to wait"},
+			{"[].title", "string", "the card's headline: an ask's question, a bead's title, a preview's app"},
+			{"[].summary", "string", "the card's line beneath, in the yard's words"},
+			{"[].moves", "array", "a parked bead's moves, as `actions` of its [`Waiting`](#waiting) row"},
+			{"[].group", "string", "the manual group whose stage it is"},
+			{"[].actions", "array", "what the caller may do with the card; empty where nothing"},
+			{"[].actions[].action", "string", "the write: `pick`, `words`, `defer`, `decline`, `take_back`, `approve`, `give_secret`, `move`, `approve_preview` or `refuse_preview`"},
+			{"[].actions[].label", "string", "a label for its button"},
+			{"[].actions[].moves", "array?", "on `move`, the moves the caller makes, one of which the write names"},
+		},
+		after: "An ask's card carries its blocks as [`Bead`](#bead) tells the ask: `context`, `options` with `recommend` and `why`, `about`, `secret`, `run`, `ran`, `depot_push` and `identity` (whose `held` count stands at `held` too), with `weight`, `weighty`, `strong` and `fields`, the inputs an approval takes, and `decision`, what was done with an ask that is not open. A preview's carries its row as `app`. An action carries what its write takes: `options`, numbered as the pick names them, `fields`, `moves`, `requires_words`, `requires_weighed` (send `weighed` once the person passed the weight) and `operator_only`. A question another yard asked stands among them with no action: it is answered by its own calls. Read it again on the events of the calls it is made of.",
+	},
+	{
+		method: "GetCard",
+		says:   "One card of [`Cards`](#cards) by its `id`, with its bead's `body`. A `move:<bead>` card is the bead's moves for the caller, as [`BeadMoves`](#beadmoves) reads them. A card that stands no more is `not-found`; an `id` of no card's shape is refused by its shape.",
+		args: []field{
+			{"id", "string", "the card's `id`"},
+			{"actor", "string", "who reads: whose actions the card offers"},
+			{"viewer", "string", "who reads the card: a bead they may not see is `not-found`; a device's viewer is its user; left out, the yard itself"},
+		},
+		requests: []string{`{"id":"ask:yd-greet:%d","actor":"jo","viewer":"jo"}`},
+		fields: []field{
+			{"id", "string", "as in [`Cards`](#cards)"},
+			{"kind", "string", "as in [`Cards`](#cards)"},
+			{"state", "string", "as in [`Cards`](#cards)"},
+			{"turn", "number", "the ask's `turn`"},
+			{"bead", "string", "the bead"},
+			{"ask", "number", "the ask note's seq"},
+			{"asker", "string", "who asked"},
+			{"title", "string", "the question"},
+			{"context", "array of string", "what the question is about"},
+			{"options", "array", "the options, in order"},
+			{"actions[].action", "string", "as in [`Cards`](#cards)"},
+			{"actions[].options[].number", "number?", "on `pick`, the number the write names"},
+		},
+	},
+	{
 		method: "MoveBead",
 		says:   "Makes one move [`BeadMoves`](#beadmoves) offers the person, with its note, from the revision its row was read at, and nothing else. Exactly one of `outcome` (a `done` action) and `to` (an `advance` action) names the move, as the row's action names it. The yard refuses, with nothing written, a stale revision, a move not among the ones the row offers the person, a note missing where the move needs one, and both or neither of `outcome` and `to`. The note goes with the move in the same write, so a refused move leaves none behind. The answer names the bead, the stage it entered, and whether it closed.",
 		args: []field{
@@ -1083,6 +1141,23 @@ var apiCalls = []apiCall{
 			field{"truncated", "bool", "`true` when an ancestor was pruned from the log, so earlier mail of the thread is no longer in the yard"},
 		),
 		after: "Over the network `user` and `actor` are the device's user: left out they are filled in, and one naming anyone else is refused with no call made; on the socket `actor` is the caller's word, as for [`UserInbox`](#userinbox). A letter from a name a linked yard trusts as the user, or one written through a device, carries `as` and `via`, and `on` where its client said what its window showed, as a letter of [`Conversation`](#conversation) does.",
+	},
+	{
+		// Last, so the pick writes after every other example.
+		method: "ActCard",
+		says:   "Makes one action a card of [`Cards`](#cards) offers, through the write of this page it stands for: `pick` and `words` are [`AnswerAskExpected`](#answeraskexpected), `defer` [`DeferAskExpected`](#deferaskexpected), `decline` [`DeclineAskExpected`](#declineaskexpected), `take_back` [`TakeBackAsk`](#takebackask), `approve` `ApproveAsk`, `give_secret` `GiveSecret`, `move` [`MoveBead`](#movebead), and `approve_preview` and `refuse_preview` the preview's approval and refusal. The card is read again first: a `turn`, `held` or `revision` that is not the card's now is refused with the code `conflict` and writes nothing, and an action the card does not offer the caller is refused. The write keeps every rule of its own, and the guarded answers, take-back, moves and preview decisions check their guard again inside their write, so two decisions from one read make one and the other is a `conflict`. On the socket the call is held to the class of the write it stands for, so a bead's agent takes its own ask back and makes no other; over the network it makes the writes of the calls above alone, as the device's user.",
+		args: []field{
+			{"req", "object", "the action: `id` and `action`; `turn` on an ask, with `held` on a mapping card's `pick` and `decline`, and `revision` on a move or a preview, as the card was read; then what the write takes: `option` (`pick`), `words` (`words`, and a `decline`'s and a `take_back`'s reason), `values` (`approve`, `give_secret`), `outcome`, `to` and `note` (`move`), and `weighed` (`pick`, `words`, `approve`, `give_secret`). A field the action does not take is refused, a zero one too; a field no action has is refused without being named"},
+			{"actor", "string", "who acts"},
+		},
+		requests: []string{`{"req":{"id":"ask:yd-greet:%d","action":"pick","turn":0,"option":1},"actor":"jo"}`},
+		fields: []field{
+			{"id", "string", "the card"},
+			{"action", "string", "the action made"},
+			{"state", "string", "the card's state read after the write; `answered` for a card that stands no more, a moved bead's"},
+			{"turn", "number", "the card's turn read after the write"},
+		},
+		after: "The write's own answer rides beside, where it has one: `approved` (`ApproveAsk`'s), `keyed` (`GiveSecret`'s), `moved` ([`MoveBead`](#movebead)'s) and `preview`, the preview's row. A retry is safe: the request names the guard its card was read at, the ask's `turn`, the parked bead's `revision` or the preview's `revision`, and once the write is made the card stands at another, so the same request again is refused with `conflict` and writes nothing, a moved bead's included. When the call ends without a reply, read the card again to learn whether the write ran.",
 	},
 }
 
@@ -2859,6 +2934,8 @@ calls:
 	apiGuarded["AnswerAskExpected"] = guarded("Welcome the newcomer on Monday?")
 	apiGuarded["DeferAskExpected"] = guarded("A lunch for the newcomer?")
 	apiGuarded["DeclineAskExpected"] = guarded("A desk by the window?")
+	apiGuarded["GetCard"] = guarded("A plant for the newcomer's desk?")
+	apiGuarded["ActCard"] = apiGuarded["GetCard"]
 	// A dir depot with a directory flow, for the Line read beside the
 	// store-flow depot above: its stage file and role stand in the
 	// directory, and limbo has no route, so its warning shows. Last, for

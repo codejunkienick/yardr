@@ -5,26 +5,17 @@ import (
 	"fmt"
 )
 
-// An ask's turn is how many answers it has taken: every pick, words answer,
-// put-aside, decline and take-back written on it, one an expired or
-// written-over put-aside among them. An ask note is never rewritten once
-// written, so its seq pins the proposal (question, options, recipient, and a
-// stage ask's stage and stay); what changes after is only its answers, each
-// a new note, and so its turn. The turn only grows, so a read of turn n is
-// stale once anyone else has written on the ask, even where the state reads
-// the same again (put aside, then back).
+// An ask's turn counts its answer notes: each pick, words answer,
+// put-aside, decline and take-back, including an expired or superseded
+// put-aside. Its seq pins the question, options, recipient and any stage
+// and stay. Its turn only grows, even when the ask returns to the same state.
 //
-// A guarded answer (AnswerAskExpected, DeferAskExpected,
-// DeclineAskExpected) names the turn its caller read, and is refused with
-// ErrConflict, writing nothing, when the ask is at another: a client that
-// read an ask open cannot replace a pick someone else made in the gap, nor
-// put aside or decline what was settled meanwhile. The turn says that
-// someone wrote on the ask, which only a caller who may answer it is told, so
-// it is checked in the answer's own write after the rules of who may answer
-// (guard), and ahead of the rest, which stand as the unguarded answer's:
-// what the ask takes (answerable), the weighty word (weighedRefusal), and
-// what the answer moves (stageAnswer). The unguarded calls are unchanged: a
-// newer pick still replaces an older one there.
+// A guarded answer or take-back checks the turn in its write after the
+// permission gate, since the conflict reveals another write. A stale turn
+// returns ErrConflict before any further checks on the resolved ask.
+// For an answer, those checks govern what the ask takes (answerable),
+// its weighty word (weighedRefusal), and what it moves (stageAnswer).
+// An unguarded answer can still replace an earlier pick.
 //
 // A guarded pick or decline on a mapping card names the held count its
 // caller read too: syncHeldCount rewrites the card's count in place, with
@@ -36,8 +27,8 @@ import (
 // Turn is the ask's turn: how many answers it has taken.
 func (r ResolvedAsk) Turn() int { return len(r.Answers) }
 
-// answerExpect is what a guarded answer expects, checked in the answer's
-// write: the bead's revision (AddAnswerExpected), or the ask's turn when
+// answerExpect is checked in a guarded answer's or take-back's write.
+// It holds the bead's revision (AddAnswerExpected), or the ask's turn when
 // turned, with the held count the caller read when heldSet, on a mapping
 // card. The zero value expects nothing, as the unguarded calls do.
 type answerExpect struct {
@@ -46,6 +37,14 @@ type answerExpect struct {
 	turned   bool
 	held     int
 	heldSet  bool
+}
+
+type takeBackTurnKey struct{}
+
+// ExpectTakeBackTurn makes TakeBackAsk return ErrConflict if the live ask
+// is at a different turn.
+func ExpectTakeBackTurn(ctx context.Context, turn int) context.Context {
+	return context.WithValue(ctx, takeBackTurnKey{}, answerExpect{turn: turn, turned: true})
 }
 
 // guards reports whether e expects anything.

@@ -455,3 +455,103 @@ func TestPreviewProposalReadsItsOwnCommit(t *testing.T) {
 		t.Fatalf("relative directory err = %v", err)
 	}
 }
+
+// A decision made with ExpectPreview decides only the pending proposal its
+// read named, in its write: of two decisions from one read the second is a
+// conflict, and so is one from a read a forget and a new proposal passed.
+// A decision with no expectation keeps the rules it had.
+func TestPreviewDecisionExpectsItsProposal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := previewYard(t)
+	propose := func() string {
+		t.Helper()
+		p, err := s.ProposePreview(ctx, NewPreview{App: "demo", Command: "serve .", Dir: "/tmp/app", Port: 8080}, "builder")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return PreviewRevision(*p)
+	}
+	read := propose()
+	if _, err := s.ApprovePreview(ExpectPreview(ctx, read), "demo", "ada"); err != nil {
+		t.Fatal(err)
+	}
+	for name, decide := range map[string]func(context.Context, string, string) (*Preview, error){"approve": s.ApprovePreview, "refuse": s.RefusePreview} {
+		if _, err := decide(ExpectPreview(ctx, read), "demo", "ada"); !errors.Is(err, ErrConflict) {
+			t.Fatalf("%s again from the read = %v, want a conflict", name, err)
+		}
+	}
+	if _, err := s.ForgetPreview(ctx, "demo", "ada"); err != nil {
+		t.Fatal(err)
+	}
+	again := propose()
+	if again == read {
+		t.Fatalf("the new proposal names the old one's revision %s", read)
+	}
+	for name, decide := range map[string]func(context.Context, string, string) (*Preview, error){"approve": s.ApprovePreview, "refuse": s.RefusePreview} {
+		if _, err := decide(ExpectPreview(ctx, read), "demo", "ada"); !errors.Is(err, ErrConflict) {
+			t.Fatalf("%s of the new proposal from the old read = %v, want a conflict", name, err)
+		}
+	}
+	if p, err := s.GetPreview(ctx, "demo"); err != nil || p.State != PreviewPending {
+		t.Fatalf("after the stale decisions the proposal is %+v, %v; want pending", p, err)
+	}
+	if p, err := s.RefusePreview(ExpectPreview(ctx, again), "demo", "ada"); err != nil || p.State != PreviewRefused {
+		t.Fatalf("the refusal from the new read = %+v, %v", p, err)
+	}
+}
+
+// An approval taken back returns the card to pending as a proposal of its
+// own: a decision read before the approval was given decides nothing, even
+// once the tree reads as it did at that read again.
+func TestPreviewDecisionAfterTheTreeReturns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := previewYard(t)
+	dir, _ := previewRepo(t)
+	p, err := s.ProposePreview(ctx, NewPreview{App: "demo", Command: "x", Dir: dir, Port: 8080}, "builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := PreviewRevision(*p)
+	if _, err := s.ApprovePreview(ExpectPreview(ctx, read), "demo", "ada"); err != nil {
+		t.Fatal(err)
+	}
+	// Dirty, approved there, clean again: two approvals taken back and
+	// the row reads the commit and the clean tree of the first read.
+	untracked := filepath.Join(dir, "new.txt")
+	if err := os.WriteFile(untracked, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckPreviewTree(ctx, "demo"); err == nil {
+		t.Fatal("check on a dirtied tree passed")
+	}
+	if _, err := s.ApprovePreview(ctx, "demo", "ada"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(untracked); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckPreviewTree(ctx, "demo"); err == nil {
+		t.Fatal("check on the cleaned tree passed")
+	}
+	back, err := s.GetPreview(ctx, "demo")
+	if err != nil || back.State != PreviewPending || back.Commit != p.Commit || back.Dirty {
+		t.Fatalf("taken back = %+v, %v; want pending at %q, clean", back, err, p.Commit)
+	}
+	seq, _ := s.Head(ctx)
+	for name, decide := range map[string]func(context.Context, string, string) (*Preview, error){"approve": s.ApprovePreview, "refuse": s.RefusePreview} {
+		if _, err := decide(ExpectPreview(ctx, read), "demo", "ada"); !errors.Is(err, ErrConflict) {
+			t.Fatalf("%s from the first read = %v, want a conflict", name, err)
+		}
+	}
+	if got, err := s.GetPreview(ctx, "demo"); err != nil || got.State != PreviewPending || got.Approval != nil {
+		t.Fatalf("after the old decisions = %+v, %v; want pending with no approval", got, err)
+	}
+	if now, _ := s.Head(ctx); now != seq {
+		t.Fatalf("the old decisions wrote events up to %d, was %d", now, seq)
+	}
+	if got, err := s.ApprovePreview(ExpectPreview(ctx, PreviewRevision(*back)), "demo", "ada"); err != nil || got.State != PreviewApproved {
+		t.Fatalf("the approval from a fresh read = %+v, %v", got, err)
+	}
+}

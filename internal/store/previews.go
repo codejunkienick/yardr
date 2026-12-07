@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -160,6 +162,7 @@ type Preview struct {
 	Proposer    string           `json:"proposer,omitempty"`
 	ProposedAt  time.Time        `json:"proposed_at"`
 	Approval    *PreviewApproval `json:"approval,omitempty"`
+	Withdrawn   int              `json:"withdrawn,omitempty"` // approvals taken back, each a new PreviewRevision
 
 	PID           int        `json:"pid,omitempty"`
 	StartedAt     *time.Time `json:"started_at,omitempty"`
@@ -345,7 +348,9 @@ func (s *Store) ApprovePreview(ctx context.Context, app, actor string) (*Preview
 		if err := w.may(ctx, actor, ActApprovePreview, Object{Kind: KindPreview, Name: app}); err != nil {
 			return err
 		}
-		if p.State != PreviewPending && p.Approval == nil {
+		if err := expectedPreview(ctx, p); err != nil {
+			return err
+		} else if p.State != PreviewPending && p.Approval == nil {
 			return fmt.Errorf("preview %s is %s and has no proposal to approve", app, p.State)
 		}
 		p.Approval = &PreviewApproval{By: actor, At: now(), Command: p.Command, Dir: p.Dir, Port: p.Port,
@@ -361,6 +366,36 @@ func (s *Store) ApprovePreview(ctx context.Context, app, actor string) (*Preview
 		return nil, err
 	}
 	return p, nil
+}
+
+type previewExpectKey struct{}
+
+// ExpectPreview has ApprovePreview and RefusePreview of ctx decide only a
+// pending proposal whose PreviewRevision is rev, and refuse any other with
+// ErrConflict in their write: a read another decision has passed decides
+// nothing.
+func ExpectPreview(ctx context.Context, rev string) context.Context {
+	return context.WithValue(ctx, previewExpectKey{}, rev)
+}
+
+func expectedPreview(ctx context.Context, p *Preview) error {
+	rev, ok := ctx.Value(previewExpectKey{}).(string)
+	if ok && (p.State != PreviewPending || PreviewRevision(*p) != rev) {
+		return fmt.Errorf("preview %s is not the pending proposal the decision was read at: %w", p.App, ErrConflict)
+	}
+	return nil
+}
+
+// PreviewRevision names proposal p by its form, tree, proposal, withdrawals,
+// state and approval: a read before any of them changed names another.
+func PreviewRevision(p Preview) string {
+	var by string
+	if p.Approval != nil {
+		by = p.Approval.By + p.Approval.At.UTC().Format(time.RFC3339Nano)
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%d\x00%s\x00%t\x00%s\x00%d\x00%s\x00%s", p.Command, p.Dir, p.Port,
+		p.Commit, p.Dirty, p.ProposedAt.UTC().Format(time.RFC3339Nano), p.Withdrawn, p.State, by))
+	return hex.EncodeToString(sum[:8])
 }
 
 // RefusePreview refuses the pending preview app as actor, leaving the
@@ -384,7 +419,9 @@ func (s *Store) RefusePreview(ctx context.Context, app, actor string) (*Preview,
 		if err := w.may(ctx, actor, ActApprovePreview, Object{Kind: KindPreview, Name: app}); err != nil {
 			return err
 		}
-		if p.State != PreviewPending {
+		if err := expectedPreview(ctx, p); err != nil {
+			return err
+		} else if p.State != PreviewPending {
 			return fmt.Errorf("preview %s is %s and has no proposal to refuse", app, p.State)
 		}
 		p.State, p.StateDetail = PreviewRefused, ""
@@ -626,12 +663,12 @@ func (s *Store) CheckPreviewTree(ctx context.Context, app string) error {
 
 // takeBackPreviewApproval returns p to a pending proposal because its
 // depot tree reads commit and dirty now, and its approval was given on
-// another: the approval is gone, the card shows the tree the person
-// would now approve, and the detail says why.
+// another: the approval is gone, the card shows the tree to approve now
+// under a revision no earlier read named, and the detail says why.
 func takeBackPreviewApproval(w *wtx, p *Preview, actor, commit string, dirty bool) error {
 	p.Approval = nil
 	p.State, p.StateDetail = PreviewPending, PreviewTreeChangedDetail
-	p.Commit, p.Dirty = commit, dirty
+	p.Commit, p.Dirty, p.Withdrawn = commit, dirty, p.Withdrawn+1
 	if err := put(w.Tx, bPreviews, p.App, p); err != nil {
 		return err
 	}
