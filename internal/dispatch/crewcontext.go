@@ -70,9 +70,9 @@ func (d *Dispatcher) crewContext(ctx context.Context, runner Runner, s *memberSe
 	if !ok {
 		return false, nil
 	}
-	model, _ := def.Config["model"].(string)
 	if window == 0 {
-		window = ContextWindow(model)
+		model, _ := def.Config["model"].(string)
+		window = ContextWindow(seatKind(def, s.st.Handle, ""), model)
 	}
 	pct := used * 100 / window
 	if err := d.Store.SetContextFor(ctx, def.Name, s.user, pct, window); err != nil {

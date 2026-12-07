@@ -448,13 +448,15 @@ pi's own footer adds), or Antigravity's last `PLANNER_RESPONSE` line's input
 and cache-read tokens added up. Muse and Codex input already includes its
 cache. Codex's window is read from the same call's `model_context_window`;
 without it, no reading is recorded. Antigravity uses the declared capacity
-for the model that answered, such as 524,288 tokens for Gemini 4 Neon; a
+for the model that answered, such as 1,048,576 tokens for Gemini 4 Neon; a
 response that names an unknown model, and a `CHECKPOINT`, clear the reading
 until a fresh response gives usage for a known model. The window is declared
-by the harness where known (1,007,997 tokens for Muse); otherwise it is 200k
-tokens, or 1M where the model the crew member asks for carries `[1m]`
-(`--set model=opus[1m]`). pi's file names no window, so the yard uses the
-asked model name's window: 200k by default, or the size in a bracketed suffix.
+by the harness where known (1,007,997 tokens for Muse). When the transcript
+and harness supply no window, yardr uses the asked model's bracketed size
+if given (`--set model=opus[1m]` for 1M). Otherwise it estimates 400k for
+Claude Code's `opus`, `best`, and `fable` aliases and recognized models
+with a 400k auto-compact window, including their dated snapshots. Other
+models default to 200k, including pi's.
 When that estimate differs from the model's actual window, a larger estimate
 delays the handoff and a smaller one brings it sooner. Auto-compaction can
 run before the 60% handoff. A crew that should hand off before it compacts

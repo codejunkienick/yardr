@@ -142,6 +142,30 @@ func uniq(in []string) []string {
 	return out
 }
 
+// ModelContextWindow returns the harness's default window for the model,
+// or zero if the window is unknown.
+func ModelContextWindow(kind, model string) int {
+	if kind != "claude" {
+		return 0
+	}
+	// An API snapshot uses the same default as its undated model ID.
+	if strings.HasPrefix(model, "claude-") {
+		i := strings.LastIndexByte(model, '-')
+		if _, err := time.Parse("20060102", model[i+1:]); err == nil {
+			model = model[:i]
+		}
+	}
+	// Claude Code auto-compacts these models at 400k by default.
+	// Sonnet and Haiku aliases can resolve to 200k models on some providers.
+	switch model {
+	case "opus", "best", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
+		"fable", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+		"claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5":
+		return 400_000
+	}
+	return 0
+}
+
 // Kinds are the herdr kinds, those yardr has a file for first, in their
 // display order.
 func Kinds() []string {

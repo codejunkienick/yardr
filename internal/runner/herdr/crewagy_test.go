@@ -108,14 +108,20 @@ esac`)
 	if r.Handle[store.HandleAgentSession] != "own" || r.ContextPct != 0 || strings.Contains(calls(), "Your context is") {
 		t.Fatalf("changed index moved a live pin or reading: %+v", r)
 	}
-	write(status, "working")
 	own += response("gemini-4-neon-medium", 319100)
 	write(transcript("own"), own)
 	r = pass()
-	if r.ContextPct != 61 || r.ContextWindow != 524288 || r.ContextAskedAt != nil || strings.Contains(calls(), "Your context is") {
+	if r.ContextPct != 30 || r.ContextWindow != 1048576 || r.ContextAskedAt != nil || strings.Contains(calls(), "Your context is") {
+		t.Fatalf("Neon reading at 320k should be below the handoff threshold: %+v", r)
+	}
+	write(status, "working")
+	own += response("gemini-4-neon-medium", 639100)
+	write(transcript("own"), own)
+	r = pass()
+	if r.ContextPct != 61 || r.ContextWindow != 1048576 || r.ContextAskedAt != nil || strings.Contains(calls(), "Your context is") {
 		t.Fatalf("Neon working reading should record its use and wait for idle: %+v", r)
 	}
-	own += `{"type":"CHECKPOINT","input_tokens":319100,"cache_read_tokens":900}` + "\n"
+	own += `{"type":"CHECKPOINT","input_tokens":639100,"cache_read_tokens":900}` + "\n"
 	write(transcript("own"), own)
 	write(status, "idle")
 	r = pass()
@@ -128,9 +134,9 @@ esac`)
 	if r.ContextPct != 0 || r.ContextAskedAt != nil {
 		t.Fatalf("post-compaction response did not refresh the reading: %+v", r)
 	}
-	write(transcript("own"), own+response("gemini-4-neon-medium", 319100))
+	write(transcript("own"), own+response("gemini-4-neon-medium", 639100))
 	r = pass()
-	if r.ContextAskedAt == nil || r.ContextPct != 61 || r.ContextWindow != 524288 ||
+	if r.ContextAskedAt == nil || r.ContextPct != 61 || r.ContextWindow != 1048576 ||
 		strings.Count(calls(), "Your context is 61% of the window.") != 1 {
 		t.Fatalf("own conversation did not get its idle handoff: %+v", r)
 	}

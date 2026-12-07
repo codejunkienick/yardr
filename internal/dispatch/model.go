@@ -138,16 +138,17 @@ func (d *Dispatcher) model(ctx context.Context, r Runner, s *store.Session, g st
 	}
 }
 
-// DefaultContextWindow is the context window a model is read as having
-// when its asked name carries no window: 200k tokens.
+// DefaultContextWindow is the fallback for a model with no known window.
 const DefaultContextWindow = 200_000
 
-// ContextWindow is the context window model asks for, in tokens: the
-// bracketed suffix of its asked name (opus[1m]: a million), else the
-// default. The suffix is what modelWords holds no part of the name.
-func ContextWindow(model string) int {
+// ContextWindow estimates the window from the asked model when the reader
+// supplies none. A bracketed size such as [1m] overrides the harness default.
+func ContextWindow(kind, model string) int {
 	i := strings.IndexByte(model, '[')
 	if i < 0 {
+		if window := agents.ModelContextWindow(kind, model); window != 0 {
+			return window
+		}
 		return DefaultContextWindow
 	}
 	s := model[i+1:]

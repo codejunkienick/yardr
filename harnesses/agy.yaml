@@ -36,8 +36,7 @@ session:
 # holds are for the compaction call, and bare /compact can stop there. In
 # agy 1.5.17 transcripts the first response after counted checkpoints used
 # 12,142–29,071 input and cache-read tokens. Recent responses name the model,
-# and none names the window; each group below names the primary source its
-# windows come from. A missing or unknown model gives no reading: the
+# and none names the window. A missing or unknown model gives no reading: the
 # orchestrator ids name none, since no source states the window of their
 # planner/executor pairing. A crew that needs handoff before auto-compaction
 # sets AGY_CLI_AUTO_COMPACT_OVERRIDE above the handoff threshold for its window.
@@ -60,11 +59,11 @@ context:
     gemini-4-hydrogen-medium: 1048576
     gemini-4-hydrogen-high: 1048576
     gemini-4-hydrogen-xhigh: 1048576
-    # The Antigravity model guide: up to 512K in Antigravity.
-    gemini-4-neon-low: 524288
-    gemini-4-neon-medium: 524288
-    gemini-4-neon-high: 524288
-    gemini-4-neon-xhigh: 524288
+    # Gemini 4 Neon uses a 1,048,576-token model window.
+    gemini-4-neon-low: 1048576
+    gemini-4-neon-medium: 1048576
+    gemini-4-neon-high: 1048576
+    gemini-4-neon-xhigh: 1048576
     # Google Cloud's Gemini 3.8 Flash developer's guide: 1,048,576.
     gemini-3.8-flash-low: 1048576
     gemini-3.8-flash-medium: 1048576
