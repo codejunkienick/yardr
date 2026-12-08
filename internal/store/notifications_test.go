@@ -281,6 +281,35 @@ func TestUserHookNotificationReplyParent(t *testing.T) {
 	}
 }
 
+func TestUserHookNotificationReplyParentSanitized(t *testing.T) {
+	t.Parallel()
+	s, own := storetest.NewOwned(t)
+	user(t, s, "ada", store.Subscription{Source: "telegram", Scope: store.ScopeAll})
+	record(t, own, hooks.Envelope{Source: "telegram", Type: "message", Action: "create",
+		Actor: hooks.Party{ID: "u1", Name: "Ann"}, Parent: "13\r\n68", Text: "split?"})
+	record(t, own, hooks.Envelope{Source: "telegram", Type: "message", Action: "create",
+		Actor: hooks.Party{ID: "u1", Name: "Ann"}, Parent: "\x1b[31m42", Text: "red"})
+	record(t, own, hooks.Envelope{Source: "telegram", Type: "message", Action: "create",
+		Actor: hooks.Party{ID: "u1", Name: "Ann"}, Parent: "\r\n", Text: "blank"})
+	page := notifications(t, s, "ada", 0)
+	wants := []string{
+		`hook (all) telegram message create by Ann (reply to 13 68): split?`,
+		`hook (all) telegram message create by Ann (reply to [31m42): red`,
+		`hook (all) telegram message create by Ann: blank`,
+	}
+	if len(page.Notifications) != len(wants) {
+		t.Fatalf("notifications = %+v, want %d", page.Notifications, len(wants))
+	}
+	for i, want := range wants {
+		if got := page.Notifications[i].Text; got != want {
+			t.Errorf("notification[%d]:\ngot  %q\nwant %q", i, got, want)
+		}
+		if strings.ContainsAny(page.Notifications[i].Text, "\n\r\x1b") {
+			t.Errorf("notification[%d] carries raw control bytes: %q", i, page.Notifications[i].Text)
+		}
+	}
+}
+
 // What a person is told is theirs to decide, or the operator's for them:
 // a crew member may neither subscribe a user nor remove what a user
 // subscribes to, and is told why.

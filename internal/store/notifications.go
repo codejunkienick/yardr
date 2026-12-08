@@ -272,7 +272,10 @@ func hookNotification(seq uint64, at time.Time, data map[string]any) Notificatio
 	if title, _ := thread["title"].(string); title != "" {
 		what += " on " + fmt.Sprintf("%q", title)
 	}
-	if parent := str("parent"); parent != "" {
+	// The parent is the hook's own text: it is made one safe word before
+	// the row names it, lest a newline or an escape reach an inbox line,
+	// and a parent with nothing printable in it names no reply.
+	if parent := oneLine(str("parent")); parent != "" {
 		what += " (reply to " + parent + ")"
 	}
 	n.Text = fmt.Sprintf("hook (%s) %s", reasonSlot, what)
