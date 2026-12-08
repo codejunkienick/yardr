@@ -850,7 +850,7 @@ func printHookDelivery(w io.Writer, e store.Event, member, home string, files []
 	if title != "" {
 		what += " on " + fmt.Sprintf("%q", printable(title))
 	}
-	fmt.Fprintf(w, "%6d %s  hook (%s) %s", e.Seq, e.At.Local().Format("01-02 15:04"), or(store.Reason(e, member), "-"), what)
+	fmt.Fprintf(w, "%6d %s  hook (%s) %s%s", e.Seq, e.At.Local().Format("01-02 15:04"), or(store.Reason(e, member), "-"), what, hookReplySuffix(str("parent")))
 	if t := str("text"); t != "" {
 		fmt.Fprintf(w, ": %s%s", printable(t), hookCutSuffix(e.Seq, t))
 	}

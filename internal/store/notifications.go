@@ -272,6 +272,9 @@ func hookNotification(seq uint64, at time.Time, data map[string]any) Notificatio
 	if title, _ := thread["title"].(string); title != "" {
 		what += " on " + fmt.Sprintf("%q", title)
 	}
+	if parent := str("parent"); parent != "" {
+		what += " (reply to " + parent + ")"
+	}
 	n.Text = fmt.Sprintf("hook (%s) %s", reasonSlot, what)
 	if t := str("text"); t != "" {
 		n.Text += ": " + t

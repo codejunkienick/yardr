@@ -29,3 +29,12 @@ func hookCutSuffix(seq uint64, text string) string {
 	}
 	return fmt.Sprintf(" (cut; read whole: yardr hook show %d)", seq)
 }
+
+// hookReplySuffix is what an inbox line adds after the hook summary when the
+// delivery replies to an earlier message (parent), "" when it does not.
+func hookReplySuffix(parent string) string {
+	if parent == "" {
+		return ""
+	}
+	return " (reply to " + printable(parent) + ")"
+}

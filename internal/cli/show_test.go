@@ -226,6 +226,66 @@ func TestHookDeliveryPrintsPrintableThreadFields(t *testing.T) {
 	}
 }
 
+func TestHookDeliveryReplyParent(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 10, 2, 9, 14, 0, 0, time.Local)
+	for _, c := range []struct {
+		name string
+		data map[string]any
+		want string
+	}{
+		{
+			name: "with title and parent",
+			data: map[string]any{
+				"source": "linear", "type": "comment", "action": "create",
+				"actor":  map[string]any{"id": "u1", "name": "Jane"},
+				"thread": map[string]any{"title": "Retries"},
+				"parent": "13681", "text": "can you look?", "url": "https://x/1",
+				"deliveries": map[string]any{"yardmaster": "mentioned"},
+			},
+			want: "     7 10-02 09:14  hook (mentioned) linear comment create by Jane on \"Retries\" (reply to 13681): can you look?  https://x/1\n",
+		},
+		{
+			name: "without title with parent",
+			data: map[string]any{
+				"source": "telegram", "type": "message", "action": "create",
+				"actor":  map[string]any{"id": "u1", "name": "Jane"},
+				"parent": "13681", "text": "agreed",
+				"deliveries": map[string]any{"yardmaster": "mentioned"},
+			},
+			want: "     7 10-02 09:14  hook (mentioned) telegram message create by Jane (reply to 13681): agreed\n",
+		},
+		{
+			name: "empty parent unchanged",
+			data: map[string]any{
+				"source": "telegram", "type": "message", "action": "create",
+				"actor":  map[string]any{"id": "u1", "name": "Jane"},
+				"parent": "", "text": "agreed",
+				"deliveries": map[string]any{"yardmaster": "mentioned"},
+			},
+			want: "     7 10-02 09:14  hook (mentioned) telegram message create by Jane: agreed\n",
+		},
+		{
+			name: "control chars in parent escaped",
+			data: map[string]any{
+				"source": "telegram", "type": "message", "action": "create",
+				"actor":  map[string]any{"id": "u1", "name": "Jane"},
+				"parent": "13681\r\n\x1b[2K", "text": "agreed",
+				"deliveries": map[string]any{"yardmaster": "mentioned"},
+			},
+			want: "     7 10-02 09:14  hook (mentioned) telegram message create by Jane (reply to 13681???[2K): agreed\n",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			printInboxEvent(&buf, store.Event{Seq: 7, Kind: "hook", At: at, Data: c.data}, "yardmaster", "", nil)
+			if got := buf.String(); got != c.want {
+				t.Errorf("got  %q\nwant %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestEventPrintersPrintThreadFieldsWithoutControlCharacters(t *testing.T) {
 	t.Parallel()
 	id := "t1\r    something else\x1b[2K"
