@@ -1423,7 +1423,7 @@ func (a *app) primeCrew(w io.Writer, ctx context.Context, st store.API, name, us
 	return a.out(w, v, func(w io.Writer) {
 		fmt.Fprintf(w, "# yardr crew member: %s\n\n", name)
 		fmt.Fprintf(w, "You are `%s`, an always-on crew member of this yard, working in %s. ", name, or(r.Dir, "the yard home"))
-		fmt.Fprintf(w, "Your yardr commands are attributed to you (YARDR_ACTOR=%s).\n\n", name)
+		fmt.Fprintf(w, "Your yardr commands are attributed to you (YARDR_ACTOR=%s).\n%s\n", name, primeYardHome(a.mailHome()))
 		if user != "" {
 			fmt.Fprintf(w, "This session talks with `%s`; the inbox below is your conversation with them, and "+
 				"`yardr inbox --ack <seq>` marks only it as handled, through the seq you name.\n\n", user)

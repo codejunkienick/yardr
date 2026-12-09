@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
+	"yardr.dev/yardr/internal/config"
 	"yardr.dev/yardr/internal/store"
 )
 
@@ -87,7 +89,7 @@ func TestMappingPickIsGatedWhereItWritesAnIdentity(t *testing.T) {
 	in := strings.NewReader(seq(ask) + "\n")
 	_, _, err := gated(t, y, false, in, bead, seq(ask), pick("ada"))
 	want := "ask " + seq(ask) + " is weighty (as-user), and a command with no terminal to type its number at cannot pick it. " +
-		"Approve it in footplate, or in a terminal on the yard's machine: yardr bead answer " + bead + " " + seq(ask) + " " + pick("ada") + " [words]"
+		"Approve it in footplate, or in a terminal on the yard's machine: " + yardrAt(y.home) + " bead answer " + bead + " " + seq(ask) + " " + pick("ada") + " [words]"
 	if err == nil || err.Error() != want || in.Len() != 2 {
 		t.Fatalf("a pick that writes, with no terminal = %v (%d bytes of input left), want %q", err, in.Len(), want)
 	}
@@ -123,6 +125,23 @@ func TestMappingPickIsGatedWhereItWritesAnIdentity(t *testing.T) {
 	bead, ask, pick = card("U3")
 	if _, errOut, err := gated(t, y, false, strings.NewReader(""), bead, seq(ask), pick(store.MappingNobody)); err != nil || errOut != "" {
 		t.Fatalf("nobody with no terminal = %v, %q", err, errOut)
+	}
+}
+
+// The gate's way out names the yard with --home where it is not in the
+// default home (the cases above), and bare yardr where it is. A run that
+// names no home at all reads bare too (secretask_test.go's).
+func TestWeighedHintBareInDefaultHome(t *testing.T) {
+	user := shortDir(t, "yu")
+	t.Setenv("HOME", user)
+	a := &app{cfg: &config.Config{Home: filepath.Join(user, ".yardr")}}
+	c := a.beadCmd()
+	c.SetIn(strings.NewReader(""))
+	_, err := a.weighed(c, "b1", 7, []store.AskWeight{{Class: "trust", Line: "x"}}, "approve", "--approve")
+	want := "ask 7 is weighty (trust), and a command with no terminal to type its number at cannot approve it. " +
+		"Approve it in footplate, or in a terminal on the yard's machine: yardr bead answer b1 7 --approve"
+	if err == nil || err.Error() != want {
+		t.Fatalf("default home gate = %v, want %q", err, want)
 	}
 }
 

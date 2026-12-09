@@ -7,8 +7,26 @@ import (
 	"slices"
 	"strings"
 
+	"yardr.dev/yardr/internal/config"
 	"yardr.dev/yardr/internal/store"
 )
+
+// primeYardHome is the crew prime's header lines naming the yard's home:
+// the home always, and where it is not the default home the rule that a
+// command written for the operator's own shell passes --home. The crew
+// member's own commands need no flag, since its shell has YARDR_HOME,
+// and the operator's shell has not, so without the flag they reach the
+// default yard instead. "" where the run names no home.
+func primeYardHome(home string) string {
+	if home == "" {
+		return ""
+	}
+	out := "This yard's home is " + home + ".\n"
+	if !config.IsDefaultHome(home) {
+		out += "It is not the default home: a command you write for the operator to run in their own shell must pass --home " + shellQuote(home) + ", or it reaches the default yard instead.\n"
+	}
+	return out
+}
 
 // crewPrime is what a prime says about one other crew member: its name, what
 // it runs as, whether it runs, and what it is for in its author's words.
