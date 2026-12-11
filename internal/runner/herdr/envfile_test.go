@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"yardr.dev/yardr/internal/dispatch"
+	"yardr.dev/yardr/internal/scripttest"
 	"yardr.dev/yardr/internal/store"
 	"yardr.dev/yardr/internal/storetest"
 )
@@ -131,6 +133,105 @@ func TestHerdrStartLoadsGroupEnvFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkEnvStart(t, readCalls(t, calls), "tab.create", "yard-13-review", handle, logs.String())
+}
+
+func TestHerdrCodexUsesLaunchHome(t *testing.T) {
+	ctx := context.Background()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	t.Setenv("HOME", t.TempDir())
+	daemon := t.TempDir()
+	t.Setenv("CODEX_HOME", daemon)
+	scripttest.Write(t, filepath.Join(bin, "codex"), `#!/bin/sh
+if [ "$1" = delete ] && [ "$2" = --force ] && [ -f "$CODEX_HOME/$3" ]; then
+  exec rm "$CODEX_HOME/$3"
+fi
+echo 'Error: failed to delete session' >&2
+exit 1
+`)
+	for _, launch := range []string{"worktree", "directory", "crew"} {
+		t.Run(launch, func(t *testing.T) {
+			home := t.TempDir()
+			file := filepath.Join(t.TempDir(), "group.env")
+			put := func(path, content string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put(file, "CODEX_HOME="+home+"\nLINEAR_API_KEY="+envSecret+"\n")
+			cfg := map[string]any{"kind": "codex", "env_file": file}
+			var wt string
+			if launch == "worktree" {
+				wt = seedEmptyRepo(t)
+			}
+			h, calls, logs := envHerdr(t, wt)
+			h.YardHome = t.TempDir()
+			depot := &store.Depot{Name: "yard", Path: t.TempDir(), Base: "main"}
+			if launch == "directory" {
+				depot.Kind = store.DepotDir
+			}
+			var handle map[string]any
+			var err error
+			paneCall := "tab.create"
+			if launch == "crew" {
+				paneCall = "workspace.create"
+				handle, err = h.StartCrew(ctx, store.CrewMember{Name: "yardmaster", Dir: depot.Path, Config: cfg}, "")
+			} else {
+				handle, err = h.Start(ctx, dispatch.Job{
+					Bead: store.Bead{ID: "yard-13", Stage: "build"}, Group: store.Group{Name: "builders", Config: cfg},
+					Depot: depot, Session: store.Session{ID: "s1"},
+				})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			callLog := readCalls(t, calls)
+			actor := "yard-13-build"
+			if launch == "crew" {
+				actor = "yardmaster"
+			}
+			checkEnvStart(t, callLog, paneCall, actor, handle, logs.String())
+			if got := envOf(apiCall(t, callLog, paneCall))["CODEX_HOME"]; got != home {
+				t.Fatalf("pane CODEX_HOME = %q, want %q", got, home)
+			}
+			if got := handle[agentHomeKey]; got != home {
+				t.Errorf("handle agent_home = %v, want %q", got, home)
+			}
+			put(file, "CODEX_HOME="+t.TempDir()+"\n")
+			const id = "12345678-1234-4123-8123-123456789abc"
+			handle[agentSession] = id
+			path := filepath.Join(home, "sessions", "2026", "11", "13", "rollout-2026-11-13T10-00-00-"+id+".jsonl")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			put(path, `{"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"output_tokens":5}}}}`+"\n")
+			u, _, missing, err := h.Usage(ctx, handle, time.Time{}, false)
+			if err != nil || missing != "" || u.Input != 20 || u.Output != 5 {
+				t.Errorf("Usage = %+v, %q, %v, want the launch home's count", u, missing, err)
+			}
+			record := filepath.Join(home, id)
+			put(record, "")
+			if missing, err := h.Forget(ctx, handle); err != nil || missing != "" {
+				t.Errorf("Forget = %q, %v, want deletion in the launch home", missing, err)
+			}
+			if _, err := os.Stat(record); !os.IsNotExist(err) {
+				t.Errorf("session record after Forget: %v, want removed", err)
+			}
+			daemonRecord := filepath.Join(daemon, id)
+			put(daemonRecord, "")
+			if missing, err := h.Forget(ctx, handle); missing != "" || err == nil || !strings.HasSuffix(err.Error(), "Error: failed to delete session") {
+				t.Errorf("Forget after deletion = %q, %v, want the harness failure", missing, err)
+			}
+			if _, err := os.Stat(daemonRecord); err != nil {
+				t.Fatalf("Forget touched the daemon's home: %v", err)
+			}
+			delete(handle, agentHomeKey)
+			if missing, err := h.Forget(ctx, handle); err != nil || missing != "" {
+				t.Errorf("Forget with a legacy handle = %q, %v, want deletion in the daemon's home", missing, err)
+			}
+		})
+	}
 }
 
 // Kimi 2.2.0 skips its trust dialog with KIMI_CODE_TRUST_WORKSPACE=1, so

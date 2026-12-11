@@ -310,10 +310,13 @@ func (h *Herdr) Start(ctx context.Context, job dispatch.Job) (map[string]any, er
 	if err != nil {
 		return handle, err
 	}
+	kind := agents.Kind(job.Group.Config)
+	paneEnv := envMap(withMemoryOff(kind, runner.WithEnvFile(append(h.agentEnvWithHook(job, name, hookEnv), sessionTmpEnv(tmp)...), secrets)))
+	h.recordAgentHome(handle, kind, name, paneEnv)
 	raw, err = h.call(ctx, "tab.create", map[string]any{
 		"workspace_id": wt.Workspace.ID, "cwd": wt.Worktree.Path,
 		"label": TabLabel(depot.Name, job.Bead.Stage, job.Train, job.Bead.ID),
-		"env":   envMap(withMemoryOff(agents.Kind(job.Group.Config), runner.WithEnvFile(append(h.agentEnvWithHook(job, name, hookEnv), sessionTmpEnv(tmp)...), secrets))),
+		"env":   paneEnv,
 	})
 	if err != nil {
 		return handle, err
