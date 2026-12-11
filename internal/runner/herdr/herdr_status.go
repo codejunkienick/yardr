@@ -11,6 +11,8 @@ import (
 
 	"yardr.dev/yardr/internal/agents"
 	"yardr.dev/yardr/internal/dispatch"
+	"yardr.dev/yardr/internal/peer"
+	"yardr.dev/yardr/internal/runner"
 	"yardr.dev/yardr/internal/store"
 )
 
@@ -36,20 +38,26 @@ func (h *Herdr) Status(ctx context.Context, handle map[string]any) (string, erro
 			Agent struct {
 				Status string `json:"agent_status"`
 				Kind   string `json:"agent"`
+				Pane   string `json:"pane_id"`
 			} `json:"agent"`
 		}
 		_ = json.Unmarshal(raw, &info)
 		if info.Agent.Status == "" {
 			return "unknown", nil
 		}
-		if h.stopped(ctx, handle, info.Agent.Kind, info.Agent.Status == "working") {
-			return "idle", nil
-		}
-		if info.Agent.Status == "idle" && h.working(ctx, handle, info.Agent.Kind) {
-			return "working", nil
+		pane, _ := handle["pane"].(string)
+		h.recordPane(name, pane, info.Agent.Pane)
+		if pane == "" || info.Agent.Pane == "" || info.Agent.Pane == pane {
+			if h.stopped(ctx, handle, info.Agent.Kind, info.Agent.Status == "working") {
+				return "idle", nil
+			}
+			if info.Agent.Status == "idle" && h.working(ctx, handle, info.Agent.Kind) {
+				return "working", nil
+			}
 		}
 		return info.Agent.Status, nil
 	case errors.As(err, &herr) && herr.Code == "agent_not_found":
+		h.recordPane(name, "", "")
 		return "", nil
 	default:
 		return "", err // herdr unreachable: unknown, not dead
@@ -334,7 +342,7 @@ func (h *Herdr) finishDir(ctx context.Context, handle map[string]any) error {
 // the alternate screen it is the end of its screen, which may be fewer
 // lines than were asked for, and what scrolled off it is not fetched.
 func (h *Herdr) Tail(ctx context.Context, handle map[string]any, lines int) (string, error) {
-	pane, _ := handle["pane"].(string)
+	pane := h.livePane(ctx, handle)
 	if pane == "" {
 		return "", fmt.Errorf("handle has no pane")
 	}
@@ -397,8 +405,15 @@ func (h *Herdr) Nudge(ctx context.Context, handle map[string]any, text string) e
 	if name == "" {
 		return fmt.Errorf("handle has no agent")
 	}
-	pane, _ := handle["pane"].(string)
-	switch took, err := h.prompt(ctx, name, pane, text); {
+	pane := h.livePane(ctx, handle)
+	target := name
+	if pane != "" && dispatch.FenceBindsPane(ctx) {
+		// Bind gated or fenced submission to the approved live pane so a named
+		// agent that moved to another pane cannot receive a nudge checked
+		// against pane; default unfenced nudges submit by agent name.
+		target = pane
+	}
+	switch took, err := h.prompt(ctx, target, pane, text); {
 	case err != nil:
 		return err
 	case took == tookRefused:
@@ -449,4 +464,90 @@ func (h *Herdr) yard() string {
 		return h.YardBin
 	}
 	return "yardr"
+}
+
+type movedPane struct{ from, to string }
+
+// recordPane tracks an agent's live pane when a cross-workspace move reassigns
+// its public pane_id away from the handle's recorded pane.
+func (h *Herdr) recordPane(name, pane, live string) {
+	if name == "" {
+		return
+	}
+	h.paneMu.Lock()
+	defer h.paneMu.Unlock()
+	if pane == "" || live == "" || live == pane {
+		delete(h.movedPanes, name)
+		return
+	}
+	if h.movedPanes == nil {
+		h.movedPanes = map[string]movedPane{}
+	}
+	h.movedPanes[name] = movedPane{from: pane, to: live}
+}
+
+// livePane returns the handle pane on fenced sends, or the moved pane seen by
+// Status on unfenced checks and nudges.
+func (h *Herdr) livePane(ctx context.Context, handle map[string]any) string {
+	pane, _ := handle["pane"].(string)
+	name, _ := handle["agent"].(string)
+	if pane == "" || name == "" || dispatch.FenceBindsPane(ctx) {
+		return pane
+	}
+	h.paneMu.Lock()
+	m := h.movedPanes[name]
+	h.paneMu.Unlock()
+	if m.from == pane && m.to != "" {
+		return m.to
+	}
+	return pane
+}
+
+var _ dispatch.NudgePaneChecker = (*Herdr)(nil)
+
+// CheckNudgePane checks the herdr session, recorded shell, and that pane still
+// hosts the handle's named agent.
+func (h *Herdr) CheckNudgePane(ctx context.Context, handle map[string]any) error {
+	if err := h.followSetting(ctx); err != nil {
+		return err
+	}
+	if rec, _ := handle[store.HandleHerdrSession].(string); rec != "" && rec != sessionForSocket(h.SocketPath()) {
+		return fmt.Errorf("the pane belongs to another herdr session")
+	}
+	pane, _ := handle["pane"].(string)
+	if pane == "" {
+		return fmt.Errorf("handle has no pane")
+	}
+	if pid, ok := runner.UintOf(handle["shell_pid"]); ok {
+		if pid == 0 || uint64(h.shellPID(ctx, pane)) != pid {
+			return fmt.Errorf("the pane no longer owns the session's shell")
+		}
+		if start, ok := runner.UintOf(handle["shell_start"]); ok && peer.HaveStat() && !peer.Alive(int(pid), start) {
+			return fmt.Errorf("the recorded pane shell has been replaced")
+		}
+	}
+	name, _ := handle["agent"].(string)
+	if name == "" {
+		return nil
+	}
+	raw, err := h.run(ctx, "agent", "get", name)
+	if err != nil {
+		return fmt.Errorf("the agent %s is no longer available: %w", name, err)
+	}
+	var info struct {
+		Agent struct {
+			Name string `json:"name"`
+			Pane string `json:"pane_id"`
+		} `json:"agent"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return fmt.Errorf("agent get %s: %w", name, err)
+	}
+	if info.Agent.Pane != pane {
+		return fmt.Errorf("the agent %s moved from pane %s to %q", name, pane, info.Agent.Pane)
+	}
+	if info.Agent.Name != "" && info.Agent.Name != name {
+		return fmt.Errorf("pane %s hosts agent %q, not %s", pane, info.Agent.Name, name)
+	}
+	return nil
 }

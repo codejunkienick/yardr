@@ -98,18 +98,6 @@ func TestLoginLine(t *testing.T) {
 			t.Errorf("%s: loginLine = %q, want %q", c.name, got, c.want)
 		}
 	}
-	// Why the menu misreads without the login lines: its selected option
-	// is text in the input, and the pane reads as the harness's own
-	// screen, so the first prompt is typed into the menu.
-	if text, known := inputText(claudeLoginMenu, "claude"); !known || !strings.Contains(text, "1. Claude account with subscription") {
-		t.Errorf("the menu's option reads as input %q, known %v", text, known)
-	}
-	// Muse's menu carries no input mark at all, so without its login
-	// lines the screen reads as no input, and what has a nudge for the
-	// agent types it into the menu.
-	if text, known := inputText(museLoginMenu, "muse"); known || text != "" {
-		t.Errorf("the muse menu reads as input %q, known %v; want no input", text, known)
-	}
 }
 
 func TestInputLogin(t *testing.T) {

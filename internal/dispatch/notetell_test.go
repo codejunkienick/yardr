@@ -30,6 +30,30 @@ type noteRunner struct {
 	inputKnown bool
 	nudgeErr   error
 	directErr  error
+
+	stalls       bool   // Nudge types the text and herdr's wait saw nothing start
+	typed        bool   // the nudge is still the whole input
+	submits      int    // times Enter was sent
+	beforeSubmit func() // a person's edit, as Enter is about to be sent
+}
+
+func (f *noteRunner) PromptTyped(context.Context, map[string]any, string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.typed, nil
+}
+
+func (f *noteRunner) SubmitPrompt(ctx context.Context, _ map[string]any) error {
+	if f.beforeSubmit != nil {
+		f.beforeSubmit()
+	}
+	if err := dispatch.CheckSendFence(ctx); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.submits++
+	return nil
 }
 
 func (f *noteRunner) Status(_ context.Context, h map[string]any) (string, error) {
@@ -45,6 +69,9 @@ func (f *noteRunner) Nudge(_ context.Context, h map[string]any, text string) err
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.nudges = append(f.nudges, h["session"].(string)+": "+text)
+	if f.stalls {
+		return dispatch.ErrPromptStalled
+	}
 	return f.nudgeErr
 }
 
@@ -53,6 +80,12 @@ func (f *noteRunner) NudgeDirect(_ context.Context, h map[string]any, text strin
 	defer f.mu.Unlock()
 	f.directs = append(f.directs, h["session"].(string)+": "+text)
 	return f.directErr
+}
+
+func (f *noteRunner) InputOccupied(context.Context, map[string]any) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.inputKnown && strings.TrimSpace(f.input) != "", nil
 }
 
 func (f *noteRunner) HarnessScreen(_ context.Context, _ map[string]any) (bool, bool) {
@@ -83,12 +116,6 @@ func (f *noteRunner) screen(up, known bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.up, f.known = up, known
-}
-
-func (f *noteRunner) InputText(_ context.Context, _ map[string]any) (string, bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.input, f.inputKnown, nil
 }
 
 func (f *noteRunner) setInput(text string) {
@@ -879,4 +906,73 @@ func TestIdleSessionIgnoresPriorAttemptTestNote(t *testing.T) {
 	if outcome != 0 || handoff != 1 {
 		t.Fatalf("nudges = %q, want the handoff prompt for the new session", f.told())
 	}
+}
+
+// A nudge whose Enter was lost (herdr saw nothing start) is told only once
+// Enter is pressed on exactly the nudge: with a person's edit in the input,
+// or one made as Enter goes, nothing is sent and the note stays untold.
+func TestStalledNoteNudgeIsToldOnlyWhenSubmittedExactly(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name        string
+		up          bool // pane shows the prompt (typed), else herdr's own way
+		plain       bool // a runner with no direct way, so the nudge is typed either way
+		typed, edit bool
+		submits     int
+	}{
+		{"typed, still exactly the nudge", true, false, true, false, 1},
+		{"typed, input edited", true, false, false, false, 0},
+		{"typed, edited as Enter goes", true, false, true, true, 0},
+		{"no direct way, input edited", false, true, false, false, 0},
+		{"no direct way, still exactly the nudge", false, true, true, false, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, f, d := noteSetup(t)
+			ctx := context.Background()
+			b, err := s.CreateBead(ctx, store.NewBead{Title: "x", Stage: "new"}, "me")
+			must(t, err)
+			must(t, d.Reconcile(ctx))
+			if c.plain {
+				d.Runners["note"] = plainNoteRunner{f.fakeRunner, f}
+			}
+			f.screen(c.up, true)
+			f.stalls, f.typed = true, c.typed
+			if c.edit {
+				f.beforeSubmit = func() { f.mu.Lock(); f.typed = false; f.mu.Unlock() }
+			}
+			_, err = s.AddNotedAs(ctx, b.ID, "x", "yardmaster", "")
+			must(t, err)
+			must(t, d.Reconcile(ctx))
+			notes, err := s.Notes(ctx, b.ID)
+			must(t, err)
+			told := len(eventKinds(t, s, b.ID, "note_told"))
+			if f.submits != c.submits || len(notes) != 1 || notes[0].Told != (c.submits == 1) || told != c.submits {
+				t.Fatalf("Enter %d times, note told %v, note_told events %d; want %d Enters and told only with one",
+					f.submits, notes[0].Told, told, c.submits)
+			}
+		})
+	}
+}
+
+// plainNoteRunner is a noteRunner that cannot submit through herdr
+// (no NudgeDirect): the telling of a pane with no prompt is typed.
+type plainNoteRunner struct {
+	*fakeRunner
+	f *noteRunner
+}
+
+func (p plainNoteRunner) Status(ctx context.Context, h map[string]any) (string, error) {
+	return p.f.Status(ctx, h)
+}
+func (p plainNoteRunner) Nudge(ctx context.Context, h map[string]any, text string) error {
+	return p.f.Nudge(ctx, h, text)
+}
+func (p plainNoteRunner) HarnessScreen(ctx context.Context, h map[string]any) (bool, bool) {
+	return p.f.HarnessScreen(ctx, h)
+}
+func (p plainNoteRunner) PromptTyped(ctx context.Context, h map[string]any, t string) (bool, error) {
+	return p.f.PromptTyped(ctx, h, t)
+}
+func (p plainNoteRunner) SubmitPrompt(ctx context.Context, h map[string]any) error {
+	return p.f.SubmitPrompt(ctx, h)
 }

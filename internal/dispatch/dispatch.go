@@ -207,10 +207,10 @@ type Dispatcher struct {
 	// counts as lost (default 10s, as the herdr runner waits for the one it
 	// sends itself). Negative: no wait. See pendingPrompt.
 	PromptSettle, PromptWait time.Duration
-	// DraftWait is how long text may sit in an agent's input, holding back
-	// what yardr has to type there, before an event says so (default 10m).
-	// See inputHeld.
-	DraftWait time.Duration
+	// PreNudgeGate overrides the store's pre_nudge_gate setting (tests).
+	// PreNudgeGateTimeout overrides the default 5s timeout (tests).
+	PreNudgeGate        string
+	PreNudgeGateTimeout time.Duration
 	// QuietRun runs one whole-suite run on a quiet machine for a depot and
 	// says how it ended (see quiet.go); nil runs the depot's test command
 	// with YARDR_LANDING=1 in a worktree of its base. Tests set it, so no
@@ -310,20 +310,17 @@ type Dispatcher struct {
 	lookDue    *time.Time
 	promptIdle map[string]time.Time
 	timing     *passTiming
-	// drafts is session (or "crew:<name>") -> the text found in its agent's
-	// input when yardr had something to type there (inputHeld); dialogs the
-	// same -> the dialog of its harness that was told of and not seen gone
-	// (dialogAt); logins the same -> the line of the login screen it sits at
-	// that was told of (loginAt); nudged the same -> the last nudge yardr
-	// typed, until ownInput finds its input empty, and unsent text of yardr's
-	// own found there (ownInput); nudgeAt the same -> when a crew session was
-	// last typed a nudge, which only its next start forgets (crewNudgeDue).
-	drafts  map[string]*draft
-	dialogs map[string]string
-	logins  map[string]string
-	nudged  map[string]ownNudge
-	nudgeAt map[string]time.Time
-	unsent  map[string]*unsent
+	// dialogs is session (or "crew:<name>") -> the dialog of its harness told
+	// of and not seen gone (dialogAt); logins -> login screen line (loginAt);
+	// nudgeAt -> when a crew session was last typed a nudge (crewNudgeDue);
+	// gateHeld -> crew sessions currently held by pre_nudge_gate.
+	dialogs  map[string]string
+	logins   map[string]string
+	nudgeAt  map[string]time.Time
+	gateHeld map[string]bool
+	// stalledNudge -> a nudge typed and not seen taken, which is settled
+	// when its window ends (settleStalledNudge), never retyped.
+	stalledNudge map[string]stalledNudge
 
 	// limitsAsked is provider -> what it last said of its limits, kept for
 	// limitsMemory. See harness_limits.go.
@@ -483,9 +480,6 @@ func (d *Dispatcher) defaults() {
 	if d.PromptWait == 0 {
 		d.PromptWait = defaultPromptWait
 	}
-	if d.DraftWait == 0 {
-		d.DraftWait = defaultDraftWait
-	}
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
@@ -502,11 +496,9 @@ func (d *Dispatcher) defaults() {
 		d.still = map[string]stillPane{}
 		d.fresh = map[string]time.Time{}
 		d.promptIdle = map[string]time.Time{}
-		d.drafts = map[string]*draft{}
 		d.dialogs = map[string]string{}
 		d.logins = map[string]string{}
-		d.nudged = map[string]ownNudge{}
-		d.unsent = map[string]*unsent{}
+		d.gateHeld = map[string]bool{}
 	}
 	if d.crewWorkHistory == nil {
 		d.crewWorkHistory = map[string]bool{}
@@ -1082,10 +1074,7 @@ func (d *Dispatcher) forget(id string) {
 	delete(d.still, id)
 	delete(d.fresh, id)
 	delete(d.promptIdle, id)
-	delete(d.drafts, id)
 	delete(d.dialogs, id)
-	delete(d.nudged, id)
-	delete(d.unsent, id)
 }
 
 func (d *Dispatcher) route(ctx context.Context, groups map[string]store.Group, active map[string]int, paused bool) error {

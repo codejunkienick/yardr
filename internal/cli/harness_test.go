@@ -183,7 +183,6 @@ func TestHarnessListAndShow(t *testing.T) {
 		"claude-opus-5.5 (Opus 5.5), recommended for a yardmaster", "auto (Auto)", "claude-sonnet-4.5 (Sonnet 4.5)")
 	wantText(t, ask(0, "harness", "show", "agy"), "agy  Antigravity, by Google  (harnesses/agy.yaml, version 1)",
 		"trust: yardr answers its folder-trust dialog", "input begins with:    >", "a message it took:    >",
-		"an empty input shows: Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
 		"before an error line: any of └┃", "unattended: none known", "model flag: --model",
 		"effort:     --effort {level}  (a group's effort=<level>; levels: low, medium, high, xhigh, max)",
 		"one shot:   -p <prompt>",

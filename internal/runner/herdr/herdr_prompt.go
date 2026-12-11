@@ -179,10 +179,16 @@ const (
 func (h *Herdr) prompt(ctx context.Context, name, pane, text string) (took string, err error) {
 	raw, err := h.run(ctx, "agent", "prompt", name, text, "--wait", "--until", "working", "--until", "blocked",
 		"--timeout", strconv.FormatInt(promptBound.Milliseconds(), 10))
+	if errors.Is(err, dispatch.ErrSendFenced) {
+		return "", err
+	}
 	var herr *herdrError
 	if errors.As(err, &herr) && herr.Code == "agent_blocked" {
 		// Refused before anything was typed: the snapshot stands.
 		return tookRefused, nil
+	}
+	if errors.As(err, &herr) && herr.Code == "agent_not_found" {
+		return "", err
 	}
 	// Typed, or an error that does not say it was not: the pass's snapshot
 	// of the pane no longer stands, and a later check reads the pane again.
@@ -263,11 +269,11 @@ const PromptLoginNotTyped = "login screen, not typed"
 // prompt that shows in no other way is left to the dispatcher (see
 // promptPlace).
 func (h *Herdr) arrived(ctx context.Context, handle map[string]any, prompt string) (saw string) {
-	pane, _ := handle["pane"].(string)
+	pane := h.livePane(ctx, handle)
 	if pane == "" {
 		return sawNoPane
 	}
-	switch taken, typed, bare, err := h.lookFor(ctx, pane, handle, prompt); {
+	switch taken, typed, bare, _, err := h.lookFor(ctx, pane, handle, prompt); {
 	case err != nil:
 		if errors.Is(err, errBeyond) {
 			return sawUnknown
@@ -298,8 +304,31 @@ func (h *Herdr) PromptShown(ctx context.Context, handle map[string]any, prompt s
 // PromptTyped reports whether prompt is in the input of the session's agent
 // and nowhere above it: typed, and not submitted.
 func (h *Herdr) PromptTyped(ctx context.Context, handle map[string]any, prompt string) (bool, error) {
-	_, typed, err := h.promptPlace(ctx, handle, prompt)
-	return typed, err
+	pane, _ := handle["pane"].(string)
+	if pane == "" {
+		return false, fmt.Errorf("handle has no pane")
+	}
+	_, _, _, exact, err := h.lookFor(ctx, pane, handle, prompt)
+	return exact, err
+}
+
+// InputOccupied reports whether the input of the session's agent holds text
+// (see inputOccupied). An error says the pane could not be read.
+func (h *Herdr) InputOccupied(ctx context.Context, handle map[string]any) (bool, error) {
+	pane := h.livePane(ctx, handle)
+	if pane == "" {
+		return false, fmt.Errorf("handle has no pane")
+	}
+	// A person may have typed since the pass took its snapshot: read anew.
+	if c := dispatch.PaneCacheFrom(ctx); c != nil {
+		c.Drop(pane)
+	}
+	text, err := h.readPane(ctx, pane, promptScan)
+	if err != nil {
+		return false, err
+	}
+	kind, _ := handle[harnessKind].(string)
+	return inputOccupied(text, kind), nil
 }
 
 // SubmitPrompt presses Enter in the session's pane: what a prompt that is
@@ -318,7 +347,7 @@ func (h *Herdr) promptPlace(ctx context.Context, handle map[string]any, prompt s
 	if pane == "" {
 		return false, false, fmt.Errorf("handle has no pane")
 	}
-	taken, typed, _, err = h.lookFor(ctx, pane, handle, prompt)
+	taken, typed, _, _, err = h.lookFor(ctx, pane, handle, prompt)
 	return taken, typed, err
 }
 
@@ -334,22 +363,24 @@ var errBeyond = errors.New("the prompt is not in the pane's last lines, and the 
 // prompt the agent took and printed a screenful after is not in it. That
 // one the read cannot tell from a prompt that was lost: the dispatcher
 // goes by whether herdr saw the agent start on it (dispatch.PromptStarted).
-func (h *Herdr) lookFor(ctx context.Context, pane string, handle map[string]any, prompt string) (taken, typed, bare bool, err error) {
+func (h *Herdr) lookFor(ctx context.Context, pane string, handle map[string]any, prompt string) (taken, typed, bare, exact bool, err error) {
 	text, err := h.readPane(ctx, pane, promptScan)
 	if err != nil {
-		return false, false, false, err
+		return false, false, false, false, err
 	}
 	kind, _ := handle[harnessKind].(string)
 	taken, typed, bare = promptPlace(text, prompt, kind)
 	if lines := strings.Split(text, "\n"); !taken && !typed && len(lines) >= promptScan {
 		// Only of a pane that shows the harness's input: one without it is
 		// of a harness still coming up, which is told as that.
-		rows, _ := rowsOf(kind, lines, nil)
+		rows := rowsOf(kind, lines)
 		if input, _ := inputLine(rows, kind); input >= 0 {
-			return false, false, false, errBeyond
+			return false, false, false, false, errBeyond
 		}
 	}
-	return taken, typed, bare, nil
+	// exact is the input alone: an earlier echo of the same text above it
+	// (taken) does not say whether a copy sits in the input now.
+	return taken, typed, bare, inputIs(text, prompt, kind), nil
 }
 
 // harnessKind is a handle key: the kind of harness the session's agent was
@@ -364,12 +395,3 @@ const harnessKind = store.HandleKind
 // crew member's prompt is made of what the handle does not hold, so the
 // dispatcher, which looks for it in the agent's input later, reads it here.
 const firstPrompt = "first_prompt"
-
-// InputMarked reports whether the agent of handle is of a kind whose input
-// mark yardr knows (dispatch.InputMarker): only in the pane of such a one
-// is the last line that begins with a mark known to be its input.
-func (h *Herdr) InputMarked(handle map[string]any) bool {
-	kind, _ := handle[harnessKind].(string)
-	_, ok := marksOf(kind)
-	return ok
-}

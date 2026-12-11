@@ -172,8 +172,7 @@ func main() {
 
 	// The box leaves the cursor after its mark, as Claude Code's does: what
 	// is typed into the pane is echoed by the terminal where the cursor is,
-	// and yardr reads an agent's input from the mark's line (herdr.InputText,
-	// promptPlace). Left below the box, the cursor put typed text under the
+	// and yardr reads the pane by the mark's line (promptPlace). Left below the box, the cursor put typed text under the
 	// bottom rule and the input read as empty while text waited in it
 	// (yardr-0g9g).
 	box := func() { fmt.Printf("%s\n❯ \n%s\n\x1b[2A\x1b[2C", rule, rule) }

@@ -18,14 +18,9 @@ install: curl -fsSL https://cli.kiro.dev/install | bash (https://kiro.dev/cli)
 #   ›  ask a question or describe a task ↵
 #
 # The mark is ›, as Codex's. Earlier versions drew no mark (a bare " ask a
-# question..."), so this file reads 2.24 and later. An empty input shows
-# the placeholder in gray, not faint, so reads that drop faint text keep
-# it: the placeholder is named below, and an input that shows it reads
-# empty, the ↵ and the hint lines under it with it. A message that begins
-# with the placeholder's whole words reads empty too; nothing shorter
-# does. The footer names the agent, the model and the context used; the
-# line Kiro works behind ("Kiro is working · ...", "Thinking... (esc to
-# cancel)") begins with › too.
+# question..."), so this file reads 2.24 and later. The footer names the
+# agent, the model and the context used. Kiro's working line
+# ("Kiro is working · ...", "Thinking... (esc to cancel)") begins with › too.
 #
 # A message Kiro took is echoed above the input as a plain indented
 # paragraph, with no mark (a background colour in 2.25, no glyph), so no
@@ -36,6 +31,7 @@ install: curl -fsSL https://cli.kiro.dev/install | bash (https://kiro.dev/cli)
 # what any TUI may draw.
 marks:
   input: "›"
+  # Compatibility metadata for v1 harness files.
   placeholder: "ask a question or describe a task"
   error: "•▸✓✗⏸╰⏺⎿●■▌│┃✘⚠!"
 

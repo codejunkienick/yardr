@@ -197,11 +197,17 @@ func (d *Dispatcher) crewFallbackReturn(ctx context.Context, runner Runner, s *m
 		if status != "idle" && status != "done" {
 			return false // asked when it next idles, as a rotation is
 		}
-		typed, err := d.nudge(ctx, runner, s, fmt.Sprintf(
+		typed, stopPass, err := d.crewGatedNudge(ctx, runner, s, crewNudgeFallback, nil, fmt.Sprintf(
 			"yardr: the usage window of the model you were moved off has reset. Write your handoff now: yardr crew handoff %s - with the words on stdin: what you are doing, what is next, what to watch. "+
 				"yardr then starts your next session on %s.", def.Name, orModel(primary)))
-		if err != nil || !typed {
-			return err != nil // typed nowhere yet: looked at again next pass
+		if err != nil {
+			return true
+		}
+		if stopPass {
+			return true
+		}
+		if !typed {
+			return false // typed nowhere yet: looked at again next pass
 		}
 		if err := d.Store.MarkRotationAskedFor(ctx, def.Name, s.user); err != nil {
 			d.Log.Warn("mark crew session's fallback return asked", "crew", def.Name, "session", s.label(), "err", err)

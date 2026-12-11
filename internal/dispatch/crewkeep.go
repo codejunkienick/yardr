@@ -120,10 +120,13 @@ type crewMemory struct {
 	hasIdle       bool
 	nudgeAt       time.Time
 	hasNudgeAt    bool
+	gateHeld      bool
 	contextErr    string
 	hasContextErr bool
 	contextAt     string
 	hasContextAt  bool
+	stalled       stalledNudge
+	hasStalled    bool
 }
 
 // crewClone is a Dispatcher carrying only the per-session memory the
@@ -141,36 +144,32 @@ type crewMemory struct {
 // is not carried.
 func (d *Dispatcher) crewClone(key, member string, queued *[]crewJob) *Dispatcher {
 	c := &Dispatcher{
-		Store:           d.Store,
-		Runners:         d.Runners,
-		Log:             d.Log,
-		Interval:        d.Interval,
-		Home:            d.Home,
-		PromptSettle:    d.PromptSettle,
-		PromptWait:      d.PromptWait,
-		DraftWait:       d.DraftWait,
-		host:            d,
-		crewQueued:      queued,
-		promptIdle:      map[string]time.Time{},
-		drafts:          map[string]*draft{},
-		dialogs:         map[string]string{},
-		logins:          map[string]string{},
-		nudged:          map[string]ownNudge{},
-		nudgeAt:         map[string]time.Time{},
-		unsent:          map[string]*unsent{},
-		status:          map[string]string{},
-		crewWorkHistory: map[string]bool{},
-		idleSince:       map[string]time.Time{},
-		crewInFlight:    map[string]string{},
+		Store:               d.Store,
+		Runners:             d.Runners,
+		Log:                 d.Log,
+		Interval:            d.Interval,
+		Home:                d.Home,
+		PromptSettle:        d.PromptSettle,
+		PromptWait:          d.PromptWait,
+		PreNudgeGate:        d.PreNudgeGate,
+		PreNudgeGateTimeout: d.PreNudgeGateTimeout,
+		host:                d,
+		crewQueued:          queued,
+		promptIdle:          map[string]time.Time{},
+		dialogs:             map[string]string{},
+		logins:              map[string]string{},
+		nudgeAt:             map[string]time.Time{},
+		stalledNudge:        map[string]stalledNudge{},
+		gateHeld:            map[string]bool{},
+		status:              map[string]string{},
+		crewWorkHistory:     map[string]bool{},
+		idleSince:           map[string]time.Time{},
+		crewInFlight:        map[string]string{},
 	}
 	now := d.now
 	c.clock.Store(&now)
 	if since, ok := d.promptIdle[key]; ok {
 		c.promptIdle[key] = since
-	}
-	if dr := d.drafts[key]; dr != nil {
-		cp := *dr
-		c.drafts[key] = &cp
 	}
 	if dialog, ok := d.dialogs[key]; ok {
 		c.dialogs[key] = dialog
@@ -178,15 +177,14 @@ func (d *Dispatcher) crewClone(key, member string, queued *[]crewJob) *Dispatche
 	if line, ok := d.logins[key]; ok {
 		c.logins[key] = line
 	}
-	if nudge, ok := d.nudged[key]; ok {
-		c.nudged[key] = nudge
-	}
 	if at, ok := d.nudgeAt[key]; ok {
 		c.nudgeAt[key] = at
 	}
-	if u := d.unsent[key]; u != nil {
-		cp := *u
-		c.unsent[key] = &cp
+	if st, ok := d.stalledNudge[key]; ok {
+		c.stalledNudge[key] = st
+	}
+	if d.gateHeld[key] {
+		c.gateHeld[key] = true
 	}
 	if status, ok := d.status[key]; ok {
 		c.status[key] = status
@@ -218,6 +216,8 @@ func (c *Dispatcher) crewMemoryFor(key string) crewMemory {
 	m.worked, m.hasWorked = c.crewWorkHistory[key]
 	m.idleSince, m.hasIdle = c.idleSince[key]
 	m.nudgeAt, m.hasNudgeAt = c.nudgeAt[key]
+	m.stalled, m.hasStalled = c.stalledNudge[key]
+	m.gateHeld = c.gateHeld[key]
 	return m
 }
 
@@ -257,6 +257,22 @@ func (d *Dispatcher) applyCrewMemory(key string, m crewMemory) {
 		d.stampNudge(key, m.nudgeAt)
 	} else {
 		delete(d.nudgeAt, key)
+	}
+	if m.hasStalled {
+		if d.stalledNudge == nil {
+			d.stalledNudge = map[string]stalledNudge{}
+		}
+		d.stalledNudge[key] = m.stalled
+	} else {
+		delete(d.stalledNudge, key)
+	}
+	if m.gateHeld {
+		if d.gateHeld == nil {
+			d.gateHeld = map[string]bool{}
+		}
+		d.gateHeld[key] = true
+	} else {
+		delete(d.gateHeld, key)
 	}
 }
 

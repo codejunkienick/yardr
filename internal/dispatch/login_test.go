@@ -22,7 +22,7 @@ func crewLogins(t *testing.T, s store.API) []store.Event {
 // Found live (yardr-m519): the yardmaster sat at Claude Code's menu of login
 // methods, whose selected option carries the mark of the input. Nothing may
 // be typed there, and the one event names the login with the command that
-// logs in, not text in the input. It is told at once, not after DraftWait,
+// logs in, not text in the input. It is told at once,
 // and kept on the handle for the crew's status and yardr doctor.
 func TestLoginScreenHoldsNudgeAndTellsOnce(t *testing.T) {
 	t.Parallel()

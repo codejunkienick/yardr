@@ -116,34 +116,46 @@ func onboardingEntries(cfg map[string]any) []store.Trust {
 // session died three seconds old. It is asked of the kind's own entries,
 // not the session's: with trust=false the dialog still gates the delivery,
 // and the answer is then nothing to give (the human answers it in the pane).
-func (h *Herdr) startupShown(ctx context.Context, pane, kind string) bool {
+var _ dispatch.StartupDialogPeeker = (*Herdr)(nil)
+
+// PeekStartupDialog reports whether handle's visible screen shows a startup
+// dialog of its harness (folder trust, API key, onboarding), without answering.
+func (h *Herdr) PeekStartupDialog(ctx context.Context, handle map[string]any) (dialog, line string, err error) {
+	kind, _ := handle[harnessKind].(string)
 	hn, ok := agents.Lookup(kind)
-	if !ok || pane == "" {
-		return false
+	if !ok || (hn.Trust == nil && hn.ApiKey == nil && len(hn.Onboarding) == 0) {
+		return "", "", nil
 	}
-	entries := make([]store.Trust, 0, len(hn.Onboarding)+2)
-	if hn.Trust != nil {
-		entries = append(entries, *hn.Trust)
-	}
-	if hn.ApiKey != nil {
-		entries = append(entries, *hn.ApiKey)
-	}
-	entries = append(entries, hn.Onboarding...)
-	if len(entries) == 0 {
-		return false
+	pane := h.livePane(ctx, handle)
+	if pane == "" {
+		return "", "", fmt.Errorf("handle has no pane")
 	}
 	screen, err := h.readPane(ctx, pane, 0)
 	if err != nil {
-		return false
+		return "", "", err
 	}
 	for _, l := range strings.Split(screen, "\n") {
-		for _, e := range entries {
-			if e.ShowsDialog(l) {
-				return true
+		if hn.Trust != nil && hn.Trust.ShowsDialog(l) {
+			return "trust", strings.TrimSpace(l), nil
+		}
+		if hn.ApiKey != nil && hn.ApiKey.ShowsDialog(l) {
+			return "api_key", strings.TrimSpace(l), nil
+		}
+		for _, o := range hn.Onboarding {
+			if o.ShowsDialog(l) {
+				return "onboarding", strings.TrimSpace(l), nil
 			}
 		}
 	}
-	return false
+	return "", "", nil
+}
+
+func (h *Herdr) startupShown(ctx context.Context, pane, kind string) bool {
+	if pane == "" {
+		return false
+	}
+	dialog, _, err := h.PeekStartupDialog(ctx, map[string]any{"pane": pane, harnessKind: kind})
+	return err == nil && dialog != ""
 }
 
 // answerStartup answers the startup dialog showing in pane, if it is one
@@ -479,16 +491,20 @@ func (h *Herdr) ready(ctx context.Context, handle map[string]any) bool {
 // sendKey presses key in pane. Found live: send-keys prints nothing when it
 // worked, which run would take for a herdr that does not answer, so only
 // the exit status is read.
-func (h *Herdr) sendKey(ctx context.Context, pane, key string) error {
+func (h *Herdr) sendKey(ctx context.Context, pane string, keys ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	// The pane's text changed, or may have: the pass's snapshot of it no
-	// longer stands, whether the key worked or not.
-	defer dropPane(ctx, pane)
 	if err := h.followSetting(ctx); err != nil {
 		return err
 	}
-	if out, err := herdrCommand(ctx, h.Bin, "pane", "send-keys", pane, key).CombinedOutput(); err != nil {
+	if err := dispatch.CheckSendFence(ctx); err != nil {
+		return err
+	}
+	// The pane's text changed, or may have: the pass's snapshot of it no
+	// longer stands, whether the key worked or not.
+	defer dropPane(ctx, pane)
+	args := append([]string{"pane", "send-keys", pane}, keys...)
+	if out, err := herdrCommand(ctx, h.Bin, args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("herdr pane send-keys: %w: %s", err, bytes.TrimSpace(out))
 	}
 	return nil

@@ -197,8 +197,9 @@ func TestContextWithoutASourceNeverNudges(t *testing.T) {
 	}
 }
 
-// Working sessions record their use without a nudge; an idle session asks
-// only once its input is clear, not while a person is writing.
+// Working sessions record their use without a nudge; an idle session is
+// asked once. Whether a draft in its input holds the nudge is for
+// pre_nudge_gate, not for crewContext.
 func TestContextReadWhenWorkingAskedWhenIdleAndTyped(t *testing.T) {
 	t.Parallel()
 	// One window covers it: crewContext takes no branch on the kind, and
@@ -237,15 +238,15 @@ func TestContextReadWhenWorkingAskedWhenIdleAndTyped(t *testing.T) {
 		t.Fatalf("working above threshold: %+v; calls %d, nudges %v, starts %d, stops %d", r.CrewSession, f.ctxCalls, f.nudges, f.n, f.stops)
 	}
 	f.set(agent, "idle")
-	f.input = "half a thought" // the nudge is held, and nothing recorded as asked
-	must(t, d.Reconcile(ctx))  // idle reads even inside the working cadence
+	f.dialog, f.line = "cache_menu", cacheMenuLine // the nudge is held, and nothing recorded as asked
+	must(t, d.Reconcile(ctx))                      // idle reads even inside the working cadence
 	if f.ctxCalls != 3 {
 		t.Fatalf("idle reads = %d, want one more than the working reads", f.ctxCalls)
 	}
 	if r, _ := s.GetCrew(ctx, "yardmaster"); r.ContextAskedAt != nil || r.ContextPct != 95 || len(f.nudges) != 0 {
 		t.Fatalf("held nudge: %+v; nudges %v", r.CrewSession, f.nudges)
 	}
-	f.input = ""
+	f.dialog, f.line = "", ""
 	must(t, d.Reconcile(ctx))
 	if r, _ := s.GetCrew(ctx, "yardmaster"); len(f.nudges) != 1 || r.ContextAskedAt == nil || f.ctxCalls != 4 {
 		t.Fatalf("nudges %v, asked at %v, calls %d", f.nudges, r.ContextAskedAt, f.ctxCalls)

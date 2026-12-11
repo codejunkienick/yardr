@@ -58,15 +58,12 @@ func (d *Dispatcher) tellNotes(ctx context.Context, r Runner, s *store.Session) 
 	}
 	direct := !d.paneHasPrompt(ctx, r, s.Handle)
 	if s.Handle[store.PendingPrompt] != nil && !direct {
-		// The first prompt goes first while its harness screen is up.
-		// With no readable screen, the note goes through herdr instead
-		// of waiting for the harness to draw one.
+		// The first prompt goes first while the harness screen is up.
 		return nil
 	}
 	if s.Handle[harnessPrompted] != nil {
-		// The prompt yardr gave at a usage limit's reset is not known to
-		// be taken: the harness may be asking something first, and a
-		// nudge's Enter would answer it (see nudge).
+		// The reset prompt is not known taken: a nudge's Enter may answer
+		// something the harness asks first (see nudge).
 		return nil
 	}
 	if _, waits := handleTime(s.Handle, harnessResetAt); waits || quotaHeld(s.Handle) {
@@ -79,8 +76,7 @@ func (d *Dispatcher) tellNotes(ctx context.Context, r Runner, s *store.Session) 
 	told, delivery, err := d.nudgeSession(ctx, r, s, text)
 	switch {
 	case err != nil:
-		// Neither way took it, for good: herdr is not down and the
-		// agent is not at a dialog, so waiting changes nothing. One
+		// Neither way took it, for good: waiting changes nothing, and one
 		// bad telling must not fail the pass for every other bead.
 		d.Log.Warn("note could not be told", "bead", s.Bead, "note", untold.Seq, "session", s.ID, "err", err)
 		return d.Store.MarkNoteUntold(ctx, s.Bead, untold.Seq, s.ID, err.Error())
@@ -103,21 +99,17 @@ func (d *Dispatcher) tellNotes(ctx context.Context, r Runner, s *store.Session) 
 // ScreenWatcher still says it does: a telling then goes as it did before
 // yardr looked, typed with herdr's wait.
 func (d *Dispatcher) paneHasPrompt(ctx context.Context, r Runner, handle map[string]any) bool {
-	sw, ok := r.(ScreenWatcher)
-	if !ok {
-		return true
+	if sw, ok := r.(ScreenWatcher); ok {
+		up, known := sw.HarnessScreen(ctx, handle)
+		return known && up
 	}
-	up, known := sw.HarnessScreen(ctx, handle)
-	return known && up
+	return true
 }
 
-// noteAuthor is a note's author as the nudge names it. Outside a pane the
-// author is the writer's own word (--actor, $YARDR_ACTOR) and the store
-// holds it as written, so it could say anything, at any length, as a
-// note's text could: only what reads as a name is typed, one word of
-// letters, digits and "-", "_", ".", "@" (a crew member, a session's
-// actor, a name@peer). Anyone else's is on the bead, where the agent
-// reads it.
+// noteAuthor is a note's author as the nudge names it: the store holds
+// the writer's own word as written, so only what reads as a name (one word
+// of letters, digits and "-", "_", ".", "@") is typed. Anyone else's is on
+// the bead, where the agent reads it.
 func noteAuthor(author string) string {
 	const unnamed = "someone (the bead says who)"
 	if author == "" || len(author) > 64 {
@@ -132,21 +124,10 @@ func noteAuthor(author string) string {
 }
 
 // nudgeSession sends text to the agent of the bead session s as its next
-// prompt, as nudge does for a crew member's. Where the pane shows the
-// prompt of its harness it is typed: nothing is typed after text in the
-// input, at a dialog, or at the harness's login screen, and what was typed
-// but not seen to start is Enter'd by ownInput. Where it shows none it is
-// submitted through herdr, which submits it itself, with no input to look
-// at first. delivery says which way it went. told is false when neither
-// did: the note stays untold, due on a later pass, and what holds the
-// input back is told of on the bead (nudge_held), as a first prompt held
-// back is. An error says neither way will take it: herdr is not down and
-// the agent is not at a dialog. A runner that cannot nudge has nothing to
-// wait for.
-//
-// d.status carries the session's runner status, so unlike a crew member's
-// it cannot also mark a held nudge: that mark is under "noteheld:"+id,
-// dropped with the session (see forget).
+// prompt: typed where the pane shows its harness's prompt (held at a dialog
+// or login screen), or submitted directly through herdr otherwise.
+// d.status carries the session's runner status, so a held nudge is marked
+// under "noteheld:"+id and dropped with the session (see forget).
 func (d *Dispatcher) nudgeSession(ctx context.Context, r Runner, s *store.Session, text string) (told bool, delivery string, err error) {
 	n, ok := r.(Nudger)
 	if !ok {
@@ -157,7 +138,7 @@ func (d *Dispatcher) nudgeSession(ctx context.Context, r Runner, s *store.Sessio
 	if !d.paneHasPrompt(ctx, r, s.Handle) {
 		return d.nudgeDirect(ctx, r, s, text)
 	}
-	if held, why := d.inputHeld(ctx, r, key, s.Handle); held {
+	if held, why := d.textHeld(ctx, r, key, s.Handle); held {
 		if why.tells() {
 			d.nudgeHeld(ctx, s.Bead, who, s.Handle, "a nudge", why)
 		}
@@ -177,15 +158,13 @@ func (d *Dispatcher) nudgeSession(ctx context.Context, r Runner, s *store.Sessio
 		return false, "", err
 	}
 	delete(d.status, "noteheld:"+key)
-	now := d.now()
-	d.nudged[key] = ownNudge{text: text, at: now}
 	if stalled {
-		// As a crew member's (see nudge): the settle is taken as over,
-		// and ownInput looks now.
-		d.unsent[key] = &unsent{text: squash(text), since: now.Add(-d.PromptSettle)}
-		d.ownInput(ctx, r, key, s.Bead, who, s.Handle, "idle")
 		if _, why := d.dialogAt(ctx, r, key, s.Handle); why.tells() {
 			d.nudgeHeld(ctx, s.Bead, who, s.Handle, "the nudge yardr typed", why)
+			return false, "", nil
+		}
+		if submitExact(ctx, r, s.Handle, text, nil) != nil {
+			return false, "", nil
 		}
 	}
 	return true, DeliveryTyped, nil
@@ -196,25 +175,14 @@ func (d *Dispatcher) nudgeSession(ctx context.Context, r Runner, s *store.Sessio
 // direct way is nudged as ever: herdr's wait then says what the agent did
 // with it, as for a pane that shows one.
 func (d *Dispatcher) nudgeDirect(ctx context.Context, r Runner, s *store.Session, text string) (told bool, delivery string, err error) {
-	dn, ok := r.(DirectNudger)
-	if !ok {
+	var stalled bool
+	if dn, ok := r.(DirectNudger); ok {
+		err = dn.NudgeDirect(ctx, s.Handle, text)
+	} else {
 		n, _ := r.(Nudger)
-		stalled, err := typeText(ctx, n, s.Handle, text)
-		if errors.Is(err, ErrAgentBlocked) {
-			d.holdSessionNudge(ctx, s, s.ID)
-			return false, "", nil
-		}
-		if err != nil {
-			if IsRuntime(err) {
-				return false, "", nil
-			}
-			return false, "", err
-		}
-		d.nudged[s.ID] = ownNudge{text: text, at: d.now()}
-		_ = stalled
-		return true, DeliveryAgentPrompt, nil
+		stalled, err = typeText(ctx, n, s.Handle, text)
 	}
-	if err := dn.NudgeDirect(ctx, s.Handle, text); errors.Is(err, ErrAgentBlocked) {
+	if errors.Is(err, ErrAgentBlocked) {
 		d.holdSessionNudge(ctx, s, s.ID)
 		return false, "", nil
 	} else if err != nil {
@@ -223,8 +191,10 @@ func (d *Dispatcher) nudgeDirect(ctx context.Context, r Runner, s *store.Session
 		}
 		return false, "", err
 	}
+	if stalled && submitExact(ctx, r, s.Handle, text, nil) != nil { // Enter was lost
+		return false, "", nil
+	}
 	delete(d.status, "noteheld:"+s.ID)
-	d.nudged[s.ID] = ownNudge{text: text, at: d.now()}
 	return true, DeliveryAgentPrompt, nil
 }
 

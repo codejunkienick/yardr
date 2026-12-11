@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"yardr.dev/yardr/internal/config"
 	"yardr.dev/yardr/internal/dispatch"
 	"yardr.dev/yardr/internal/store"
 	"yardr.dev/yardr/internal/storetest"
@@ -19,6 +20,8 @@ import (
 // the pin needs this launch's first prompt. The reading follows the
 // pinned transcript through model changes and compactions, and a handoff
 // is asked at the threshold once idle.
+// Its empty input draws a placeholder, which the default input check reads as
+// text: the dispatcher runs with pre_nudge_gate off.
 func TestCrewAgyPinsItsOwnConversation(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("HOME", t.TempDir())
@@ -51,7 +54,7 @@ esac`)
 	if _, err := st.PutCrew(ctx, def, "me"); err != nil {
 		t.Fatal(err)
 	}
-	d := &dispatch.Dispatcher{Store: st, Runners: map[string]dispatch.Runner{"herdr": h}, PromptSettle: -1, PromptWait: -1}
+	d := &dispatch.Dispatcher{Store: st, Runners: map[string]dispatch.Runner{"herdr": h}, PromptSettle: -1, PromptWait: -1, PreNudgeGate: config.PreNudgeGateOff}
 	pass := func() *store.CrewMember {
 		t.Helper()
 		if err := d.Reconcile(ctx); err != nil {
@@ -212,13 +215,9 @@ esac`)
 	}
 }
 
-// Found live (yardr-7xf1): an agy session started while its pane showed
-// only the shell, then drew a start-up notice above its input, in a pane so
-// narrow that the input's hint was cut short. The hint read as text someone
-// left, so the first prompt waited behind it as a draft, and nothing told of
-// the notice. The pass that finds the notice sends one Esc and types
-// nothing; a pass that still finds it drawn sends no second Esc; once it is
-// gone the prompt is typed into the input under the cut-short hint.
+// An agy session can draw a startup notice after it starts. The dispatcher
+// dismisses the notice once and waits for the notice to clear and the agent
+// to be idle before it types the pending first prompt.
 func TestAgyNoticeIsDismissedBeforeTheFirstPrompt(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
@@ -253,7 +252,7 @@ esac`)
 			if _, err := st.PutCrew(ctx, def, "me"); err != nil {
 				t.Fatal(err)
 			}
-			d := &dispatch.Dispatcher{Store: st, Runners: map[string]dispatch.Runner{"herdr": h}, PromptSettle: -1, PromptWait: -1}
+			d := &dispatch.Dispatcher{Store: st, Runners: map[string]dispatch.Runner{"herdr": h}, PromptSettle: -1, PromptWait: -1, PreNudgeGate: config.PreNudgeGateOff}
 			pass := func() *store.CrewMember {
 				t.Helper()
 				if err := d.Reconcile(ctx); err != nil {

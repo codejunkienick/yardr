@@ -33,12 +33,12 @@ import (
 //     longer holds. A provider that gives no answer does not hold the
 //     prompt back; the time it gave has come. Nor does a window that counts
 //     for one model alone while no other is used up (windowOpen).
-//   - Then the agent is prompted, when the usage limit still ends its pane,
-//     its input is empty and no first prompt is on its way: a session that
-//     has done nothing gets its first prompt again, as one at capacity
-//     does, and one stopped mid-work or a crew member gets resetLine, which
-//     states the fact and no more. Each prompt is a session_harness_retry
-//     and one of the HarnessRetries of the session's life.
+//   - Then the agent is prompted when the usage limit still ends its pane
+//     and no first prompt is on its way. A session that has done nothing
+//     gets its first prompt again, as one at capacity does. A session
+//     stopped mid-work or a crew member gets resetLine, which states the
+//     fact. Each prompt is a session_harness_retry and counts toward
+//     HarnessRetries for the session.
 //
 // A prompt typed is not a prompt taken. Seen live at that reset: a harness,
 // idle for 44 minutes with 198k tokens of context, answered the prompt with
@@ -206,9 +206,7 @@ func (d *Dispatcher) harnessReset(ctx context.Context, r Runner, s *store.Sessio
 		prompt = resetLine(kind, window)
 	}
 	tries := handleInt(s.Handle[harnessRetries])
-	if prompt == "" || tries >= HarnessRetries || !inputEmpty(ctx, r, s.Handle) {
-		// Not yardr's to prompt (text in its input is someone's): it is the
-		// yardmaster's from here, and its idle spell counts again.
+	if prompt == "" || tries >= HarnessRetries {
 		d.Log.Warn("session's usage limit was to reset: not prompted", "session", s.ID, "bead", s.Bead)
 		d.markHarnessError(ctx, s, reason, nil)
 		return
@@ -233,8 +231,9 @@ func (d *Dispatcher) harnessReset(ctx context.Context, r Runner, s *store.Sessio
 		d.harnessError(ctx, r, s, g, tail)
 		return
 	}
-	// One the agent did not start on was typed all the same: ownInput finds
-	// it in the input on a later pass (harnessPrompted names it).
+	if d.inputBlocked(ctx, r, s.Handle) {
+		return // a person's text: try again next pass
+	}
 	if _, err := typeText(ctx, r.(Nudger), s.Handle, prompt); err != nil {
 		d.Log.Warn("prompt a session whose usage limit has reset", "session", s.ID, "err", err)
 		return // try again next pass
@@ -345,12 +344,14 @@ func standsAfter(tail, line, prompt string) bool {
 	return at < 0 || strings.LastIndex(text, squash(line)) > at
 }
 
+func squash(s string) string { return strings.Join(strings.Fields(s), "") }
+
 // crewReset is the wake of the crew session, idle with total unread in its
 // inbox (the newest of them last), whose usage limit's window was to reset:
 // see the comment at the head of this file. It reports whether it was
 // prompted, with its inbox's count in the line as a nudge has it, so the
 // pass types no nudge after it.
-func (d *Dispatcher) crewReset(ctx context.Context, runner Runner, s *memberSession, total int, last uint64) (prompted bool, err error) {
+func (d *Dispatcher) crewReset(ctx context.Context, runner Runner, s *memberSession, page *store.InboxPage) (prompted bool, err error) {
 	due, waits := handleTime(s.st.Handle, harnessResetAt)
 	if !waits {
 		return false, nil
@@ -382,8 +383,6 @@ func (d *Dispatcher) crewReset(ctx context.Context, runner Runner, s *memberSess
 	}
 	key := s.key()
 	if held, why := d.inputHeld(ctx, runner, key, s.st.Handle); held {
-		// Someone's text: the prompt stays due, and the provider is not
-		// asked on every pass of the wait.
 		if why.tells() {
 			d.nudgeHeld(ctx, s.member.Journal, s.who(map[string]any{}), s.st.Handle, "the prompt at its usage limit's reset", why)
 		}
@@ -409,10 +408,16 @@ func (d *Dispatcher) crewReset(ctx context.Context, runner Runner, s *memberSess
 		return false, nil
 	}
 	window, _ := s.st.Handle[harnessResetWindow].(string)
-	prompt := resetLine(kind, window) + fmt.Sprintf(" %d new in your inbox: run yardr inbox to read them, and yardr inbox --ack <seq> through the last you handled.", total)
-	typed, err := d.nudge(ctx, runner, s, prompt)
-	if err != nil || !typed {
+	prompt := resetLine(kind, window) + fmt.Sprintf(" %d new in your inbox: run yardr inbox to read them, and yardr inbox --ack <seq> through the last you handled.", page.Total)
+	typed, stopPass, err := d.crewGatedNudge(ctx, runner, s, crewNudgeReset, page, prompt)
+	if err != nil {
 		return false, err
+	}
+	if stopPass {
+		return true, nil
+	}
+	if !typed {
+		return false, nil
 	}
 	tries++
 	next := d.now().Add(harnessLook)
@@ -431,7 +436,7 @@ func (d *Dispatcher) crewReset(ctx context.Context, runner Runner, s *memberSess
 	if err := d.Store.LogDispatch(ctx, s.member.Journal, "session_harness_retry", actor, data); err != nil {
 		d.Log.Warn("session_harness_retry event", "crew", s.member.Name, "session", s.label(), "err", err)
 	}
-	return true, d.Store.MarkNotifiedFor(ctx, s.member.Name, s.user, last)
+	return true, d.Store.MarkNotifiedFor(ctx, s.member.Name, s.user, page.Last)
 }
 
 // crewPromptTaken looks at what the prompt yardr gave the crew session at

@@ -67,8 +67,10 @@ type Herdr struct {
 	dismissedDialogs map[string]string
 	// stops is, by pane, the end of the pane of an agent herdr calls working
 	// while it shows an error its harness stops on, and since when (stopped).
-	stopMu sync.Mutex
-	stops  map[string]paneStop
+	stopMu     sync.Mutex
+	stops      map[string]paneStop
+	paneMu     sync.Mutex
+	movedPanes map[string]movedPane
 	// contextMatch pins, per session, the transcript a worktree match or a
 	// known id found, while its file stands and nothing the lookup judged
 	// has moved into a match; contextLast keeps, per transcript path, what the last read
@@ -161,6 +163,11 @@ func (h *Herdr) run(ctx context.Context, args ...string) (json.RawMessage, error
 	defer cancel()
 	if err := h.followSetting(ctx); err != nil {
 		return nil, err
+	}
+	if len(args) >= 2 && args[0] == "agent" && args[1] == "prompt" {
+		if err := dispatch.CheckSendFence(ctx); err != nil {
+			return nil, err
+		}
 	}
 	var stdout, stderr bytes.Buffer
 	cmd := herdrCommand(ctx, h.Bin, args...)

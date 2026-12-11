@@ -1215,10 +1215,11 @@ count and the wait are on the session's handle (`harness_retries`,
 last one was. Both numbers are fixed; no key sets them.
 
 A session that had done something when it hit `at_capacity` stopped
-mid-work, where its first prompt is the wrong thing to say, and one with
-text in its input has someone typing there: both are raised at once, with
-no `tries`. So are `not_logged_in` and `other`, which asking again does not
-mend. `rate_limited` is raised at once too, and an agent whose window
+mid-work, where its first prompt is the wrong thing to say: it is raised
+at once, with no `tries`. So are `not_logged_in` and `other`, which asking
+again does not mend. Text in the input holds the prompt back only under the
+default `pre_nudge_gate` input check ([crew.md](crew.md#text-in-the-input)).
+`rate_limited` is raised at once too, and an agent whose window
 resets within six hours is prompted then
 ([below](#a-window-that-resets-within-six-hours-is-waited-for)). The 3
 prompts of a session's life are counted over both.
@@ -1417,11 +1418,10 @@ on, so the daemon runs the source's command in two places. One is while it
 raises a `session_harness_error` of reason `rate_limited`: once per idle
 spell of a session and once per standing error of a crew member, as the
 event is. The other is the wake that event told of (`wakes_at`), once, when
-the agent is about to be prompted
-([below](#a-window-that-resets-within-six-hours-is-waited-for)): not when
-its pane no longer ends in the limit or its input holds text, and not on
-the passes of the wait. A pass that finds nothing stopped on a usage limit
-asks nothing, and neither does a start, a timer or any other reason. What the
+the agent is about to be prompted and the limit still ends its pane
+([below](#a-window-that-resets-within-six-hours-is-waited-for)). A pass
+that finds nothing stopped on a usage limit asks nothing, and neither
+does a start, a timer or any other reason. What the
 provider said, or that it failed, is kept for 60 seconds in the daemon's
 memory, by the provider's name in the source's file and the login read, so
 five sessions of one kind on one login that stop in the same minute are one
@@ -1447,14 +1447,13 @@ hours away, the daemon comes back for it:
 | while it waits | a session's idle spell is not counted: no `session_idle`, and a group with `grace` does not end it. `max_age` applies as ever. Nothing is typed, a note written for a session is not told, and the source is not asked. An agent that is seen working, or a crew member whose inbox was emptied, ends the wait |
 | the group, while a session waits | starts no further session with the model that session waits with: each would stop on the same limit, and three would wait where one does. The event says so, with `model`. A bead with another `--meta model` still starts, as beside a stalled session ([above](#models)), and so do the group's beads once its model is changed. The hold is read from the waiting sessions' handles on each pass and asks the source nothing; it ends with the wait: at the prompt, when the agent is seen working, or when the session ends (`yardr bead release <bead>`). `yardr session list` says it under its table: `builders starts no further session with model k3 until 00:03 (in 42m): session … (bead …) waits for the 5h window of its usage limit to reset`, and as `reset_wait` (`until`, `window`, `model`) in `--json`. Another group on the same subscription is not held: its next session stops, is told of, and then holds its own group |
 | at `wakes_at` | the source is asked once more. A window that is still used up, with a later reset or none said, is told again as at the stop (a second `session_harness_error`, with the new `resets_at` and `wakes_at`, or none for a reset more than 6 hours off): what the first event said no longer holds. A window that counts for a single model holds nothing here while no other is used up: the agent may be of another model, and one of that model stops on its window again after the prompt and is told of it then, with that window's `resets_at` and no `wakes_at` for a reset more than 6 hours off. A source that gives no answer does not hold the prompt back |
-| the prompt | given when the usage limit still ends the pane, the input is empty and no first prompt is on its way. A session that has done nothing (as `session_stalled` asks) gets its first prompt again. One stopped mid-work gets one line: `yardr: the usage limit your harness stopped on (kimi, 5h window) has reset. Go on where you stopped.` A crew member gets that line and its inbox's count (`… 3 new in your inbox: run yardr inbox to read them, and yardr inbox --ack <seq> through the last you handled.`), which counts as its nudge for them |
+| the prompt | given when the usage limit still ends the pane and no first prompt is on its way. A session that has done nothing (as `session_stalled` asks) gets its first prompt again. One stopped mid-work gets one line: `yardr: the usage limit your harness stopped on (kimi, 5h window) has reset. Go on where you stopped.` A crew member gets that line and its inbox's count (`… 3 new in your inbox: run yardr inbox to read them, and yardr inbox --ack <seq> through the last you handled.`), which counts as its nudge for them |
 | the event | `session_harness_retry` on the bead, or on the crew member's journal: `try`, `of`, `prompted` (the text), `window`, and the `reason`, `line` and `kind` of the error. In nobody's default `--on` |
 | how often | 3 prompts in a session's life, counted together with the tries for `at_capacity`. An agent that has had them is told of as above, with `tries` and no `wakes_at` |
 
 Not waited for, and left to the yardmaster as before: a reset more than 6
 hours away (a weekly window), a window whose reset neither the source nor
-the line says, a limit whose line names no readable reset, an agent with
-text in its input at the wake, and a runner that cannot type into a pane.
+the line says, a limit whose line names no readable reset, and a runner that cannot type into a pane.
 
 **Two minutes after the prompt the daemon looks once at what it did.** A
 prompt typed is not a prompt taken:
@@ -2120,7 +2119,7 @@ built into the binary and read once when yardr starts:
 | `install` | where to get the harness; printed, never run | `yardr doctor`, the onboarding |
 | `fetch` | how the harness gets onto a Mac that has no package manager and nobody at a terminal: one file of one version at its maker's address, with its sha256 ([doctor.md](doctor.md#a-program-fetched)). Printed, never fetched by yardr. Claude Code and Codex have one; a kind with none is installed by hand | `yardr doctor --json`, `yardr harness show --json`, for a program that fetches |
 | `trust` | the folder-trust dialog yardr answers: `dialog` (the text that marks it), `answers` (those that accept it, one string or a list, one entry per harness version that renamed it; the old `answer` reads as one), `cursor` (the mark of its selected answer), and optional `env` (`KEY=VALUE` entries that let the harness skip the dialog). The runner sets the values only when trust is automatic; with `trust=false` it clears them, and a group's `env_file` cannot override them. A kind with no `trust` is left for a person | the herdr runner, at start |
-| `marks` | `input`, `message`, `edge`: what its pane is read by ([herdr setup](#herdr-setup)); `placeholder`: the input's hint when it holds nothing, which reads empty, for a harness that draws one in no faint style ([Kiro](#kiro)'s and [Antigravity](#antigravity)'s are gray); `error`: the marks taken off a line before it is read for an error | the herdr runner; the daemon |
+| `marks` | `input`, `message`, `edge`: what its pane is read by ([herdr setup](#herdr-setup)); `error`: the marks taken off a line before it is read for an error; `placeholder` and `placeholder_sgr` remain optional v1 fields | the herdr runner; the daemon |
 | `flags` | `model` (selects the model), `model_env` (how a kind with no model flag takes a group's `model=<id>` in its pane's environment instead: `var`, the variable's name, and `value`, its value with `{model}` where the id goes, JSON-string escaped, as `{"model":"{model}"}`; opencode names `OPENCODE_CONFIG_CONTENT`, and a kind with neither `model` nor `model_env` refuses the key), `effort` (how the kind takes a reasoning effort, a group's `effort=<level>`: `args`, the words added to the agent's arguments with `{level}` in one of them (`--effort {level}`, or `-c`, `model_reasoning_effort={level}` where the harness takes a setting), `levels` it takes, weakest first (never `default`, which a group's `effort=default` reads as the harness's own effort and no file may list as a level), and `aliases`, other flags of the harness that set the same effort, which a group's `args` are held to as to the flag itself; Claude Code, Codex and Muse have one, a kind with none refuses the key), `unattended` (what `yardr init` gives the yardmaster and the forms preselect), `version` (prints its version and exits), `version_contains` (what that output must contain for the program to be this harness, since any executable can be called `claude`: plain text, looked for anywhere in everything the flag printed. A program that exits 0 from the flag without it is [another program](doctor.md#a-program-that-answers-as-another), not found by doctor, not chosen by the onboarding and not called by `--try`. Claude Code's is `Claude Code` and Codex's `codex-cli`, each read from the real program; a kind with none takes any program that answers), `one_shot` (answers one prompt and exits: `yardr doctor --try`), `always` (added first to every agent of the kind, before the group's own: [Codex](#codex)'s `--no-daemon` and its update check off, [Kiro](#kiro)'s `chat` subcommand), `permissions` (named flag sets, each with `label`, `args`, `description` and, on a preset whose flags skip the agent's permission prompts, `strong: true`, the mark that has a card approve a group or a crew member before it starts with the preset; only yardr's own files may set it). `{socket}` in an argument, a preset's or a group's own `args`, is the path of the yard's socket, put in by the runner when the agent starts: for a kind whose sandbox denies unix sockets and can be told of one to let through (the `read only` presets). `{workdir}` is the directory the session works in (a bead's worktree, a crew member's directory), put in the same way: for a sandbox that is told what to deny by an absolute path (Claude Code's `read only`). `{tmpdir}` is a private temporary directory the runner makes for the session when an argument names it, beside the worktrees and for the yard's user alone, and removes when the session ends; `TMPDIR` and `TMPPREFIX` (zsh's) name it in the session's environment: for a sandbox that writes nowhere else and must still let a shell make the file of a here-document (Codex's `read only`) | `yardr init`, `group add`, `line apply`, `doctor`; the herdr runner |
 | `offers` | the models to pick from: each a `model` id the kind's `--model` flag takes, a `label` a person reads, and what it is `recommended` for (`yardmaster` on the one frontier model a yardmaster should run on). A suggestion, not a check: `init --model` takes any id, whether the file names it or not. Claude Code, Codex, Kimi, Muse and Kiro name one each; a kind with none suggests no model | `yardr harness show`, `yardr doctor --json`, for a program that offers them |
 | `model` | where the model an agent reports is read ([Models](#models)): `home` and `home_env` (the harness's own directory), `glob` (the session file, `{session}` being the id herdr reports, or the segment of the file's path that stands there where herdr names a session by that path, as pi's file name), `type` and `field` (which line, and where in it; `type_field` names the key that holds the type when it is not `type`), and `workspace` (how the file of a session herdr reports no id for is found instead: `type` and `field` name the line that holds the worktree, or, for a harness whose lines name none, a whole `{workspace}` segment of `glob` holds it percent-encoded, in place of both; `at` is the line's own time as `usage` reads it; Muse and Copilot name a field, Grok the segment) | the daemon |
@@ -2375,13 +2374,10 @@ developer · auto · ◔ 3%              ~/project · (main)
 ›  ask a question or describe a task ↵
 ```
 
-The gray is no faint style, so the placeholder would read as text someone
-left: it is `placeholder` in `harnesses/kiro.yaml`, and an input that shows
-it reads empty. Earlier versions drew no `›`; this file reads 2.24 and
-later. A message Kiro took is echoed above as a plain indented paragraph,
-with no mark, and the footer names the agent, the model and the context
-used. Kiro asks no folder-trust question, and every agent runs with the
-`chat` subcommand first, since its flags are chat's.
+Earlier versions drew no `›`. Kiro echoes a message it took above the
+input as a plain indented paragraph. The footer names the agent, the model
+and the context used. Kiro asks no folder-trust question, and every agent
+runs with the `chat` subcommand first, since its flags are chat's.
 
 Unattended, Kiro runs with `--trust-tools=*`, which allows every built-in
 tool without asking and asks nothing at startup. `--trust-all-tools` asks
@@ -2390,13 +2386,10 @@ selected, while herdr reports the screen idle; the first prompt then waits
 for the screen (`no screen, not typed`), and the startup question is yours
 to answer in the pane.
 
-Between tool calls herdr may report a Kiro agent idle while it still works:
-Kiro keeps its input and placeholder drawn while a turn runs, and the
-placeholder is what herdr's idle rule matches. A Kiro session that reads
-without writing is then reported `session_stalled`, and a long turn
-`session_idle`, though nothing stuck. herdr's rules are herdr's, not a file
-of yardr's, so for a Kiro group set `--set stall=off`, or a longer `stall`,
-until herdr tells the two apart.
+Between tool calls herdr may report a Kiro agent idle while it still works.
+A Kiro session that reads without writing can then report `session_stalled`
+or `session_idle` during a long turn. For a Kiro group, set
+`--set stall=off` or a longer `stall` if this happens during normal work.
 
 A `--model` id Kiro does not know runs the default silently: the footer's
 model is then missing, and no event says so. Kiro's sessions live in a
@@ -2415,12 +2408,7 @@ Antigravity draws its input as a bare line begun with
 ? for shortcuts                      auto · Gemini 4 Neon · medium
 ```
 
-The gray is no faint style, so the hint would read as text someone
-left: auto's words are `placeholder` in `harnesses/agy.yaml`, and an
-input that shows them reads empty. The words are the mode's
-(`--mode accept-edits|auto|plan`), and only auto's, the default a session
-starts in, are named: in another mode an empty input reads as held text
-until the hint's colour can be named instead. A message it took stays
+A message it took stays
 above with the same `>`, and its own answers carry no mark. It asks the
 folder-trust question in every new worktree, which yardr answers, and
 keeps the folders per folder (see [herdr setup](#herdr-setup)).
@@ -2594,29 +2582,8 @@ response gives usage for a known model.
   and herdr had seen the agent start to work on it: the agent answered with
   more than a screenful, the prompt left the screen, and it is not sent a
   second time (see "How a pane is read" below). Crew members go the same
-  way, with the events on their journal. Text in the input that is not the
-  prompt is someone's: the daemon does not type the prompt after it, and
-  delivers it once the input is empty (see "Text in the input" in
-  [crew.md](crew.md); `nudge_held` is then on the bead).
-  Whatever `prompt_look` said, yardr submits its own text left in an idle
-  agent's input. On every pass the daemon reads the input of each idle
-  session and crew member that has no prompt pending. If it holds what
-  yardr typed there and nothing else (the first prompt, the prompt given at
-  a usage limit's reset, a crew member's last nudge; also the same text
-  twice over, from a second delivery into a harness that had no input yet),
-  and the agent has been idle on it for three seconds, the daemon sends
-  Enter: `session_prompt_typed`, whose `text` names which and whose
-  `reason` says that nothing was pending, with `times` when it was there
-  more than once. Enter goes three times in all, three seconds apart; then
-  `session_prompt_gave_up` has `typed: true` and the same hint. This
-  catches a look that was wrong (`shown` on a prompt that was only
-  typed) and a nudge whose Enter was lost. A nudge herdr saw stall does not
-  wait for that pass: it gets its Enter on the one that typed it (see
-  "Text in the input" in [crew.md](crew.md)). Only a `claude`, `codex`,
-  `kimi`, `copilot`, `muse`, `kiro` or `agy` pane is read for it: in any other, and in the pane of a session whose handle
-  has no `kind`, yardr cannot tell the input and sends no key. A crew
-  member's first prompt is known from `first_prompt` on its handle, so one
-  started before yardr wrote that is covered from its next start.
+  way, with the events on their journal. A stalled crew nudge has its own
+  [one-minute check](crew.md#text-in-the-input).
 - **A harness that has not drawn its screen.** herdr can report an agent
   idle while its pane still shows something else: a Codex that upgrades
   itself before it starts (`brew upgrade --cask codex` on a Mac, its

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"yardr.dev/yardr/internal/config"
 	"yardr.dev/yardr/internal/store"
 )
 
@@ -28,14 +29,11 @@ type reapOutcome struct {
 
 	// The pending prompt's pass, where the session had one: its result,
 	// whether it answered the session's trust dialog, and the prompt
-	// memory it kept (see reapClone). hasPass is false where the
-	// session had no prompt pending: ownInput's effect is kept for the
-	// apply, with the pass's memory as it always has.
+	// memory it kept (see reapClone).
 	hasPass bool
 	pass    promptPass
 	trusted bool
 	mem     reapMemory
-	own     *ownInputEffect
 
 	// tail is the end of the pane, read in the worker where the status
 	// newly turned blocked (on the pass's status snapshot), for the
@@ -59,61 +57,36 @@ type reapOutcome struct {
 type reapMemory struct {
 	promptIdle    time.Time
 	hasPromptIdle bool
-	draft         *draft
-	hasDraft      bool
 	dialog        string
 	hasDialog     bool
 	login         string
 	hasLogin      bool
-	nudge         ownNudge
-	hasNudge      bool
-	unsent        *unsent
-	hasUnsent     bool
 	lookDue       *time.Time
 }
 
 // reapClone is a Dispatcher carrying only the per-session memory the
-// worker's prompt and own-input checks read: their results come back in
-// the outcome, so the pass's maps and store are written by no worker. The
-// clone shares the dispatcher's clock, read through d.now, so a test that
-// set the clock decides the clone's time too. What neither check reads (the
-// store, the start workers, every other map) is not carried, and defaults is
-// never called on a clone.
+// worker's prompt check reads: its results come back in the outcome, so
+// the pass's maps and store are written by no worker.
 func (d *Dispatcher) reapClone(key string) *Dispatcher {
 	c := &Dispatcher{
 		Log:          d.Log,
 		Interval:     d.Interval,
 		PromptSettle: d.PromptSettle,
 		PromptWait:   d.PromptWait,
-		DraftWait:    d.DraftWait,
 		promptIdle:   map[string]time.Time{},
-		drafts:       map[string]*draft{},
 		dialogs:      map[string]string{},
 		logins:       map[string]string{},
-		nudged:       map[string]ownNudge{},
-		unsent:       map[string]*unsent{},
 	}
 	now := d.now
 	c.clock.Store(&now)
 	if since, ok := d.promptIdle[key]; ok {
 		c.promptIdle[key] = since
 	}
-	if dr := d.drafts[key]; dr != nil {
-		cp := *dr
-		c.drafts[key] = &cp
-	}
 	if dialog, ok := d.dialogs[key]; ok {
 		c.dialogs[key] = dialog
 	}
 	if line, ok := d.logins[key]; ok {
 		c.logins[key] = line
-	}
-	if nudge, ok := d.nudged[key]; ok {
-		c.nudged[key] = nudge
-	}
-	if u := d.unsent[key]; u != nil {
-		copy := *u
-		c.unsent[key] = &copy
 	}
 	return c
 }
@@ -122,11 +95,8 @@ func (d *Dispatcher) reapClone(key string) *Dispatcher {
 func (c *Dispatcher) reapMemoryFor(key string) reapMemory {
 	var m reapMemory
 	m.promptIdle, m.hasPromptIdle = c.promptIdle[key]
-	m.draft, m.hasDraft = c.drafts[key]
 	m.dialog, m.hasDialog = c.dialogs[key]
 	m.login, m.hasLogin = c.logins[key]
-	m.nudge, m.hasNudge = c.nudged[key]
-	m.unsent, m.hasUnsent = c.unsent[key]
 	m.lookDue = c.lookDue
 	return m
 }
@@ -141,11 +111,6 @@ func (d *Dispatcher) applyReapMemory(key string, m reapMemory) {
 	} else {
 		delete(d.promptIdle, key)
 	}
-	if m.hasDraft {
-		d.drafts[key] = m.draft
-	} else {
-		delete(d.drafts, key)
-	}
 	if m.hasDialog {
 		d.dialogs[key] = m.dialog
 	} else {
@@ -155,16 +120,6 @@ func (d *Dispatcher) applyReapMemory(key string, m reapMemory) {
 		d.logins[key] = m.login
 	} else {
 		delete(d.logins, key)
-	}
-	if m.hasNudge {
-		d.nudged[key] = m.nudge
-	} else {
-		delete(d.nudged, key)
-	}
-	if m.hasUnsent {
-		d.unsent[key] = m.unsent
-	} else {
-		delete(d.unsent, key)
 	}
 	if m.lookDue != nil {
 		d.lookAt(*m.lookDue)
@@ -319,7 +274,6 @@ func (d *Dispatcher) reap(ctx context.Context, groups map[string]store.Group) (m
 					trusted = pass.trusted
 				} else {
 					d.applyReapMemory(s.ID, out.mem)
-					d.applyOwnInputEffect(ctx, s.Bead, out.own)
 				}
 				if !trusted {
 					// A trust dialog answered on this pass (trusted)
@@ -391,18 +345,8 @@ func givenUp(s store.Session) bool {
 }
 
 // judgeSession asks the runner about s for one reap worker and times
-// each ask (see askLog): the status call, the pending prompt's pane
-// reads and typings where the session has a prompt pending, and the
-// pane's tail where the status newly turned blocked. It writes nothing
-// of the pass's and nothing to the store: the prompt pass runs on a
-// clone carrying only s's memory (reapClone) and its result,
-// memory, handle and timings come back in the outcome for the apply. With
-// no pending prompt, ownInputWork asks on the same clone and returns its
-// memory and deferred log and event effects.
-// prev and seen are the pass's status for s as the worker started, and
-// decide only the tail read; the apply judges the transition itself.
-// The pane cache the pass put on ctx is shared as it stands: it guards
-// its snapshots, and a worker still takes at most one of a pane.
+// each ask (see askLog): status, pending prompt pane reads/typings on a
+// per-session clone, and tail where status newly turned blocked.
 func (d *Dispatcher) judgeSession(ctx context.Context, s store.Session, r Runner, cfg map[string]any, prev string, seen bool) (out reapOutcome) {
 	ctx, log := withAskLog(ctx, d.now)
 	defer func() { out.calls = log.calls }()
@@ -428,15 +372,11 @@ func (d *Dispatcher) judgeSession(ctx context.Context, s store.Session, r Runner
 	out.alive = true
 	clone := d.reapClone(s.ID)
 	if p, ok := s.Handle[store.PendingPrompt].(string); ok {
-		// Looked at on every pass, not only of an idle agent: one that took
-		// the prompt late is working on it, and by the time it is idle again
-		// the prompt may have left what the runner reads of its pane. No
-		// counted-but-untaken bypass: a bead session has no status history
-		// in the store to rest the answer on, so a counted send stays shut.
+		if mode, _ := d.preNudgeGate(ctx); mode != gateInput {
+			clone.PreNudgeGate = config.PreNudgeGateOff // the clone has no store to read it from
+		}
 		pass := clone.pendingPrompt(ctx, r, s.ID, s.Handle, p, status, cfg, true, false, true)
 		out.pass, out.hasPass, out.trusted = pass, true, pass.trusted
-	} else {
-		_, out.own = clone.ownInputWork(ctx, r, s.ID, s.Bead, map[string]any{"session": s.ID}, s.Handle, status)
 	}
 	out.mem = clone.reapMemoryFor(s.ID)
 	if status == "blocked" && !out.trusted && (!seen || prev != "blocked") {

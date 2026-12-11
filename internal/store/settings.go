@@ -479,7 +479,7 @@ var KnownSettings = append([]Setting{
 			}
 			return nil
 		}},
-}, append(upgradeSettings, webJWTPrivilegedSessionMaxAge, yardmasterDelegation)...)
+}, append(upgradeSettings, webJWTPrivilegedSessionMaxAge, yardmasterDelegation, preNudgeGate)...)
 
 // SettingOf is the setting key names.
 func SettingOf(key string) (Setting, bool) {
@@ -511,7 +511,7 @@ func settingAsk(key string) AskClass {
 		WebJWTJWKSSetting, WebJWTHeaderSetting, WebJWTUsersSetting,
 		BackupDirSetting, HookAddrSetting, EdgeSetting, RouterAddrSetting, HostedSetting, ProviderTermsSetting, WebAddrSetting,
 		WebPagesAddrSetting, WebPagesHostSetting, BDPAddrSetting,
-		HerdrSessionSetting, AskDefaultsSetting, AskDefaultMinSetting:
+		HerdrSessionSetting, AskDefaultsSetting, AskDefaultMinSetting, PreNudgeGateSetting:
 		return Alone
 	case YardmasterSetting, HearerSetting, StyleSetting, NoteSetting, DefaultKindSetting,
 		HookPublicURLSetting,

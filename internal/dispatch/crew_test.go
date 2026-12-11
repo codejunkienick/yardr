@@ -53,33 +53,43 @@ type crewRunner struct {
 	shown           bool                // the pane shows the first prompt
 	drop            int                 // deliveries of the first prompt the agent still drops
 	blind           bool                // the pane cannot be read
+	promptBlind     bool                // prompt-arrival pane reads fail while safety checks pass
 	typed           bool                // the first prompt is in the agent's input, not submitted
+	typedAsked      []string            // the prompts PromptTyped was asked about
 	typedErr        error               // the agent's input cannot be looked in for the prompt
 	stick           int                 // deliveries of the first prompt the agent still leaves in its input
 	deaf            bool                // Enter does not submit what is in the input
 	submits         int                 // times Enter was sent
-	input           string              // what is in the agent's input, not sent
-	noInput         bool                // the harness's input cannot be told
-	open            []string            // agents whose workspace is open, in the order they started
-	busy            map[string]bool     // agents in whose workspace another agent runs now
-	closeErr        error               // a workspace cannot be closed
-	tail            string              // what the pane ends in
-	tailErr         error               // ... or why it cannot be read
-	first           string              // the first prompt a start gives, kept on the handle when set
-	atDialog        bool                // the agent is at a dialog: Nudge types nothing and says so
-	stalls          bool                // the agent starts on nothing it is typed: Nudge says so
-	took            bool                // ... though it took the text all the same
-	dialog          string              // the dialog its harness has drawn in place of its input, by its word
-	line            string              // ... and the dialog's first line
-	asks            string              // the harness answers the next text typed with this dialog, and keeps the text behind it
-	login           string              // the line of the login screen it sits at, "" for none
-	noScreen        bool                // the harness has not drawn its screen (no input mark)
-	ctxUsed         int                 // the context the session holds, when ctxOK
-	ctxWindow       int                 // the declared or reported window, 0 for the model's
-	ctxOK           bool                // ... and whether the session's kind names a source
-	ctxErr          error               // ... or the read fails
-	ctxCalls        int                 // reads of the session's context use
-	ctxStartedAt    time.Time           // the start used to match its session file
+	paneCheckErr    error               // the live pane no longer matches the handle
+	beforeSubmit    func()              // runs before the send fence checks Enter
+	cacheTyped      bool                // PromptTyped and InputLogin read the pass's pane snapshot, as the real runner does
+	cacheDialog     bool                // InputDialog reads the pass's pane snapshot too
+	editAtLogin     func()              // runs once, on the first InputLogin inside the send fence: its own safety read
+	logins          int
+	draft           bool // the agent's input holds text a person typed (InputOccupied)
+	draftErr        error
+	draftLooks      int             // times InputOccupied was asked
+	input           string          // what is in the agent's input, not sent
+	open            []string        // agents whose workspace is open, in the order they started
+	busy            map[string]bool // agents in whose workspace another agent runs now
+	closeErr        error           // a workspace cannot be closed
+	tail            string          // what the pane ends in
+	tailErr         error           // ... or why it cannot be read
+	first           string          // the first prompt a start gives, kept on the handle when set
+	atDialog        bool            // the agent is at a dialog: Nudge types nothing and says so
+	stalls          bool            // the agent starts on nothing it is typed: Nudge says so
+	took            bool            // ... though it took the text all the same
+	dialog          string          // the dialog its harness has drawn in place of its input, by its word
+	line            string          // ... and the dialog's first line
+	asks            string          // the harness answers the next text typed with this dialog, and keeps the text behind it
+	login           string          // the line of the login screen it sits at, "" for none
+	noScreen        bool            // the harness has not drawn its screen (no input mark)
+	ctxUsed         int             // the context the session holds, when ctxOK
+	ctxWindow       int             // the declared or reported window, 0 for the model's
+	ctxOK           bool            // ... and whether the session's kind names a source
+	ctxErr          error           // ... or the read fails
+	ctxCalls        int             // reads of the session's context use
+	ctxStartedAt    time.Time       // the start used to match its session file
 
 	hold    string                         // the crew member whose start waits to be let go
 	entered chan string                    // ... says so when it has entered StartCrew
@@ -106,18 +116,36 @@ func (f *crewRunner) startCalls(session string) int {
 	return f.calls[session]
 }
 
-func (f *crewRunner) InputDialog(context.Context, map[string]any) (string, string, error) {
+func (f *crewRunner) InputDialog(ctx context.Context, _ map[string]any) (string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.blind {
 		return "", "", errors.New("pane cannot be read")
 	}
+	if c := dispatch.PaneCacheFrom(ctx); f.cacheDialog && c != nil {
+		if snap, ok := c.Lookup("", 2); ok {
+			return snap, f.line, nil
+		}
+		c.Store("", f.dialog, 2)
+	}
 	return f.dialog, f.line, nil
 }
 
-func (f *crewRunner) InputLogin(context.Context, map[string]any) (string, error) {
+func (f *crewRunner) InputLogin(ctx context.Context, _ map[string]any) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.cacheTyped {
+		if c := dispatch.PaneCacheFrom(ctx); c != nil {
+			if _, ok := c.Lookup("", 1); !ok {
+				c.Store("", fmt.Sprint(f.typed), 1)
+			}
+		}
+	}
+	if f.editAtLogin != nil && dispatch.HasSendFence(ctx) {
+		if f.logins++; f.logins == 1 {
+			f.editAtLogin()
+		}
+	}
 	if f.blind {
 		return "", errors.New("pane cannot be read")
 	}
@@ -127,7 +155,7 @@ func (f *crewRunner) InputLogin(context.Context, map[string]any) (string, error)
 func (f *crewRunner) HarnessScreen(context.Context, map[string]any) (bool, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.blind {
+	if f.blind || f.promptBlind {
 		return false, false
 	}
 	return !f.noScreen, true
@@ -179,22 +207,37 @@ func (f *crewRunner) workspaces() string {
 	return strings.Join(f.open, " ")
 }
 
-func (f *crewRunner) InputText(context.Context, map[string]any) (string, bool, error) {
+func (f *crewRunner) PromptTyped(ctx context.Context, _ map[string]any, text string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.blind {
-		return "", false, errors.New("pane cannot be read")
+	f.typedAsked = append(f.typedAsked, text)
+	if c := dispatch.PaneCacheFrom(ctx); f.cacheTyped && c != nil {
+		if snap, ok := c.Lookup("", 1); ok {
+			return snap == "true", f.typedErr
+		}
+		c.Store("", fmt.Sprint(f.typed), 1)
 	}
-	return f.input, !f.noInput, nil
-}
-
-func (f *crewRunner) PromptTyped(context.Context, map[string]any, string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	return f.typed, f.typedErr
 }
 
-func (f *crewRunner) SubmitPrompt(context.Context, map[string]any) error {
+func (f *crewRunner) InputOccupied(context.Context, map[string]any) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.draftLooks++
+	return f.draft, f.draftErr
+}
+
+func (f *crewRunner) CheckNudgePane(context.Context, map[string]any) error {
+	return f.paneCheckErr
+}
+
+func (f *crewRunner) SubmitPrompt(ctx context.Context, _ map[string]any) error {
+	if f.beforeSubmit != nil {
+		f.beforeSubmit()
+	}
+	if err := dispatch.CheckSendFence(ctx); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.submits++
@@ -207,7 +250,7 @@ func (f *crewRunner) SubmitPrompt(context.Context, map[string]any) error {
 func (f *crewRunner) PromptShown(context.Context, map[string]any, string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.blind {
+	if f.blind || f.promptBlind {
 		return false, errors.New("pane cannot be read")
 	}
 	return f.shown, nil
@@ -1387,8 +1430,11 @@ type nudgeRunner struct {
 	deaf    bool // Enter does not submit what is in the input
 	submits int  // times Enter was sent
 
-	input  string // what is in the agent's input, not sent
-	dialog string // the dialog its harness has drawn in place of its input, by its word
+	stall        bool   // a delivery that sticks in the input is reported stalled (herdr's wait saw nothing)
+	beforeSubmit func() // runs as Enter is about to be sent: a person's edit
+
+	dialog   string // the dialog its harness has drawn in place of its input, by its word
+	occupied bool   // the input holds text (InputOccupied)
 
 	unconfirmed bool     // Start sent the prompt itself and took it as arrived without seeing it taken
 	blind       bool     // the pane cannot be read
@@ -1410,8 +1456,8 @@ func (r *tailCountingNudgeRunner) Tail(context.Context, map[string]any, int) (st
 	return "", nil
 }
 
-func (n *nudgeRunner) InputText(context.Context, map[string]any) (string, bool, error) {
-	return n.input, true, nil
+func (n *nudgeRunner) InputOccupied(context.Context, map[string]any) (bool, error) {
+	return n.occupied, nil
 }
 
 func (n *nudgeRunner) InputDialog(context.Context, map[string]any) (string, string, error) {
@@ -1422,7 +1468,13 @@ func (n *nudgeRunner) PromptTyped(context.Context, map[string]any, string) (bool
 	return n.typed, nil
 }
 
-func (n *nudgeRunner) SubmitPrompt(context.Context, map[string]any) error {
+func (n *nudgeRunner) SubmitPrompt(ctx context.Context, _ map[string]any) error {
+	if n.beforeSubmit != nil {
+		n.beforeSubmit()
+	}
+	if err := dispatch.CheckSendFence(ctx); err != nil {
+		return err
+	}
 	n.submits++
 	if !n.deaf {
 		n.typed, n.shown = false, true
@@ -1490,6 +1542,9 @@ func (n *nudgeRunner) Nudge(_ context.Context, _ map[string]any, text string) er
 	} else if n.stick > 0 {
 		n.stick--
 		n.typed = true
+		if n.stall {
+			return dispatch.ErrPromptStalled
+		}
 	} else {
 		n.shown = true
 	}
@@ -1861,6 +1916,31 @@ func TestPendingPromptTypedAndNotSubmittedIsSubmitted(t *testing.T) {
 	}
 }
 
+// A stalled first prompt that is still the whole input gets its Enter, but
+// the Enter is fenced: a person's edit between the look and the key is not
+// submitted.
+func TestStalledFirstPromptEnterIsFencedAgainstAnEdit(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]bool{"untouched": false, "edited before Enter": true} {
+		s, r, d, b := nudgeSetup(t)
+		ctx := context.Background()
+		r.status, r.stick, r.stall = "idle", 1, true
+		if edit {
+			r.beforeSubmit = func() { r.typed = false }
+		}
+		for range 3 {
+			must(t, d.Reconcile(ctx))
+		}
+		want := 1
+		if edit {
+			want = 0
+		}
+		if r.submits != want || len(eventKinds(t, s, b.ID, "session_prompt_typed")) != want {
+			t.Fatalf("%s: Enter sent %d times, want %d", name, r.submits, want)
+		}
+	}
+}
+
 // Found live (yardr-dfgj): a Claude session came up with its harness still
 // drawing its screen, and the yard's idle nudge went two seconds after the
 // start, through herdr while the first prompt was still unsubmitted. Both
@@ -2150,7 +2230,7 @@ func TestPendingPromptWithAnUnreadablePaneIsSentOnce(t *testing.T) {
 	t.Parallel()
 	s, f, d := crewSetup(t, store.CrewMember{})
 	ctx := context.Background()
-	f.sent, f.blind, f.drop = true, true, 1000
+	f.sent, f.promptBlind, f.drop = true, true, 1000
 	for range 4 {
 		must(t, d.Reconcile(ctx))
 	}

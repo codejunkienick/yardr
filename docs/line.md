@@ -127,12 +127,10 @@ done passes. A person moving the bead is not gated, nor is a session
 whose handle names no worktree.
 
 The telling reaches the session whatever its pane shows, unless its agent
-is stopped on a usage limit (below). Where the pane shows the prompt of
-its harness the telling is typed into it, as a crew member's nudge is
-([crew.md](crew.md#text-in-the-input)); where it shows none, or none yardr
-can read (the harness idle at a prompt herdr cannot see, a shell of its
-own, a kind whose marks are unknown), it goes through
-`herdr agent prompt`, which herdr submits itself. The `note_told` event
+is stopped on a usage limit (below). When the pane shows the harness's
+prompt, yardr types the note there once the login screen or dialog clears.
+When yardr cannot see the harness's prompt, it uses `herdr agent prompt`,
+which herdr submits itself. The `note_told` event
 says which way with `delivery` (`typed` or `agent prompt`). A telling
 neither way takes is marked untold, with why, and the yardmaster hears it:
 `note_untold` is of the class `attention`, and `yardr bead show` says

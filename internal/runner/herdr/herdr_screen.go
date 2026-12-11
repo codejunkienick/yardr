@@ -37,7 +37,7 @@ func (h *Herdr) HarnessScreen(ctx context.Context, handle map[string]any) (up, k
 	if err != nil {
 		return false, false
 	}
-	lines, _ := rowsOf(kind, strings.Split(text, "\n"), nil)
+	lines := rowsOf(kind, strings.Split(text, "\n"))
 	return slices.ContainsFunc(lines, m.begins), true
 }
 
@@ -51,26 +51,16 @@ var inputMarks = []string{"❯", "›"}
 // is a rune for each way the harness draws its input, each beginning the
 // first line of it (see agents.InputMark), and message a message it took,
 // which it echoes above the input. edge, for a kind that draws its input in
-// a box, is the side of the box: it comes before the input mark, and before
-// and after each line of the input's text, of which it is no part.
-// placeholder is the input's hint when it holds nothing, for a harness
-// that draws one in no faint style; placeholderSGR is the colours such a
-// hint is drawn in, for a harness whose hint's words are not fixed.
+// a box, is the side of the box.
 type paneMarks struct {
-	input, message, edge, placeholder string
-	placeholderSGR                    []string
+	input, message, edge string
 }
 
-// marksOf is the marks of a harness kind, and whether yardr knows them:
-// its file (harnesses/<kind>.yaml, `marks`) names the mark of its input.
-// Claude Code and Codex begin a message they took with the mark of their
-// input; Kimi Code, whose input is a box, does not, and Kiro names no mark
-// for one, whose echo is a plain paragraph. Copilot CLI draws its input two
-// ways, so its file names two marks.
+// marksOf is the marks of a harness kind, and whether yardr knows them.
 func marksOf(kind string) (paneMarks, bool) {
 	h, _ := agents.Lookup(kind)
 	m := h.Marks
-	return paneMarks{input: m.Input, message: m.Message, edge: m.Edge, placeholder: m.Placeholder, placeholderSGR: m.PlaceholderSGR}, m.Input != ""
+	return paneMarks{input: m.Input, message: m.Message, edge: m.Edge}, m.Input != ""
 }
 
 // markOf is the mark of the input that begins line, and whether one does.
@@ -128,54 +118,27 @@ func (m paneMarks) unboxed(line string) string {
 	return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, m.edge), m.edge))
 }
 
-// rowsOf is the lines of a pane of a harness of kind, each row of its
-// input's box on a line of its own; typed, the same lines without what is
-// drawn faint (see unstyled) or nil, is cut where plain is. The lines of a
-// kind that draws no box are given back as they are.
-//
-// An unwrapped read joins a row that fills the pane's width to the row
-// below it, and whether a row of the box fills it is as Kimi last drew it.
-// Found live (yardr-w9vj, Kimi Code 2.1.1, herdr 0.9.0): the row of an empty
-// input was read as one line with the bottom of its box,
-//
-//	│ >                        │  ╰──────────────────────────╯
-//
-// which left the bottom and the footer after it as the input's text, so the
-// input held text for as long as it was empty and no nudge was typed. The
-// top of the box stood on a line with the blank row above it.
-//
-// The box tells where its rows end: each is as wide as its bottom, from
-// edge to edge. A line that is no row and no rule of that width, or goes on
-// with something else, is left whole from there on.
-func rowsOf(kind string, plain, typed []string) (rows, typedRows []string) {
+// rowsOf splits unwrapped lines of a boxed harness so each row of its box is
+// its own line. Lines of a kind without a box edge are returned unchanged.
+func rowsOf(kind string, plain []string) (rows []string) {
 	m, _ := marksOf(kind)
 	edge := []rune(m.edge)
 	width := boxWidth(plain)
 	if len(edge) != 1 || width == 0 {
-		return plain, typed
+		return plain
 	}
-	for i, l := range plain {
+	for _, l := range plain {
 		rs := []rune(l)
 		cuts := rowCuts(rs, edge[0], width)
 		if len(cuts) < 2 {
 			rows = append(rows, l)
-			if typed != nil {
-				typedRows = append(typedRows, typed[i])
-			}
 			continue
-		}
-		var ts []rune
-		if typed != nil {
-			ts = []rune(typed[i])
 		}
 		for _, c := range cuts {
 			rows = append(rows, string(rs[c[0]:c[1]]))
-			if typed != nil {
-				typedRows = append(typedRows, string(ts[c[0]:c[1]]))
-			}
 		}
 	}
-	return rows, typedRows
+	return rows
 }
 
 // boxWidth is the width of the box a pane's input is drawn in, corner to
@@ -265,25 +228,7 @@ func rowCuts(line []rune, edge rune, width int) (cuts [][2]int) {
 // input yardr cannot tell from its transcript; a prompt that shows there is
 // taken as arrived, as it was before yardr told the two apart.
 func promptPlace(text, prompt, kind string) (taken, typed, bare bool) {
-	lines, _ := rowsOf(kind, strings.Split(text, "\n"), nil)
-	m, known := marksOf(kind)
-	input := -1
-	for i, l := range lines {
-		if known {
-			if m.begins(l) {
-				input = i
-			}
-			continue
-		}
-		for _, mark := range inputMarks {
-			if strings.HasPrefix(strings.TrimSpace(l), mark) {
-				input = i
-			}
-		}
-	}
-	if known && input >= 0 {
-		input = m.firstRow(lines, input)
-	}
+	lines, input, m, known := inputOf(text, kind)
 	switch {
 	case input < 0 && known:
 		return false, false, showsPrompt(text, prompt)
@@ -315,135 +260,8 @@ func promptPlace(text, prompt, kind string) (taken, typed, bare bool) {
 	return false, showsPrompt(strings.Join(in, "\n"), prompt), false
 }
 
-// InputText is what is typed in the input of the session's agent and not
-// sent: a person's unfinished message, or a prompt whose Enter was not
-// taken. A harness's placeholder is not text. known is false for a harness
-// whose input yardr cannot tell (no line with an input mark), and an error
-// says the pane could not be read; either way nothing is known about the
-// input.
-//
-// Found live (yardr-ps05): a person was typing in the yardmaster's pane when
-// the yard nudged the yardmaster. The nudge went into the same input, and its
-// Enter sent their half sentence and the nudge as one message. So what types
-// into an input looks here first.
-func (h *Herdr) InputText(ctx context.Context, handle map[string]any) (text string, known bool, err error) {
-	pane, _ := handle["pane"].(string)
-	if pane == "" {
-		return "", false, fmt.Errorf("handle has no pane")
-	}
-	styled, err := h.readPaneStyled(ctx, pane, promptScan)
-	if err != nil {
-		return "", false, err
-	}
-	kind, _ := handle[harnessKind].(string)
-	text, known = inputText(styled, kind)
-	return text, known, nil
-}
-
-// inputText finds, in a pane of a harness of kind read with its styling,
-// the text of the agent's input: what follows the mark on the pane's last
-// line that begins with one (see promptPlace), and the lines after it down
-// to the first empty line or rule, which is where Codex's and Claude Code's
-// input ends and their footer begins, as the bottom of its box is for
-// Kimi's and Grok's, whose rows are read one to a line however the read
-// joined them (see rowsOf), and the bottom of its rail is for Copilot's,
-// whose rows each begin with the mark again. ok is false for a pane with no
-// such line.
-//
-// The mark is the kind's own. Where the pane shows none of it, or the kind
-// is one yardr knows no marks for, any of inputMarks is taken for one: what
-// follows may be text the harness printed, and yardr types nothing after it
-// all the same. Kimi's question to a session that sat idle is drawn in place
-// of its box, with "❯" before the answer Enter would choose.
-//
-// Faint text (SGR 2) is left out: it is how Claude Code and Codex draw what
-// is in the input and was not typed. Read live with `herdr pane read
-// --format ansi` (herdr 0.9.0), Claude Code 2.1.288 shows `❯ ESC[2mTry "fix
-// typecheck errors"` and Codex `› ESC[2mAsk Codex to do anything`, and each
-// shows what a person typed there with no attribute at all, as Kimi Code
-// 2.1.1 does. The attribute is asked, not the wording: Claude Code's
-// placeholder is a different suggestion each time, and a person may type a
-// placeholder's very words. A kind whose hint is drawn in no faint style
-// and whose words are not fixed names its hint's colours instead
-// (harnesses/<kind>.yaml, `marks.placeholder_sgr`): text drawn in any of
-// them is left out the same way, for that kind only. Muse Code 1.4.25
-// draws its hints in 38;2;103;108;116 and 38;2;114;116;131 and what a
-// person typed in 38;2;204;211;219 (read live, 24 Nov 2026).
-func inputText(styled, kind string) (text string, ok bool) {
-	kindMarks, _ := marksOf(kind)
-	plain, typed := unstyled(styled, kindMarks.placeholderSGR)
-	plain, typed = rowsOf(kind, plain, typed)
-	input, m := inputLine(plain, kind)
-	if input < 0 {
-		return "", false
-	}
-	if m.placeholder != "" && isPlaceholder(m.unboxed(typed[input]), m.input, m.placeholder) {
-		// The input holds only the harness's gray hint (Kiro's): it
-		// reads empty, the hints under it with it.
-		return "", true
-	}
-	var lines []string
-	first, _ := m.markOf(plain[input])
-	for i := input; i < len(plain); i++ {
-		if i > input && (strings.TrimSpace(plain[i]) == "" || isRule(plain[i]) || m.edge != "" && isBottom(plain[i])) {
-			break
-		}
-		l := m.unboxed(typed[i])
-		// The rows of a rail each begin with its mark, which is no text.
-		if mark, rest, ok := agents.InputMark(m.input, l); ok && (i == input || mark == first && m.rail(first)) {
-			l = rest
-		}
-		if l = strings.TrimSpace(l); l != "" {
-			lines = append(lines, l)
-		}
-	}
-	return strings.Join(lines, "\n"), true
-}
-
-// isPlaceholder reports whether line, the first line of an input without
-// its box's edges, shows the harness's placeholder and nothing typed: the
-// mark taken off, the words match the placeholder. Kiro draws
-// its empty input's gray hint ("ask a question or describe a task", a ↵
-// after it, hints under it) in no faint style, so reads that drop faint
-// text keep it, and without this an empty input reads as one that holds
-// text. The match ignores punctuation and case: versions capitalize and
-// punctuate the hint variously ("Ask a question, or describe a task").
-// Comparing the whole hint keeps a draft that continues with those words.
-//
-// A hint wider than the pane is cut short with "..." (agy 1.5.24 in a pane
-// 61 columns wide: "Auto mode: edits & safe commands auto-approved
-// (shift+t..."), and read whole it was text someone left, so the first
-// prompt was never typed. Such a line matches by the words before the
-// "...", at least placeholderCut letters of them, which begin the hint.
-func isPlaceholder(line, mark, placeholder string) bool {
-	line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), mark))
-	norm := func(s string) string {
-		words := strings.Map(func(r rune) rune {
-			if unicode.IsLetter(r) || unicode.IsNumber(r) {
-				return unicode.ToLower(r)
-			}
-			if unicode.IsSpace(r) {
-				return ' '
-			}
-			return -1
-		}, s)
-		return strings.Join(strings.Fields(words), " ")
-	}
-	if cut, ok := strings.CutSuffix(line, "..."); ok {
-		cut = norm(cut)
-		return len(strings.ReplaceAll(cut, " ", "")) >= placeholderCut && strings.HasPrefix(norm(placeholder), cut)
-	}
-	return norm(line) == norm(placeholder)
-}
-
-// placeholderCut is how many letters of a hint a line cut short with "..."
-// must show before it is read as the hint (see isPlaceholder): fewer would
-// take a short draft that happens to begin the same way for the hint.
-const placeholderCut = 20
-
 // inputLine finds, in the lines of a pane of a harness of kind, the first
-// line of the agent's input and the marks it is read by (see inputText);
-// -1 for a pane with no such line.
+// line of the agent's input and the marks it is read by; -1 for none.
 func inputLine(plain []string, kind string) (input int, m paneMarks) {
 	m, known := marksOf(kind)
 	input = -1
@@ -481,31 +299,40 @@ func inputLine(plain []string, kind string) (input int, m paneMarks) {
 // looked for: Kimi's cache menu has three above its first answer.
 const dialogScan = 12
 
+var _ dispatch.DialogPeeker = (*Herdr)(nil)
+
+// PeekDialog names the harness dialog showing in handle's pane without sending Esc.
+func (h *Herdr) PeekDialog(ctx context.Context, handle map[string]any) (dialog, line string, err error) {
+	kind, _ := handle[harnessKind].(string)
+	if hn, _ := agents.Lookup(kind); len(hn.Dialogs) == 0 {
+		return "", "", nil
+	}
+	pane := h.livePane(ctx, handle)
+	if pane == "" {
+		return "", "", fmt.Errorf("handle has no pane")
+	}
+	text, err := h.readPane(ctx, pane, promptScan)
+	if err != nil {
+		return "", "", err
+	}
+	dialog, line = inputDialog(text, kind)
+	return dialog, line, nil
+}
+
 // InputDialog names the dialog the harness of the session's agent has
 // drawn where its input is, by the word its kind's file has for it
 // (harnesses/<kind>.yaml, `dialogs`), and gives the dialog's first line;
 // "" for a pane that shows none (dispatch.DialogReader). The pane of a
 // kind with no dialog in its file is not read.
-//
-// Found live (yardr-vsen): Kimi Code answers a message that follows a long
-// idle spell with a menu drawn in place of its input, and keeps the message
-// until the menu is answered. The menu's selected answer reads as text in
-// the input (see inputText), so nothing was typed into it, and nothing told
-// anyone that the agent sat there.
 func (h *Herdr) InputDialog(ctx context.Context, handle map[string]any) (dialog, line string, err error) {
-	kind, _ := handle[harnessKind].(string)
-	if hn, _ := agents.Lookup(kind); len(hn.Dialogs) == 0 {
-		return "", "", nil
-	}
-	pane, _ := handle["pane"].(string)
-	if pane == "" {
-		return "", "", fmt.Errorf("handle has no pane")
-	}
-	styled, err := h.readPaneStyled(ctx, pane, promptScan)
+	dialog, line, err = h.PeekDialog(ctx, handle)
 	if err != nil {
 		return "", "", err
 	}
-	dialog, line = inputDialog(styled, kind)
+	pane := h.livePane(ctx, handle)
+	if pane == "" {
+		return "", "", nil
+	}
 	// A dialog the runner cancels gets its Esc once per appearance: remember
 	// the cancel until a read sees the dialog go away, since the pane may
 	// take a pass to redraw after the key.
@@ -560,7 +387,7 @@ func (h *Herdr) InputLogin(ctx context.Context, handle map[string]any) (line str
 	if hn, _ := agents.Lookup(kind); len(hn.Login) == 0 {
 		return "", nil
 	}
-	pane, _ := handle["pane"].(string)
+	pane := h.livePane(ctx, handle)
 	if pane == "" {
 		return "", fmt.Errorf("handle has no pane")
 	}
@@ -582,12 +409,15 @@ func (h *Herdr) InputLogin(ctx context.Context, handle map[string]any) (line str
 // A kind whose file names a notice draws it above the rule over its input
 // (agy's start-up notice, harnesses/agy.yaml), so for that kind the scan
 // steps over that one rule and stops at the next.
-func inputDialog(styled, kind string) (dialog, line string) {
+func inputDialog(text, kind string) (dialog, line string) {
 	hn, _ := agents.Lookup(kind)
-	plain, _ := unstyled(styled, nil)
-	plain, _ = rowsOf(kind, plain, nil)
+	if len(hn.Dialogs) == 0 {
+		return "", ""
+	}
+	plain := strings.Split(strings.ReplaceAll(ansi.Strip(text), "\r", ""), "\n")
+	plain = rowsOf(kind, plain)
 	input, m := inputLine(plain, kind)
-	if input < 0 || len(hn.Dialogs) == 0 {
+	if input < 0 {
 		return "", ""
 	}
 	from := input
@@ -662,20 +492,8 @@ func isRule(line string) bool {
 	return line != ""
 }
 
-// unstyled splits a pane read with its styling into lines, twice: plain is
-// each line's text, and typed the same with a space for each character that
-// is drawn faint or, for a kind that names its hint's colours, in one of
-// them (hints, nil for none), so that what is cut out of one is cut out of
-// the other at the same place (see rowsOf). Every
-// escape sequence is dropped; of SGR only faint (2) and what ends it (22,
-// 0) are followed, and the foreground colour (38), which 0 and 39 end. The
-// numbers after 38, 48 and 58 are a colour's, so a 2 among them
-// (`38;2;r;g;b`, `38;5;2`) is not the attribute.
-func unstyled(styled string, hints []string) (plain, typed []string) {
-	return unstyledBy(styled, func(faint bool, fg string) bool { return faint || slices.Contains(hints, fg) })
-}
-
-// unstyledBy blanks characters in the second copy according to their style.
+// unstyledBy splits a styled pane read into plain lines and a copy whose
+// characters matching blank are replaced by spaces (used by InterruptAgent).
 func unstyledBy(styled string, blank func(faint bool, fg string) bool) (plain, typed []string) {
 	var p, t strings.Builder
 	faint := false
@@ -697,13 +515,10 @@ func unstyledBy(styled string, blank func(faint bool, fg string) bool) (plain, t
 				j++
 			}
 			if j < len(rs) && rs[j] == 'm' {
-				params := string(rs[i+2 : j])
-				faint = sgrFaint(params, faint)
-				fg = sgrFG(params, fg)
+				applySGR(string(rs[i+2:j]), &faint, &fg)
 			}
 			i = j
 		case r == 0x1b && i+1 < len(rs) && rs[i+1] == ']':
-			// An OSC (a title, a hyperlink) runs to BEL or ESC \.
 			j := i + 2
 			for j < len(rs) && rs[j] != 0x07 && !(rs[j] == 0x1b && j+1 < len(rs) && rs[j+1] == '\\') {
 				j++
@@ -713,7 +528,7 @@ func unstyledBy(styled string, blank func(faint bool, fg string) bool) (plain, t
 			}
 			i = j
 		case r == 0x1b:
-			i++ // a two-character escape
+			i++
 		default:
 			p.WriteRune(r)
 			if blank(faint, fg) {
@@ -726,99 +541,253 @@ func unstyledBy(styled string, blank func(faint bool, fg string) bool) (plain, t
 	return plain, typed
 }
 
-// sgrFaint is whether text is faint after the SGR parameters params, given
-// whether it was before.
-func sgrFaint(params string, faint bool) bool {
+func applySGR(params string, faint *bool, fg *string) {
 	if params == "" {
-		return false // ESC[m is ESC[0m
+		*faint, *fg = false, ""
+		return
 	}
 	codes := strings.Split(params, ";")
+	valid := func(ss ...string) bool {
+		for _, s := range ss {
+			if n, err := strconv.Atoi(s); err != nil || n < 0 || n > 255 {
+				return false
+			}
+		}
+		return true
+	}
 	for i := 0; i < len(codes); i++ {
-		// A colon carries a parameter's own arguments (38:2::r:g:b): only
-		// what is before it is the code.
 		code, _, _ := strings.Cut(codes[i], ":")
 		switch code {
-		case "", "0", "22":
-			faint = false
+		case "", "0":
+			*faint, *fg = false, ""
 		case "2":
-			faint = true
+			*faint = true
+		case "22":
+			*faint = false
+		case "39":
+			*fg = ""
 		case "38", "48", "58":
 			if codes[i] != code || i+1 >= len(codes) {
 				break
 			}
-			switch codes[i+1] {
-			case "5":
+			if codes[i+1] == "5" {
+				if code == "38" && i+2 < len(codes) && valid(codes[i+2]) {
+					*fg = "5"
+				}
 				i += 2
-			case "2":
+			} else if codes[i+1] == "2" {
+				if code == "38" && i+4 < len(codes) && valid(codes[i+2:i+5]...) {
+					*fg = "2"
+				}
 				i += 4
 			}
 		}
 	}
-	return faint
 }
 
-// sgrFG is the foreground colour text is drawn in after the SGR parameters
-// params, given what it was before: `38;2;r;g;b` or `38;5;n` in canonical
-// shape, "" for the default. 0 and an empty sequence draw everything as
-// default again, 39 the foreground alone; other attributes leave it. A
-// colour with numbers that are none is left as it was.
-func sgrFG(params string, fg string) string {
-	if params == "" {
-		return "" // ESC[m is ESC[0m
-	}
-	codes := strings.Split(params, ";")
-	for i := 0; i < len(codes); i++ {
-		// A colon carries a parameter's own arguments (38:2::r:g:b): only
-		// what is before it is the code.
-		code, _, _ := strings.Cut(codes[i], ":")
-		switch code {
-		case "", "0", "39":
-			fg = ""
-		case "38":
-			if codes[i] != code || i+1 >= len(codes) {
-				break
+// inputOf finds the input in a pane's text: its rows (box rows split, see
+// rowsOf), the index of the first row of the input or -1 for none, and the
+// marks the pane is read by (zero, and known false, for a kind whose marks
+// yardr does not know).
+func inputOf(text, kind string) (lines []string, input int, m paneMarks, known bool) {
+	lines = rowsOf(kind, strings.Split(text, "\n"))
+	m, known = marksOf(kind)
+	input = -1
+	for i, l := range lines {
+		if known {
+			if m.begins(l) {
+				input = i
 			}
-			switch codes[i+1] {
-			case "5":
-				if i+2 < len(codes) {
-					if n, ok := sgrNum(codes[i+2]); ok {
-						fg = fmt.Sprintf("38;5;%d", n)
-					}
-				}
-				i += 2
-			case "2":
-				if i+4 < len(codes) {
-					r, rok := sgrNum(codes[i+2])
-					g, gok := sgrNum(codes[i+3])
-					b, bok := sgrNum(codes[i+4])
-					if rok && gok && bok {
-						fg = fmt.Sprintf("38;2;%d;%d;%d", r, g, b)
-					}
-				}
-				i += 4
-			}
-		case "48", "58":
-			if codes[i] != code || i+1 >= len(codes) {
-				break
-			}
-			switch codes[i+1] {
-			case "5":
-				i += 2
-			case "2":
-				i += 4
+			continue
+		}
+		for _, mark := range inputMarks {
+			if strings.HasPrefix(strings.TrimSpace(l), mark) {
+				input = i
 			}
 		}
 	}
-	return fg
+	if known && input >= 0 {
+		input = m.firstRow(lines, input)
+	}
+	return lines, input, m, known
 }
 
-// sgrNum is s as an SGR colour number, and whether it is one.
-func sgrNum(s string) (int, bool) {
-	n, err := strconv.Atoi(s)
-	if err != nil || n < 0 || n > 255 {
-		return 0, false
+// inputIs reports whether the input of a pane holds exactly prompt: no more
+// and no less, white space apart (an agent wraps what it was typed to its
+// width). The input is its first row without the mark and the rows after it
+// down to the harness's own chrome: a rule or a box's bottom. A kind with
+// neither under its input ends it at the first blank line, and then only
+// the harness's own footer (isFooter) may follow: any other line is a
+// second paragraph that cannot be told from chrome, and is refused. Text
+// a person added or edited fails it, and so does a pane whose input is
+// not told.
+func inputIs(text, prompt, kind string) bool {
+	got, found, clean := inputBody(text, kind)
+	want := strings.Join(strings.Fields(prompt), "")
+	return found && clean && want != "" && got == want
+}
+
+// inputOccupied reports whether the input of a pane holds anything past its
+// mark: text, or a line below it that is not the harness's chrome. A pane
+// with no input drawn holds nothing. It reads no colour, so a placeholder
+// the harness draws in the input counts as text.
+func inputOccupied(text, kind string) bool {
+	got, found, clean := inputBody(text, kind)
+	return found && (!clean || got != "")
+}
+
+// inputBody is the text of the input of a pane with its white space
+// removed, found false for a pane whose input is not told. clean is false
+// when a line the harness's chrome does not explain follows the input's
+// first blank line (see isFooter); got then stops short of it.
+func inputBody(text, kind string) (got string, found, clean bool) {
+	lines, input, m, known := inputOf(text, kind)
+	if input < 0 {
+		return "", false, true
 	}
-	return n, true
+	marks, rail := m.input, false
+	if !known {
+		marks = strings.Join(inputMarks, "")
+	} else if mark, ok := m.markOf(lines[input]); ok {
+		rail = m.rail(mark)
+	}
+	end := len(lines)
+	for i := input + 1; i < len(lines); i++ {
+		if isRule(m.unboxed(lines[i])) || isBottom(lines[i]) {
+			end = i
+			break
+		}
+	}
+	bounded := end < len(lines)
+	var b strings.Builder
+	for i, l := range lines[input:end] {
+		l = m.unboxed(l)
+		if l == "" {
+			if bounded {
+				continue
+			}
+			var tail []string
+			for _, rest := range lines[input+i+1 : end] {
+				if rest = m.unboxed(rest); rest != "" {
+					tail = append(tail, rest)
+				}
+			}
+			return b.String(), true, isFooter(tail, kind)
+		}
+		if _, rest, ok := agents.InputMark(marks, l); ok && (i == 0 || rail) {
+			l = rest
+		}
+		b.WriteString(strings.Join(strings.Fields(l), ""))
+	}
+	return b.String(), true, true
+}
+
+// isFooter reports whether tail, the nonempty lines under an unboxed input
+// past its first blank line, is the harness's own footer: Codex draws its
+// status line there, alone or with its shortcut hint under it, and nothing
+// else. Any other line may be a second paragraph a person typed, even one
+// shaped like the footer, and is refused.
+func isFooter(tail []string, kind string) bool {
+	if len(tail) == 0 {
+		return true
+	}
+	if kind != "codex" {
+		return false
+	}
+	if !isStatus(tail[0]) {
+		return false
+	}
+	switch len(tail) {
+	case 1:
+		return true
+	case 2:
+		return tail[1] == "? for shortcuts"
+	default:
+		return false
+	}
+}
+
+// isStatus reports whether line is Codex's status line: its model with its
+// path or its context, each matched whole. A line with only a piece of one
+// may be a second paragraph a person typed, even one that joins words with
+// " · ".
+func isStatus(line string) bool {
+	parts := strings.Split(line, " · ")
+	if len(parts) != 2 {
+		return false
+	}
+	return isModel(parts[0]) && (isStatusPath(parts[1]) || isContext(parts[1]))
+}
+
+// isModel reports whether field is the model Codex names in its status line:
+// gpt- and its version, with its reasoning effort after it. Anything longer
+// may be a person's prose that starts with a model.
+func isModel(field string) bool {
+	words := strings.Fields(field)
+	if len(words) < 1 || len(words) > 2 {
+		return false
+	}
+	version, ok := strings.CutPrefix(strings.ToLower(words[0]), "gpt-")
+	if !ok || version == "" || version[0] < '0' || version[0] > '9' {
+		return false
+	}
+	for _, r := range version {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r == '.', r == '-':
+		default:
+			return false
+		}
+	}
+	if len(words) == 2 {
+		switch strings.ToLower(words[1]) {
+		case "low", "medium", "high", "xhigh", "max", "ultra":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// isStatusPath reports whether field is the path Codex names in its status
+// line: one token under the home or the root. Anything longer may be a
+// person's prose that starts with a path.
+func isStatusPath(field string) bool {
+	if !strings.HasPrefix(field, "~/") && !strings.HasPrefix(field, "/") {
+		return false
+	}
+	return len(strings.Fields(field)) == 1
+}
+
+// isContext reports whether field is the context Codex names in its status
+// line: its share left, or what it used. Anything longer may be a person's
+// prose that names a share.
+func isContext(field string) bool {
+	words := strings.Fields(field)
+	if len(words) == 2 {
+		return isShare(words[0]) && strings.EqualFold(words[1], "left")
+	}
+	if len(words) != 3 {
+		return false
+	}
+	if isShare(words[0]) {
+		return strings.EqualFold(words[1], "context") && strings.EqualFold(words[2], "left")
+	}
+	return strings.EqualFold(words[0], "context") && isShare(words[1]) && strings.EqualFold(words[2], "used")
+}
+
+// isShare reports whether s is a whole-number share of the context: digits
+// and a percent sign, nothing else.
+func isShare(s string) bool {
+	n, ok := strings.CutSuffix(s, "%")
+	if !ok || n == "" {
+		return false
+	}
+	for _, r := range n {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // promptLead is how much of a prompt, counted without its white space, is

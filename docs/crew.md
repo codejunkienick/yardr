@@ -468,9 +468,9 @@ member's environment. A session with no reading yet (pi writes its file at
 its first reply; Antigravity reads only its pinned conversation), or no
 unique file matching its worktree, waits for a later pass.
 At `--context-handoff` percent (60 unless set, 0
-for never), and only while the session is idle with nothing in its input, it
-nudges once: "Your context is N% of the window. Write your
-handoff when this conversation allows …". The nudge is asked once per
+for never), and only while the session is idle, it
+nudges once (a draft in the input is for the `pre_nudge_gate` check to hold): "Your
+context is N% of the window. Write your handoff when this conversation allows …". The nudge is asked once per
 session and never forced: no grace, no restart. A working session records
 its use and is not asked. `yardr crew show` prints
 the last reading (`context 63% of 200k at 22:41`), and the nudge writes a
@@ -524,44 +524,44 @@ of are not waited for: they are nudged on the first idle pass, as before.
 A restarted daemon knows of no nudge to a session, since the last may have
 been lost in the gap, and a session that just started has had none. What
 stands unread is nudged on its first idle pass, and the five minutes run from
-that nudge. A nudge said again is held like any other: by text in the input,
-a dialog, the harness's login screen, a harness stopped on an error, and a
-prompt given at a usage limit's reset that is not known to be taken (see
-[Text in the input](#text-in-the-input)). Nothing is typed and nothing is
-marked, so it stays due until the pass that finds the hold gone. It writes
-nothing to the yard, since its events are marked told already.
+that nudge. A repeated nudge can be held by a dialog, a harness login
+screen, a harness error, a prompt still pending after a usage limit resets,
+or the configured gate. The nudge stays due until a pass finds the hold
+gone. The inbox events are already marked told.
 
 ## Text in the input
 
-A nudge is typed into the crew member's pane, and so is whatever a person is
-writing there. The daemon reads the pane before it types: while the agent's
-input holds text it types nothing, and the nudge stays due until a pass
-finds the input empty. It is then written anew, so it counts the inbox as it
-is at that moment. The requests to hand off wait the same way, the one for
-context use and the one before a rotation, and the grace for the handoff
-runs from when the rotation's was typed. A context nudge has no grace and
-never restarts: the session hands off when its conversation allows, or not
-at all.
+A nudge shares the crew member's input with anyone typing in its pane.
+The `pre_nudge_gate` setting says how an automatic send looks at it. The gate
+also covers context and rotation handoffs. The grace for rotation starts when
+its handoff request is typed. A context request lets the session hand off
+when its conversation allows.
 
-- The input is what follows the pane's last line that begins with `❯`
-  (Claude Code) or `›` (Codex), down to the next empty line or rule. Kimi
-  Code's is in a box: what follows `>` after the box's left edge `│`, down
-  to the box's bottom, without the edges. A pane that does not show its own
-  kind's mark is read by the other two, and text after one holds a nudge
-  back all the same: the answer Kimi's menus mark with `❯` is not typed
-  after. A harness with none of them, and a pane herdr cannot read, are
-  nudged as before. The marks of each kind are in the table under "A first
-  prompt that gets lost" in [groups.md](groups.md).
-- A placeholder is not text. Claude Code and Codex draw theirs faint (`Try "fix
-  typecheck errors"`, `Ask Codex to do anything`) and typed text plain, and
-  that attribute is what is read, with `herdr pane read --format ansi`: not
-  the wording, which Claude Code changes from one session to the next.
-- Text that stays is never cleared and never typed after. After ten minutes
-  one `nudge_held` event on the crew member's journal says so, once per wait,
-  with the pane (`yardr events --bead <name>-journal`); the nudge is typed
-  when the text is sent or cleared. `nudge_held` is of the class
-  `attention`, so the yardmaster's inbox has it of every other crew member
-  and of a bead's session.
+- Unset (the default): one harness-neutral input check. Before an automatic
+  send is typed (a crew nudge, a pending first prompt of a crew member or a
+  bead's session, a note's nudge to a bead's session, a capacity retry or a
+  prompt at a usage limit's reset), the pane's input is read; if
+  it holds anything past the prompt mark, the send is held and tried again on
+  a later pass, and a pane that cannot be read holds too. A crew nudge reads
+  the pane anew inside the send fence, right before typing. The check
+  reads no colour and keeps no timers, so a harness that draws a placeholder
+  in its empty input (agy, Kiro, Muse) reads as holding text: set `off` or a
+  gate command for those. A nudge of its own text already sitting in the
+  input (typed before a daemon restart) is submitted with Enter behind the
+  same fence, not typed again.
+- `off`: no input check, for yards nobody types into (Telegram- or
+  mail-driven). Login screens, startup dialogs and blocking dialogs still
+  hold the send.
+- An executable path: the daemon runs the command synchronously before
+  a crew nudge instead of the input check (the other automatic sends above
+  then type with no input check, as under `off`), with session JSON on stdin
+  (`crew`, `user`, `pane`, `kind`, `unread`, `last_seq`, `yard_home`) and
+  expects `{"action":"allow"}` or `{"action":"hold","reason":"..."}` on
+  stdout (5s timeout; fails open to `allow` on error, timeout, or invalid
+  JSON, and revalidates the live target and inbox inside a send fence
+  before typing). On `hold`, one `nudge_held` event is logged per hold
+  window and the inbox stays unread. A setting that cannot be read fails
+  open the same way, with the send still fenced.
 - One short mail arrives in the nudge itself: where the session's slice
   holds exactly one unread entry, it is mail, and its line is at most 600
   characters, the nudge types `yardr: <seq> mail from <sender>: <text>` on
@@ -572,20 +572,19 @@ at all.
   and `yardr react <seq>` acknowledge the session's own slice through the
   answered seq when nothing older is unread. With older unread, or after
   answering a hook delivery, mark it by hand (`yardr inbox --ack <seq>`).
-- A dialog the harness draws in place of its input is told of at once, not
-  after ten minutes: nobody is typing there, and the agent sits until
-  someone answers. Kimi Code's question to a session that sat idle past its
-  model's cache ([groups.md](groups.md#kimi)), Claude Code's offer to
-  set auto mode up ([groups.md](groups.md#claude-code)) and Codex's offer
-  to switch models at its rate limit ([groups.md](groups.md#codex)) are
-  the ones known today. `nudge_held` then has `reason: dialog`,
-  `dialog` (the word for it, `cache_menu`, `auto_mode_setup` or
-  `rate_limit_switch`), `text` (the
-  dialog's first line) and the pane. It is raised once for a dialog,
-  however many nudges come to it while it is open, and also when the nudge
-  yardr just typed is what the harness answered with the dialog. The runner
-  answers Claude Code's auto mode offer and Codex's switch offer with Esc;
-  Kimi's menu is left for a person.
+- A dialog the harness draws in place of its input is told of at once:
+  nobody is typing there, and the agent sits until someone answers. Kimi
+  Code's question to a session that sat idle past its model's cache
+  ([groups.md](groups.md#kimi)), Claude Code's offer to set auto mode up
+  ([groups.md](groups.md#claude-code)), Codex's offer to switch models at
+  its rate limit ([groups.md](groups.md#codex)), and active startup dialogs
+  are checked independently of any draft parsing. `nudge_held` then has
+  `reason: dialog`, `dialog` (the word for it), `text` (the dialog's first
+  line) and the pane. It is raised once for a dialog, however many nudges
+  come to it while it is open, and also when the nudge yardr just typed is
+  what the harness answered with the dialog. The runner cancels Claude
+  Code's auto mode offer, Codex's switch offer, and agy's notice with Esc;
+  other dialogs are left for a person.
 - The harness's login screen, drawn in place of its input, is told of the
   same way: at once and once, with `reason: not_logged_in`, `line` (the
   line of the screen) and the pane, and the hint names the command that
@@ -616,28 +615,20 @@ at all.
   on its own model when that window resets. With no fallback named it
   waits for the reset as before, and the operator's one mail names the
   setting that would have rescued it.
-- The one text the daemon sends is its own, alone in the input because its
-  Enter was not taken: the last nudge (for two of the daemon's intervals after it was
-  typed, a minute by default: the same words there later are taken as a
-  person's), the first prompt, or
-  the prompt given at a usage limit's reset. It gets Enter once the agent
-  has been idle on it for three seconds, with `session_prompt_typed` on the
-  journal (see "A first prompt that gets lost" in [groups.md](groups.md)).
-  With a person's words before or after it, it is theirs.
 - A nudge goes out with herdr's wait, as the first prompt does: herdr
-  watches for five seconds whether the agent starts on it. A nudge it saw
-  stall, with its text in the input, gets its Enter on the pass that typed
-  it, not three seconds and a pass later. An agent at a dialog is typed
-  nothing, since the nudge's Enter would answer the dialog: the nudge stays
-  due, one `nudge_held` whose `reason` names the dialog says so, and it is
-  typed once the dialog is gone.
-- Between the read and the typing a person can still begin to write. That
-  window is one herdr call wide and not closed.
+  watches for five seconds whether the agent starts on it. An agent at a
+  dialog is typed nothing, since the nudge's Enter would answer the dialog:
+  the nudge stays due, one `nudge_held` whose `reason` names the dialog says
+  so, and it is typed once the dialog is gone.
+- If herdr reports a stalled nudge, the daemon waits one minute before
+  looking for the same text. If it is still in the input, the daemon
+  presses Enter only after checking for login screens and dialogs and
+  verifying that the pane still belongs to the agent. Unread mail remains
+  eligible for the ordinary five-minute repeat.
 
 A bead's agent gets no nudges. Its first prompt, when the daemon delivers
-it (see [groups.md](groups.md)), waits for text in the input the same way,
-for a dialog of its harness there, and for its login screen, with
-`nudge_held` on the bead.
+it (see [groups.md](groups.md)), waits for a dialog of its harness and for
+its login screen, with `nudge_held` on the bead.
 
 ## A crew member blocked at a question
 

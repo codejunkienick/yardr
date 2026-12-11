@@ -1206,9 +1206,6 @@ func TestClaudeAutoModeSetupOffer(t *testing.T) {
 	if dialog, line := inputDialog(offer, "claude"); dialog != "auto_mode_setup" || line != "Teach auto mode about your environment?" {
 		t.Fatalf("inputDialog = %q, %q; want the offer and its first line", dialog, line)
 	}
-	if text, known := inputText(offer, "claude"); !known || !strings.HasPrefix(text, "1. Yes") {
-		t.Fatalf("inputText = %q, known %v; want the selected answer read as text that holds a nudge back", text, known)
-	}
 	// Only where the input is: an agent that writes of the offer, above an
 	// input of its own, is at no dialog.
 	quoted := " ⏺ The harness asked me:\n Teach auto mode about your environment?\n" +
@@ -1273,10 +1270,6 @@ func TestHarnessDialogsKeepThePromptBehindThem(t *testing.T) {
 			taken, typed, _ := promptPlace(tc.menu, tc.prompt, tc.kind)
 			if taken || typed {
 				t.Fatalf("promptPlace = taken %v, typed %v; the prompt is behind the menu and shows nowhere", taken, typed)
-			}
-			text, known := inputText(tc.menu, tc.kind)
-			if !known || !strings.HasPrefix(text, tc.selected) {
-				t.Fatalf("inputText = %q, known %v; want selected option %q read as text", text, known, tc.selected)
 			}
 			if dialog, line := inputDialog(tc.menu, tc.kind); dialog != tc.dialog || line != tc.line {
 				t.Fatalf("inputDialog = %q, %q; want %q, %q", dialog, line, tc.dialog, tc.line)
@@ -1491,5 +1484,85 @@ esac`)}
 	}
 	if up, known := (&Herdr{}).HarnessScreen(context.Background(), map[string]any{harnessKind: "codex"}); up || known {
 		t.Errorf("a handle without a pane: up %v, known %v", up, known)
+	}
+}
+
+// Enter submits whatever is in the input, so a nudge is submitted only when
+// the input is the nudge and nothing else: text a person added to it, or cut
+// from it, is theirs. The harness's own lines under the input are not text.
+func TestInputIsExactlyThePrompt(t *testing.T) {
+	t.Parallel()
+	const prompt = "Read /tmp/brief.md and follow it."
+	wrapped := []string{"Read /tmp/br", "ief.md and follow it."}
+	for _, c := range []struct {
+		name, kind, text string
+		want             bool
+	}{
+		{"Claude, the prompt", "claude", "⏺ Done.\n────\n❯ " + prompt + "\n────\n  ? for shortcuts\n", true},
+		{"Claude, wrapped", "claude", "────\n❯ " + wrapped[0] + "\n  " + wrapped[1] + "\n────\n  ? for shortcuts\n", true},
+		{"Claude, appended to", "claude", "────\n❯ " + prompt + " and also drop the table\n────\n  ? for shortcuts\n", false},
+		{"Claude, a line appended", "claude", "────\n❯ " + prompt + "\n  drop the table\n────\n  ? for shortcuts\n", false},
+		{"Claude, prefixed", "claude", "────\n❯ please " + prompt + "\n────\n  ? for shortcuts\n", false},
+		{"Claude, cut", "claude", "────\n❯ Read /tmp/brief.md\n────\n  ? for shortcuts\n", false},
+		{"Claude, empty", "claude", "────\n❯ \n────\n  ? for shortcuts\n", false},
+		{"Claude, a second paragraph", "claude", "────\n❯ " + prompt + "\n\n  drop the table\n────\n  ? for shortcuts\n", false},
+		{"Claude, a blank line kept in the input", "claude", "────\n❯ " + prompt + "\n\n────\n  ? for shortcuts\n", true},
+		{"Grok, the prompt", "grok", grokPlain(" │ ❯ " + prompt + " │"), true},
+		{"Grok, appended to", "grok", grokPlain(" │ ❯ " + prompt + " and more │"), false},
+		{"Codex, a second paragraph", "codex", "• Done.\n\n› " + prompt + "\n\n  drop the table\n  and more\n", false},
+		{"Codex, a single-line second paragraph", "codex", "• Done.\n\n› " + prompt + "\n\n  drop the table\n", false},
+		{"Codex, a second paragraph naming shortcuts", "codex", "• Done.\n\n› " + prompt + "\n\n  Check the docs for shortcuts before continuing.\n", false},
+		{"Codex, a second paragraph joining words with a dot", "codex", "• Done.\n\n› " + prompt + "\n\n  Option A · Option B\n", false},
+		{"Codex, a dotted paragraph above the footer", "codex", "• Done.\n\n› " + prompt + "\n\n  Option A · Option B\n\n  gpt-5 · ~/work\n  ? for shortcuts\n", false},
+		{"Codex, a shortcuts paragraph above the footer", "codex", "• Done.\n\n› " + prompt + "\n\n  Check the docs for shortcuts before continuing.\n\n  gpt-5 · ~/work\n  ? for shortcuts\n", false},
+		{"Codex, a path-and-context paragraph above the footer", "codex", "• Done.\n\n› " + prompt + "\n\n  /tmp · 90% used by build artifacts\n\n  gpt-5 · ~/work\n  ? for shortcuts\n", false},
+		{"Codex, a copied status line above the footer", "codex", "• Done.\n\n› " + prompt + "\n\n  gpt-5 · ~/work\n\n  gpt-5 · ~/work\n  ? for shortcuts\n", false},
+		{"Codex, a copied shortcut hint above the footer", "codex", "• Done.\n\n› " + prompt + "\n\n  ? for shortcuts\n\n  gpt-5 · ~/work\n  ? for shortcuts\n", false},
+		{"Codex, a footer-shaped paragraph and no footer", "codex", "• Done.\n\n› " + prompt + "\n\n  /tmp · 90% used by build artifacts\n", false},
+		{"Codex, a model-and-context paragraph and no footer", "codex", "• Done.\n\n› " + prompt + "\n\n  gpt-5 · 30% fewer tokens used on this benchmark\n", false},
+		{"Codex, a model with prose and no footer", "codex", "• Done.\n\n› " + prompt + "\n\n  gpt-5 is great · 90% left\n", false},
+		{"Codex, a path with prose and no footer", "codex", "• Done.\n\n› " + prompt + "\n\n  gpt-5 · /tmp is great\n", false},
+		{"Kiro, a single-line second paragraph", "kiro", "status\n> " + prompt + "\n\ndrop the table\n", false},
+		{"Kiro, a second paragraph naming shortcuts", "kiro", "────────\ndeveloper · auto · ◔ 3%              ~/project · (main)\n\n›  " + prompt + "\n\nCheck the docs for shortcuts before continuing.\n", false},
+		{"Kiro, a second paragraph joining words with a dot", "kiro", "────────\ndeveloper · auto · ◔ 3%              ~/project · (main)\n\n›  " + prompt + "\n\nOption A · Option B\n", false},
+		{"Codex, the two-line footer", "codex", "• Done.\n\n› " + prompt + "\n\n  gpt-5 · ~/work\n  ? for shortcuts\n", true},
+		{"Codex, the prompt", "codex", "• Done.\n\n› " + prompt + "\n\n  gpt-5 · 90% left\n", true},
+		{"Codex, the prompt with effort and long context", "codex", "• Done.\n\n› " + prompt + "\n\n  gpt-5.5 high · 71% context left\n", true},
+		{"Codex, the prompt with used context", "codex", "• Done.\n\n› " + prompt + "\n\n  gpt-5 · Context 0% used\n", true},
+		{"Codex, appended to", "codex", "• Done.\n\n› " + prompt + " now\n\n  gpt-5 · 90% left\n", false},
+		{"Copilot, wrapped rail", "copilot", copilotRail(wrapped...), true},
+		{"Copilot, appended rail", "copilot", copilotRail(prompt, "and more"), false},
+	} {
+		if got := inputIs(c.text, prompt, c.kind); got != c.want {
+			t.Errorf("%s: inputIs = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The default input check (pre_nudge_gate unset) holds an automatic send
+// while the input holds anything past its mark, whoever typed it and
+// whatever it says: the harness's own lines under the input are not text.
+func TestInputOccupied(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, kind, text string
+		want             bool
+	}{
+		{"Claude, empty", "claude", "⏺ Done.\n────\n❯ \n────\n  ? for shortcuts\n", false},
+		{"Claude, text", "claude", "────\n❯ half a thought\n────\n  ? for shortcuts\n", true},
+		{"Claude, wrapped text", "claude", "────\n❯ half a\n  thought\n────\n  ? for shortcuts\n", true},
+		{"Claude, a message echoed above an empty input", "claude", "❯ earlier message\n⏺ Done.\n────\n❯ \n────\n", false},
+		{"Codex, empty over its footer", "codex", "• Done.\n\n› \n\n  gpt-5 · 90% left\n", false},
+		{"Codex, text over its footer", "codex", "• Done.\n\n› draft\n\n  gpt-5 · 90% left\n", true},
+		{"Codex, a paragraph the footer does not explain", "codex", "• Done.\n\n› \n\n  drop the table\n", true},
+		{"Grok, empty", "grok", grokPlain(" │ ❯  │"), false},
+		{"Grok, text", "grok", grokPlain(" │ ❯ draft │"), true},
+		{"no input drawn", "claude", "Starting up...\n", false},
+		{"unknown kind, text", "", "$ \n❯ draft\n", true},
+		{"unknown kind, empty", "", "$ \n❯ \n", false},
+	} {
+		if got := inputOccupied(c.text, c.kind); got != c.want {
+			t.Errorf("%s: inputOccupied = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

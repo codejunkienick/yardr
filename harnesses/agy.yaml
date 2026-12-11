@@ -106,21 +106,7 @@ trust:
   answers: ["Yes, I trust this folder"]
   cursor: ">"
 
-# agy's input is a bare line begun with >, between two rules (read live,
-# agy 1.5.14, 21 Nov 2026):
-#
-#   ────────────────────────────────────────
-#   > Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
-#   ────────────────────────────────────────
-#   ? for shortcuts                      auto · Gemini 4 Neon · medium
-#
-# An empty input shows the mode's hint in gray (SGR 90, not faint), so
-# without the `placeholder` field it would read as text someone left.
-# The hint's words depend on the mode (--mode
-# accept-edits|auto|plan); only auto's are named, the default a session
-# starts in, so in another mode an empty input reads as text someone left
-# until the hint's colour can be named instead
-# (placeholder_sgr reads 38;2 and 38;5, and SGR 90 is neither). A message
+# agy's input is a bare line begun with >, between two rules. A message
 # it took stays above with the same mark. Before its own messages agy
 # draws ┃ (a notice, with "esc to dismiss") or └ (a tip); its answers
 # carry no mark, and an unknown command is one plain line. The rest taken
@@ -128,7 +114,6 @@ trust:
 marks:
   input: ">"
   message: ">"
-  placeholder: "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
   error: "└┃⏺⎿●■•▌│✗✘⚠!"
 
 # agy draws an announcement above its input at start, until it is

@@ -114,17 +114,9 @@ type Harness struct {
 }
 
 // Marks are the marks the pane of a harness is read by. Input begins the
-// first line of its input, and Message a message it took, which it echoes
-// above the input. Edge, for a kind that draws its input in a box, is the
-// side of the box: it comes before the input mark, and before and after
-// each line of the input's text, of which it is no part. Placeholder is
-// the input's hint when it holds nothing, for a harness that draws one in
-// no faint style: while the input's first line begins with it, the input
-// reads empty. PlaceholderSGR is the colours such a hint is drawn in, for a
-// harness whose hint's words are not fixed: text drawn in any of them reads
-// as no text, as faint text does. Error is every mark the harness's TUI may draw
-// before a message of its own, taken off a line before it is read for an
-// error. Input holds a rune for each way the harness draws its input.
+// input line, Message echoes a taken message, Edge is a box side, Error is a
+// prefix taken off error lines, and Placeholder / PlaceholderSGR remain v1
+// optional fields.
 type Marks struct {
 	Input          string   `yaml:"input" json:"input,omitempty"`
 	Message        string   `yaml:"message" json:"message,omitempty"`
@@ -135,33 +127,24 @@ type Marks struct {
 	Error          string   `yaml:"error" json:"error,omitempty"`
 }
 
-// parseSGRColor is colour, a foreground colour as a harness file names it,
-// in its canonical shape: `38;2;r;g;b` or `38;5;n`. A colour yardr cannot
-// match would leave the hint it names reading as held text, so anything
-// else is refused with the file.
+// parseSGRColor normalizes a foreground colour (`38;2;r;g;b` or `38;5;n`).
 func parseSGRColor(colour string) (string, error) {
-	bad := func() (string, error) {
+	parts := strings.Split(colour, ";")
+	var nums [3]int
+	if len(parts) < 3 || parts[0] != "38" || !((parts[1] == "2" && len(parts) == 5) || (parts[1] == "5" && len(parts) == 3)) {
 		return "", fmt.Errorf("want 38;2;r;g;b or 38;5;n, each number 0 to 255")
 	}
-	parts := strings.Split(colour, ";")
-	if len(parts) < 3 || parts[0] != "38" {
-		return bad()
-	}
-	nums := make([]int, 0, len(parts)-2)
-	for _, p := range parts[2:] {
+	for i, p := range parts[2:] {
 		n, err := strconv.Atoi(p)
 		if err != nil || n < 0 || n > 255 {
-			return bad()
+			return "", fmt.Errorf("want 38;2;r;g;b or 38;5;n, each number 0 to 255")
 		}
-		nums = append(nums, n)
+		nums[i] = n
 	}
-	switch {
-	case parts[1] == "2" && len(nums) == 3:
+	if parts[1] == "2" {
 		return fmt.Sprintf("38;2;%d;%d;%d", nums[0], nums[1], nums[2]), nil
-	case parts[1] == "5" && len(nums) == 1:
-		return fmt.Sprintf("38;5;%d", nums[0]), nil
 	}
-	return bad()
+	return fmt.Sprintf("38;5;%d", nums[0]), nil
 }
 
 // Flags are the harness's own arguments yardr knows a use for. Each was

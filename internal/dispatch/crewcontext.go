@@ -82,11 +82,17 @@ func (d *Dispatcher) crewContext(ctx context.Context, runner Runner, s *memberSe
 	if !idle || threshold <= 0 || pct < threshold || s.st.ContextAskedAt != nil || s.st.RotationAskedAt != nil {
 		return false, nil
 	}
-	typed, err := d.nudge(ctx, runner, s, fmt.Sprintf(
+	typed, stopPass, err := d.crewGatedNudge(ctx, runner, s, crewNudgeContext, nil, fmt.Sprintf(
 		"Your context is %d%% of the window. Write your handoff when this conversation allows: yardr crew handoff %s - with the words on stdin: what you are doing, what is next, what to watch.",
 		pct, def.Name))
-	if err != nil || !typed {
-		return false, err // not asked yet: the reading above is still recorded
+	if err != nil {
+		return false, err
+	}
+	if stopPass {
+		return true, nil
+	}
+	if !typed {
+		return false, nil
 	}
 	return true, d.Store.MarkContextAskedFor(ctx, def.Name, s.user, pct, window)
 }
@@ -181,16 +187,20 @@ func (d *Dispatcher) recordContextOnRestart(ctx context.Context, runner Runner, 
 	}
 }
 
-// crewWorkingOver drops what a working session no longer sits at: a draft or
-// dialog remembered from an idle spell, the login mark when the runtime says
+// crewWorkingOver drops what a working session no longer sits at: a dialog
+// or gate hold remembered from an idle spell, the login mark when the runtime says
 // working (a blocked status can still be a login screen, so that mark stays),
 // and the harness marks of the idle spell. It runs whether or not this pass
 // read context, so a read that keeps failing cannot leave those marks in place.
 func (d *Dispatcher) crewWorkingOver(ctx context.Context, s *memberSession, status string) {
 	key := s.key()
-	delete(d.drafts, key) // what was in its input was sent
+	delete(d.gateHeld, key)
 	delete(d.dialogs, key)
 	if status == "working" {
+		if d.status[key] == nudgeStalled {
+			delete(d.status, key)
+			delete(d.stalledNudge, key)
+		}
 		d.markCrewLogin(ctx, s, "")
 		// The error mark of a crew session stays through its agent working,
 		// which a stopped harness does for a moment when it is typed to, to

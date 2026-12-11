@@ -32,22 +32,9 @@ trust:
 # its own, and the line it works behind ("◆ Thinking (3s · esc to
 # interrupt)"), begins with ◆. The other marks taken off an error line
 # are what any TUI may draw.
-#
-# 1.4.25 draws a hint after the mark while the input holds nothing, in one
-# of two truecolor greys, not faint, which Esc does not clear: "Start a
-# message with ! to run a shell command yourself" in 38;2;103;108;116 (a
-# scratch pane's capture) and "Tab queues or steers while a run is active"
-# in 38;2;114;116;131 (`herdr pane read --format ansi` of a working pane),
-# both read live 24 Nov 2026; 1.4.11's "Ask to monitor a running build or
-# log and get pinged on changes" was in the first grey (21 Oct 2026). The
-# hint comes and goes and its words are not fixed, so the colours are
-# named below, not the words: text drawn in either reads as no text. What
-# a person types is drawn in 38;2;204;211;219 instead (a word typed in a
-# scratch pane on 24 Nov 2026, then cleared).
 marks:
   input: "❯"
   message: "❯"
-  placeholder_sgr: ["38;2;103;108;116", "38;2;114;116;131"]
   error: "◆⏺⎿●■•▌│┃✗✘⚠!"
 
 flags:

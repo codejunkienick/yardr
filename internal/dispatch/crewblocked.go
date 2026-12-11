@@ -33,38 +33,6 @@ const crewStatusLookback = int(^uint(0) >> 1)
 // written sits near the journal's head.
 const crewTellLookback = 1000
 
-// crewDraftTell tells once on inputHeld's telling pass, when a person's
-// mail waits behind the draft. The returned line belongs to nudge_held.
-func (d *Dispatcher) crewDraftTell(ctx context.Context, runner Runner, s *memberSession, why hold) string {
-	if why.waited <= 0 {
-		return ""
-	}
-	waiting := d.mailWaiting(ctx, s)
-	if waiting.seq == 0 {
-		return ""
-	}
-	text := why.text
-	if chars := []rune(text); len(chars) > 60 {
-		text = string(chars[:60]) + "…"
-	}
-	pane, _ := s.st.Handle["pane"].(string)
-	line := fmt.Sprintf("%s's session has had text in its input for %s while %s's mail waits unread, so it is not nudged; send or clear the text in pane %s: %q",
-		s.member.Name, why.waited.Round(time.Second), waiting.from, pane, text)
-	if operator := d.operatorName(ctx); operator != "" {
-		if err := d.Store.Mail(ctx, operator, line, actor); err != nil {
-			d.Log.Warn("tell of a crew session held by its input", "crew", s.member.Name, "err", err)
-		}
-	} else {
-		d.Log.Info("crew session held by its input, no operator to mail", "crew", s.member.Name, "told", line)
-	}
-	if n, ok := runner.(Notifier); ok {
-		if err := n.Notify(ctx, "yardr: "+s.member.Name+" held by its input", line); err != nil {
-			d.Log.Warn("held input notification", "crew", s.member.Name, "err", err)
-		}
-	}
-	return line
-}
-
 // crewBlocked tells the operator of the crew session s whose agent stands
 // blocked, once per block: a blocked crew member halts the line, and a
 // pane that waits on a permission prompt waits on a person. It is called

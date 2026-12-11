@@ -663,9 +663,8 @@ func flatMailWords(s string) string {
 	return strings.ReplaceAll(store.OneLine(s), "\t", " ")
 }
 
-// crewRunning handles a healthy session: a first prompt still to
-// deliver, text of yardr's own left in its input, then rotation, then the
-// inbox.
+// crewRunning handles a live session's pending first prompt, rotation,
+// context handoff and inbox.
 func (d *Dispatcher) crewRunning(ctx context.Context, runner Runner, s *memberSession, status string, grace time.Duration) error {
 	def := s.member
 	key := s.key()
@@ -768,20 +767,20 @@ func (d *Dispatcher) crewRunning(ctx context.Context, runner Runner, s *memberSe
 		return nil
 	}
 	d.crewPromptTaken(ctx, runner, s, status)
-	if d.ownInput(ctx, runner, key, def.Journal, s.who(map[string]any{}), s.st.Handle, status) {
-		return nil // Enter went into its pane: nothing else does on this pass
-	}
 	if d.crewFallbackReturn(ctx, runner, s, status, grace) {
 		return nil
 	}
 	if maxAge := durationOr(def.MaxAge, 0); maxAge > 0 && s.st.StartedAt != nil && d.now().Sub(*s.st.StartedAt) > maxAge {
 		switch {
 		case s.st.RotationAskedAt == nil && idle:
-			typed, err := d.nudge(ctx, runner, s, fmt.Sprintf(
+			typed, stopPass, err := d.crewGatedNudge(ctx, runner, s, crewNudgeRotation, nil, fmt.Sprintf(
 				"Your session is due for rotation. Write your handoff now: yardr crew handoff %s - with the words on stdin: what you are doing, what is next, what to watch. "+
 					"yardr then starts your next session from it.", def.Name))
-			if err != nil || !typed {
-				return err // not asked yet: the grace runs from the asking
+			if err != nil {
+				return err
+			}
+			if stopPass || !typed {
+				return nil
 			}
 			return d.Store.MarkRotationAskedFor(ctx, def.Name, s.user)
 		case s.st.RotationAskedAt != nil && d.now().Sub(*s.st.RotationAskedAt) > grace:
@@ -802,7 +801,7 @@ func (d *Dispatcher) crewRunning(ctx context.Context, runner Runner, s *memberSe
 	// Idle with something unread is where a harness stopped on an error
 	// sits (harness.go), nudged already or not.
 	if err == nil && page.Total > 0 {
-		if prompted, err := d.crewReset(ctx, runner, s, page.Total, page.Last); prompted || err != nil {
+		if prompted, err := d.crewReset(ctx, runner, s, page); prompted || err != nil {
 			return err
 		}
 		d.crewHarnessError(ctx, runner, s)
@@ -810,9 +809,7 @@ func (d *Dispatcher) crewRunning(ctx context.Context, runner Runner, s *memberSe
 		d.crewHarnessOver(ctx, s, true)
 	}
 	if err != nil || page.Total == 0 || !d.crewNudgeDue(s, page) || d.crewNudgeHeld(s) {
-		// Nothing to type yet, or held for an error of its harness: text in
-		// the input holds nothing back, and a wait on it is over.
-		delete(d.drafts, key)
+		delete(d.gateHeld, key)
 		return err
 	}
 	// Mail from another yard is named with its sender, <name>@<peer>, and
@@ -866,9 +863,7 @@ func (d *Dispatcher) crewRunning(ctx context.Context, runner Runner, s *memberSe
 	if line := store.NoteFilesLine(d.Home, files); line != "" {
 		msg += "\n" + line
 	}
-	// The message is made on the pass that types it: one held back by text
-	// in the input (see inputHeld) counts the inbox anew when its turn comes.
-	return d.crewInboxNudge(ctx, runner, s, msg, page.Last)
+	return d.crewInboxNudge(ctx, runner, s, page, msg)
 }
 
 func (d *Dispatcher) crewStatus(ctx context.Context, runner Runner, s *memberSession) (string, error) {
@@ -887,42 +882,30 @@ func (d *Dispatcher) crewStatus(ctx context.Context, runner Runner, s *memberSes
 	return "idle", nil
 }
 
-// nudge types text into the session as its next prompt. typed is false
-// when it did not, because the input holds text (see inputHeld): the nudge
-// is then still due, and the caller records nothing as said. So it is while
-// a prompt given at a usage limit's reset has not shown. A runner that
-// cannot nudge has nothing to wait for.
-func (d *Dispatcher) nudge(ctx context.Context, runner Runner, s *memberSession, text string) (typed bool, err error) {
-	n, ok := runner.(Nudger)
-	if !ok {
-		return true, nil
-	}
+func (d *Dispatcher) crewNudgeInput(ctx context.Context, runner Runner, s *memberSession) (bool, error) {
 	if s.st.Handle[harnessPrompted] != nil {
-		// The prompt yardr gave at a usage limit's reset is not known to be
-		// taken: the harness may be asking something first, and a nudge's
-		// Enter would answer it (see crewPromptTaken).
-		return false, nil
+		return true, nil
 	}
 	key := s.key()
 	if held, why := d.inputHeld(ctx, runner, key, s.st.Handle); held {
-		// At the login screen, told or not: inputHeld looks for it
-		// first, so the memory is this pass's.
 		if line := d.logins[key]; line != "" {
 			d.markCrewLogin(ctx, s, line)
 		}
 		if why.tells() {
-			who := s.who(map[string]any{})
-			if told := d.crewDraftTell(ctx, runner, s, why); told != "" {
-				who["told"] = told
-			}
-			d.nudgeHeld(ctx, s.member.Journal, who, s.st.Handle, "a nudge", why)
+			d.nudgeHeld(ctx, s.member.Journal, s.who(map[string]any{}), s.st.Handle, "a nudge", why)
 		}
-		return false, nil
+		return true, nil
 	}
+	return false, nil
+}
+
+func (d *Dispatcher) typeCrewNudge(ctx context.Context, runner Runner, s *memberSession, n Nudger, kind crewNudgeKind, last uint64, text string) (typed bool, err error) {
+	key := s.key()
 	stalled, err := typeText(ctx, n, s.st.Handle, text)
+	if errors.Is(err, ErrSendFenced) {
+		return false, err
+	}
 	if errors.Is(err, ErrAgentBlocked) {
-		// At a dialog a nudge's Enter would answer: held like one behind
-		// someone's text, and said once for as long as nothing is typed.
 		if d.status[key] != nudgeAtDialog {
 			d.status[key] = nudgeAtDialog
 			data := s.who(map[string]any{"reason": "the agent is at a dialog, so a nudge is not typed there: " +
@@ -938,31 +921,25 @@ func (d *Dispatcher) nudge(ctx context.Context, runner Runner, s *memberSession,
 	if err != nil {
 		return false, err
 	}
-	// Typed: past any login screen seen before. A look that failed says
-	// nothing either way; the next look that finds it marks it again.
 	d.markCrewLogin(ctx, s, "")
-	if d.status[key] == nudgeAtDialog {
+	if d.status[key] == nudgeAtDialog || d.status[key] == nudgeStalled {
 		delete(d.status, key)
 	}
-	now := d.now()
-	d.nudged[key] = ownNudge{text: text, at: now}
-	d.stampNudge(key, now)
+	d.stampNudge(key, d.now())
 	if stalled {
-		// The runner waited for the agent to start on the nudge and saw
-		// nothing. If it is in the input, that is the text ownInput sends
-		// Enter for once it has been there for PromptSettle, on a later
-		// pass. It has been there for longer: the settle is taken as over,
-		// and ownInput looks now. An agent the runner saw neither working
-		// nor at a dialog is idle to it.
-		d.unsent[key] = &unsent{text: squash(text), since: now.Add(-d.PromptSettle)}
-		d.ownInput(ctx, runner, key, s.member.Journal, s.who(map[string]any{}), s.st.Handle, "idle")
-		// Or the harness answered the nudge with a question of its own and
-		// keeps it until that is answered (a dialog of its file, harnesses/).
-		// The nudge is typed and counts as said, so no later pass has
-		// anything to type that would find the dialog: it is told of here.
+		// herdr did not see the agent take it: the mail stays unnotified,
+		// and the pane is looked at after stallRetry (settleStalledNudge).
+		// The text is never typed a second time.
+		d.status[key] = nudgeStalled
+		if d.stalledNudge == nil {
+			d.stalledNudge = map[string]stalledNudge{}
+		}
+		d.stalledNudge[key] = stalledNudge{text: text, kind: kind, last: last}
+		d.lookAt(d.now().Add(stallRetry))
 		if _, why := d.dialogAt(ctx, runner, key, s.st.Handle); why.tells() {
 			d.nudgeHeld(ctx, s.member.Journal, s.who(map[string]any{}), s.st.Handle, "the nudge yardr typed", why)
 		}
+		return false, nil
 	}
 	return true, nil
 }

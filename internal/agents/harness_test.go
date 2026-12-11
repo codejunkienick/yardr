@@ -894,9 +894,8 @@ func TestLoadRefuses(t *testing.T) {
 	}
 }
 
-// A file names its hint's colours as SGR parameters, read in canonical
-// shape; muse's are the greys its 1.4.25 hints are drawn in, and Kiro keeps
-// its named words alone.
+// Optional placeholder_sgr entries still parse in canonical shape for v1
+// compatibility, while built-in harness files carry none.
 func TestPlaceholderSGR(t *testing.T) {
 	hs, err := loadFiles(t, map[string]string{
 		"claude.yaml": "version: 1\nlabel: x\nmarks: {input: '>', placeholder_sgr: ['38;5;007']}\n",
@@ -904,13 +903,10 @@ func TestPlaceholderSGR(t *testing.T) {
 	if err != nil || len(hs) != 1 || len(hs[0].Marks.PlaceholderSGR) != 1 || hs[0].Marks.PlaceholderSGR[0] != "38;5;7" {
 		t.Fatalf("a padded colour: %+v, %v; want [38;5;7]", hs, err)
 	}
-	muse, ok := Lookup("muse")
-	if want := []string{"38;2;103;108;116", "38;2;114;116;131"}; !ok || !slices.Equal(muse.Marks.PlaceholderSGR, want) {
-		t.Errorf("muse's placeholder_sgr: %q, %v; want %q", muse.Marks.PlaceholderSGR, ok, want)
-	}
-	kiro, _ := Lookup("kiro")
-	if len(kiro.Marks.PlaceholderSGR) != 0 {
-		t.Errorf("kiro's placeholder_sgr: %q; its named words still tell it", kiro.Marks.PlaceholderSGR)
+	for _, h := range Harnesses {
+		if len(h.Marks.PlaceholderSGR) != 0 {
+			t.Errorf("%s placeholder_sgr: %q; want none in built-in files", h.Kind, h.Marks.PlaceholderSGR)
+		}
 	}
 }
 

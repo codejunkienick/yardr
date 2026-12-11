@@ -548,9 +548,9 @@ refused the bead: [integrations.md](integrations.md#github-where-it-differs)),
 `flap_held` (a hook's thread made its bounded few beads in a day, so an
 event that would have made another was held:
 [integrations.md](integrations.md#github-where-it-differs)), `held`,
-`waited`, `nudge_held` (an agent's input holds text, a dialog of its
-harness, or its login screen, so nothing is typed there: see "Text in the
-input" in [crew.md](crew.md)), `backup_failed` (a dated copy of the
+`waited`, `nudge_held` (a harness dialog, login screen, or configured
+gate holds the nudge, as described in [crew.md](crew.md#text-in-the-input)),
+`backup_failed` (a dated copy of the
 store could not be made:
 [configuration.md](configuration.md#copies-of-the-store)), `note_untold` (a
 note neither delivery took: see "Done waits for unread notes" in

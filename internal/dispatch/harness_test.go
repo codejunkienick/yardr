@@ -1041,7 +1041,6 @@ func TestCrewMemberPaneIsReadAgainAfterANudge(t *testing.T) {
 type retryRunner struct {
 	*agentRunner
 	nudges []string
-	input  string // what is typed in the agent's input and not sent
 }
 
 func (n *retryRunner) FirstPrompt(map[string]any) string { return "Read brief.md and follow it." }
@@ -1051,12 +1050,6 @@ func (n *retryRunner) Nudge(_ context.Context, _ map[string]any, text string) er
 	defer n.mu.Unlock()
 	n.nudges = append(n.nudges, text)
 	return nil
-}
-
-func (n *retryRunner) InputText(context.Context, map[string]any) (string, bool, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.input, true, nil
 }
 
 // retrySetup is a yard with one codex session whose agent answered its
@@ -1195,12 +1188,10 @@ func TestHarnessErrorThatIsNotPromptedAgain(t *testing.T) {
 	for name, tc := range map[string]struct {
 		tail   string
 		worked bool
-		input  string
 		want   string
 	}{
 		"another reason": {tail: limited, want: dispatch.ReasonRateLimited},
 		"mid-work":       {tail: atCapacity, worked: true, want: dispatch.ReasonAtCapacity},
-		"text in input":  {tail: atCapacity, input: "wait, try the other", want: dispatch.ReasonAtCapacity},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, r, d, b, at := retrySetup(t, "› Ask Codex to do anything")
@@ -1208,7 +1199,7 @@ func TestHarnessErrorThatIsNotPromptedAgain(t *testing.T) {
 			r.show("working", "• Reading the brief")
 			must(t, d.Reconcile(ctx))
 			r.mu.Lock()
-			r.worked, r.input = tc.worked, tc.input
+			r.worked = tc.worked
 			r.mu.Unlock()
 			r.show("idle", tc.tail)
 			must(t, d.Reconcile(ctx))

@@ -930,13 +930,11 @@ func TestPromptTakenWithTheOldErrorAboveItRaisesNothing(t *testing.T) {
 	}
 }
 
-// What yardr does not prompt at the wake: a session with text in its input,
-// which is someone's, and one whose pane no longer ends in the limit. The
-// provider is not asked for either, and the wait is over.
+// The wait ends without a prompt or another provider call when the pane
+// no longer ends in the usage limit.
 func TestSessionNotPromptedAtTheReset(t *testing.T) {
 	t.Parallel()
 	for name, at := range map[string]func(r *retryRunner){
-		"text in its input":    func(r *retryRunner) { r.mu.Lock(); r.input = "wait, I am looking"; r.mu.Unlock() },
 		"the limit has left":   func(r *retryRunner) { r.show("idle", kimiIdle) },
 		"another error stands": func(r *retryRunner) { r.show("idle", " Error: [auth.login_required] Please log in.\n"+kimiIdle) },
 	} {
@@ -1052,7 +1050,7 @@ func TestCrewMemberAtItsUsageLimitIsPromptedWhenTheWindowHasReset(t *testing.T) 
 	// Codex's offer to switch models (yardr-dzjx) holds the reset prompt:
 	// the word is codex's (recognition is the runner's test), told of
 	// once with the decline, and typed nothing; answered, the prompt at
-	// the reset goes out as it does with the input empty.
+	// the reset goes out.
 	f.mu.Lock()
 	f.input, f.dialog, f.line = "1. Switch to gpt-6-luna", "rate_limit_switch", "Approaching rate limits"
 	f.mu.Unlock()
@@ -1398,4 +1396,33 @@ type sourcesUnavailable struct{ store.API }
 
 func (sourcesUnavailable) Sources(context.Context) ([]store.Source, error) {
 	return nil, errors.New("sources unavailable")
+}
+
+// Under the default pre_nudge_gate a reset prompt left in the input (a
+// stalled send, a daemon that forgot it) is submitted behind the fence, not
+// retyped; text a person edited into it holds the prompt.
+func TestCrewResetPromptLeftInTheInputIsSubmittedNotRetyped(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, mine := range map[string]bool{"exact": true, "edited": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, f, d, p, now, _ := crewAtItsLimit(t, 42*time.Minute)
+			p.say(kimiOpen)
+			*now = noon().Add(43*time.Minute + time.Second)
+			primeLimits(t, d, "kimi", "", nil)
+			f.mu.Lock()
+			f.draft, f.typed = true, mine
+			f.mu.Unlock()
+			must(t, d.Reconcile(ctx))
+			must(t, d.Reconcile(ctx))
+			want := 0
+			if mine {
+				want = 1
+			}
+			if len(f.nudges) != 1 || f.submits != want {
+				t.Fatalf("nudges %q, Enter %d times; want no retype and %d Enter", f.nudges, f.submits, want)
+			}
+		})
+	}
 }

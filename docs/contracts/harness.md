@@ -10,7 +10,7 @@ The questions the core asks of a session's program, and the keys that answer the
 
 | the core asks | the file answers with | read by |
 |---|---|---|
-| Is the agent at its prompt? | `marks`, `background` | the herdr runner's pane reading (`ScreenWatcher`, `InputReader`, `PromptWatcher`), dispatch's idle pass |
+| Is the agent at its prompt? | `marks`, `background` | the herdr runner's pane reading (`ScreenWatcher`, `PromptWatcher`), dispatch's idle pass |
 | Did it stop on an error the yard knows, and which? | `errors` (a `reason` of `store.Reasons`, `internal/store/harness.go:Reasons`) and `marks.error` | `dispatch.HarnessError` (`internal/dispatch/harness.go:HarnessError`) |
 | Which dialog is on the screen, and may the yard answer it? | `trust`, `api_key` and `onboarding` are answered; `dialogs` and `login` are told of | the herdr runner (`TrustAcceptor`, `DialogReader`, `LoginReader`), `dispatch.HarnessDialog` (`internal/dispatch/harness_dialog.go:HarnessDialog`) |
 | Which model is it using, how much context, how many tokens did it use? | `model`, `context`, `usage` | the daemon, through the herdr runner (`Modeler`, `ContextReader`, `UsageReader`) |

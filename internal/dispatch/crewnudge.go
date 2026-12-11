@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"yardr.dev/yardr/internal/store"
@@ -22,20 +23,110 @@ import (
 // time, not at the end of each turn.
 const renudgeAfter = 5 * time.Minute
 
-// crewNudgeDue reports whether the inbox of s is due a nudge on this pass,
-// page being its unread. It is when something is unread that no nudge told
-// of, and again when what the last nudge told of still stands: this daemon
-// knows of no nudge to the session (it restarted, which may have been blind
-// to the last one, or the session is a new one, whose prime showed it the
-// slice at its start) or the last was typed renudgeAfter ago. A nudge that
-// is due may still not be typed: the gates after it hold it (crewNudgeHeld,
-// and nudge for text in the input, a dialog, a login screen and a prompt
-// given at a usage limit's reset that is not known to be taken), and what is
-// not typed is not stamped, so it stays due.
+// stallRetry is how long a nudge herdr saw stall waits before the pane is
+// looked at again (settleStalledNudge).
+const stallRetry = time.Minute
+
+// nudgeStalled is a crew member's d.status after a nudge herdr saw stall.
+const nudgeStalled = "nudge stalled"
+
+// nudgeStalledHold reports whether the session of key is inside stallRetry of
+// a nudge herdr saw stall, and wakes the dispatcher when it ends.
+func (d *Dispatcher) nudgeStalledHold(key string) bool {
+	at, ok := d.nudgeAt[key]
+	if !ok || d.status[key] != nudgeStalled {
+		return false
+	}
+	due := at.Add(stallRetry)
+	if !d.now().Before(due) {
+		return false
+	}
+	d.lookAt(due)
+	return true
+}
+
+// stalledNudge is a nudge typed and not seen taken.
+type stalledNudge struct {
+	text string
+	kind crewNudgeKind
+	last uint64
+}
+
+// settleStalledNudge settles a nudge typed and not seen taken, once its
+// window has passed, without typing its text again. Text still in the input
+// is submitted with Enter when the pane still belongs to the agent and its
+// screen is ready. A nudge no longer in the input is treated as taken. A
+// runner or pane that cannot tell is let be the same way: the mail stays
+// unread and is told again by the renudgeAfter interval.
 //
-// One not due yet is asked for again at its time, so that the pass wakes
-// then: a standing unread wakes nothing of its own, since nothing is written.
+// typed is true only when the nudge the caller is about to type (kind, and
+// for the inbox the newest unread, last) is the one just settled. A stall of
+// another kind, or of older mail, is cleared and the pass stopped: what the
+// caller wanted to say is typed on the next one.
+func (d *Dispatcher) settleStalledNudge(ctx context.Context, runner Runner, s *memberSession, kind crewNudgeKind, last uint64) (typed, stopPass bool, err error) {
+	key := s.key()
+	st := d.stalledNudge[key]
+	if _, stop, err := d.submitTypedNudge(ctx, runner, s, st.text); stop || err != nil {
+		return false, true, err
+	}
+	delete(d.status, key)
+	delete(d.stalledNudge, key)
+	d.stampNudge(key, d.now())
+	if st.kind == kind && st.last == last {
+		return true, false, nil
+	}
+	return false, true, nil
+}
+
+// submitTypedNudge presses Enter when text, a nudge typed earlier, is exactly
+// the input of the pane: the pane must still belong to the agent, be idle
+// and show no dialog, checked again inside the send fence just before Enter.
+// submitted is false when the text is not in the input or the runner cannot
+// tell. stop is true when the pane is held or fenced, to be looked at again
+// after stallRetry.
+func (d *Dispatcher) submitTypedNudge(ctx context.Context, runner Runner, s *memberSession, text string) (submitted, stop bool, err error) {
+	handle := s.st.Handle
+	sub, canSubmit := runner.(PromptSubmitter)
+	paneCheck, canCheck := runner.(NudgePaneChecker)
+	if !canSubmit || !canCheck || paneCheck.CheckNudgePane(ctx, handle) != nil {
+		return false, false, nil
+	}
+	if inInput, err := sub.PromptTyped(ctx, handle, text); err != nil || !inInput {
+		return false, false, nil
+	}
+	if held, err := d.crewNudgeInput(ctx, runner, s); held || err != nil {
+		d.lookAt(d.now().Add(stallRetry))
+		return false, true, err
+	}
+	err = submitExact(ctx, runner, handle, text, func(fctx context.Context) error {
+		stat, ok := runner.(Statuser)
+		if !ok {
+			return errors.New("the runner cannot report the crew session's status")
+		}
+		done := askTimer(fctx, askStatus)
+		status, err := stat.Status(fctx, handle)
+		done()
+		if err != nil || (status != "idle" && status != "done") {
+			return errors.New("the crew session's status must be idle or done before submitting the nudge")
+		}
+		return safetyScreenBlocked(fctx, runner, handle)
+	})
+	if errors.Is(err, ErrSendFenced) {
+		d.lookAt(d.now().Add(stallRetry))
+		return false, true, nil
+	} else if err != nil {
+		return false, true, err
+	}
+	return true, false, nil
+}
+
+// crewNudgeDue reports whether the inbox of s is due a nudge on this pass,
+// page being its unread. Gates after it (crewNudgeHeld, login/dialog safety,
+// pre_nudge_gate, or an unconfirmed reset prompt) may still hold the nudge.
 func (d *Dispatcher) crewNudgeDue(s *memberSession, page *store.InboxPage) bool {
+	if d.nudgeStalledHold(s.key()) {
+		return false
+	}
 	if page.Last > s.st.Notified {
 		return true
 	}
@@ -59,18 +150,15 @@ func (d *Dispatcher) stampNudge(key string, at time.Time) {
 }
 
 // crewInboxNudge types msg, the nudge about the inbox of s whose newest
-// unread is last, and records what it said. A nudge about events no nudge
-// told of marks them told (Notified); one that says again what was told does
-// not, since the mark is where it was and a write of it would only wake the
-// pass.
-func (d *Dispatcher) crewInboxNudge(ctx context.Context, runner Runner, s *memberSession, msg string, last uint64) error {
-	typed, err := d.nudge(ctx, runner, s, msg)
+// unread is page.Last, and records what it said.
+func (d *Dispatcher) crewInboxNudge(ctx context.Context, runner Runner, s *memberSession, page *store.InboxPage, msg string) error {
+	typed, _, err := d.crewGatedNudge(ctx, runner, s, crewNudgeInbox, page, msg)
 	if err != nil || !typed {
 		return err
 	}
 	d.crewHarnessLook(s)
-	if last <= s.st.Notified {
+	if page.Last <= s.st.Notified {
 		return nil
 	}
-	return d.Store.MarkNotifiedFor(ctx, s.member.Name, s.user, last)
+	return d.Store.MarkNotifiedFor(ctx, s.member.Name, s.user, page.Last)
 }

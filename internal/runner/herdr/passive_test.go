@@ -344,3 +344,47 @@ esac`)}
 		t.Errorf("tail = %q, want %q", tail, want)
 	}
 }
+
+// A nudge sitting in the input while an earlier copy of it is still echoed
+// above is found there: PromptTyped asks the input alone.
+func TestPromptTypedFindsACopyInTheInputBesideAnEarlierEcho(t *testing.T) {
+	t.Parallel()
+	prompt := "Check your inbox."
+	pane := filepath.Join(t.TempDir(), "pane")
+	text := "❯ " + prompt + "\n⏺ Done.\n────\n❯ " + prompt + "\n────\n  ? for shortcuts\n"
+	if err := os.WriteFile(pane, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &Herdr{Bin: fakeHerdrBin(t, `case "$1 $2" in
+  "pane read") cat `+pane+` ;;
+esac`)}
+	handle := map[string]any{"pane": "p1", harnessKind: "claude"}
+	if typed, err := h.PromptTyped(context.Background(), handle, prompt); err != nil || !typed {
+		t.Fatalf("PromptTyped = %v, %v; want true with the copy in the input", typed, err)
+	}
+}
+
+// InputOccupied reads the pane anew inside a pass: text typed after the
+// pass's snapshot was taken is seen.
+func TestInputOccupiedReadsPastThePassSnapshot(t *testing.T) {
+	t.Parallel()
+	pane := filepath.Join(t.TempDir(), "pane")
+	write := func(input string) {
+		if err := os.WriteFile(pane, []byte("⏺ Done.\n────\n❯ "+input+"\n────\n  ? for shortcuts\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := &Herdr{Bin: fakeHerdrBin(t, `case "$1 $2" in
+  "pane read") cat `+pane+` ;;
+esac`)}
+	handle := map[string]any{"pane": "p1", harnessKind: "claude"}
+	ctx := dispatch.WithPaneCache(context.Background())
+	write("")
+	if occ, err := h.InputOccupied(ctx, handle); err != nil || occ {
+		t.Fatalf("empty input: InputOccupied = %v, %v", occ, err)
+	}
+	write("half a thought")
+	if occ, err := h.InputOccupied(ctx, handle); err != nil || !occ {
+		t.Fatalf("text typed after the snapshot: InputOccupied = %v, %v; want true", occ, err)
+	}
+}

@@ -1747,6 +1747,7 @@ func TestSettingRunAskClassesAreExplicit(t *testing.T) {
 		QuietLandingsSetting:     Alone,
 		DiskKeepGBSetting:        Alone,
 		PreviewIdleSetting:       Alone,
+		PreNudgeGateSetting:      Alone,
 		ProviderTermsSetting:     Alone,
 		TelemetrySetting:         Alone,
 		GeneralCardsSetting:      Alone,
