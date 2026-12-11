@@ -73,8 +73,12 @@ func TestHerdrSessionIDIndexed(t *testing.T) {
 			t.Fatalf("session = %q, %v; want \"\", nil", id, err)
 		}
 	})
-	t.Run("no index is no session", func(t *testing.T) {
+	t.Run("no index finds the launch's own conversation only", func(t *testing.T) {
 		h := &Herdr{AgentHomes: map[string]string{"agy": home(t, "", map[string]string{"own": own})}}
+		if id, err := askCrew(t, h, crew("/work/crew")); id != "own" || err != nil {
+			t.Fatalf("session = %q, %v; want own, nil", id, err)
+		}
+		h = &Herdr{AgentHomes: map[string]string{"agy": home(t, "", nil)}}
 		if id, err := askCrew(t, h, crew("/work/crew")); id != "" || err != nil {
 			t.Fatalf("session = %q, %v; want \"\", nil", id, err)
 		}
@@ -109,7 +113,7 @@ func TestHerdrSessionIDIndexed(t *testing.T) {
 	t.Run("crew verifies its launch prompt", func(t *testing.T) {
 		otherPrompt := strings.Replace(prompt, "7f3a9c1e5b2d4a68", "a-different-launch", 1)
 		other := first(launch.Add(time.Second), wrapped(otherPrompt))
-		h := &Herdr{AgentHomes: map[string]string{"agy": home(t, `{"/work/crew":"other"}`, map[string]string{"other": other, "own": own})}}
+		h := &Herdr{AgentHomes: map[string]string{"agy": home(t, `{"/work/crew":"other"}`, map[string]string{"other": other})}}
 		if id, err := askCrew(t, h, crew("/work/crew")); id != "" || err != nil {
 			t.Fatalf("another launch's conversation = %q, %v; want \"\", nil", id, err)
 		}
@@ -122,7 +126,7 @@ func TestHerdrSessionIDIndexed(t *testing.T) {
 		otherPrompt := strings.Replace(prompt, "7f3a9c1e5b2d4a68", "a-different-launch", 1)
 		other := first(launch.Add(time.Second), wrapped(otherPrompt))
 		h := &Herdr{
-			AgentHomes: map[string]string{"agy": home(t, `{"/work/crew":"other"}`, map[string]string{"other": other, "own": own})},
+			AgentHomes: map[string]string{"agy": home(t, `{"/work/crew":"other"}`, map[string]string{"other": other})},
 			Bin:        fakeHerdrBin(t, `echo '{"result":{"agent":{"agent":"agy","agent_session":{"kind":"id","value":"other"},"agent_status":"idle"}}}'`),
 		}
 		handle := crew("/work/crew")
@@ -178,6 +182,104 @@ func TestHerdrSessionIDIndexed(t *testing.T) {
 			t.Fatalf("session = %q, %v; want \"\", nil", id, err)
 		}
 	})
+	t.Run("crew finds its conversation past a sibling's index entry", func(t *testing.T) {
+		siblingPrompt := strings.Replace(prompt, "7f3a9c1e5b2d4a68", "b-sibling-launch", 1)
+		sibling := first(launch.Add(2*time.Second), wrapped(siblingPrompt))
+		h := &Herdr{AgentHomes: map[string]string{"agy": home(t, `{"/work/crew":"sibling"}`, map[string]string{"sibling": sibling, "own": own})}}
+		if id, err := askCrew(t, h, crew("/work/crew")); id != "own" || err != nil {
+			t.Fatalf("overwritten index session = %q, %v; want own, nil", id, err)
+		}
+		other := crew("/work/crew")
+		other[launchReference], other[firstPrompt] = "b-sibling-launch", siblingPrompt
+		if id, err := askCrew(t, h, other); id != "sibling" || err != nil {
+			t.Fatalf("indexed sibling session = %q, %v; want sibling, nil", id, err)
+		}
+	})
+	t.Run("scan reads past an unreadable newer transcript", func(t *testing.T) {
+		root := home(t, "", map[string]string{"own": own, "dark": own})
+		dark := filepath.Join(root, "brain", "dark", ".system_generated", "logs", "transcript.jsonl")
+		// The unreadable candidate is the newest, so the scan meets it
+		// first; the id still resolves from the older readable one.
+		if err := os.Chtimes(dark, time.Now(), time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dark, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dark, 0o600) })
+		h := &Herdr{AgentHomes: map[string]string{"agy": root}}
+		if id, err := askCrew(t, h, crew("/work/crew")); id != "own" || err != nil {
+			t.Fatalf("session = %q, %v; want own, nil", id, err)
+		}
+	})
+	t.Run("unreadable scan candidates keep their error", func(t *testing.T) {
+		root := home(t, "", map[string]string{"dark": own})
+		dark := filepath.Join(root, "brain", "dark", ".system_generated", "logs", "transcript.jsonl")
+		if err := os.Chmod(dark, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dark, 0o600) })
+		h := &Herdr{AgentHomes: map[string]string{"agy": root}}
+		if id, err := askCrew(t, h, crew("/work/crew")); id != "" || err == nil {
+			t.Fatalf("session = %q, %v; want \"\" and the read error", id, err)
+		}
+	})
+	t.Run("scan reads past an unreadable indexed sibling", func(t *testing.T) {
+		siblingPrompt := strings.Replace(prompt, "7f3a9c1e5b2d4a68", "b-sibling-launch", 1)
+		sibling := first(launch.Add(2*time.Second), wrapped(siblingPrompt))
+		root := home(t, `{"/work/crew":"sibling"}`, map[string]string{"sibling": sibling, "own": own})
+		dark := filepath.Join(root, "brain", "sibling", ".system_generated", "logs", "transcript.jsonl")
+		if err := os.Chmod(dark, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dark, 0o600) })
+		h := &Herdr{AgentHomes: map[string]string{"agy": root}}
+		// The index names the unreadable sibling; the crew's own readable
+		// transcript still binds through the launch-prompt scan.
+		if id, err := askCrew(t, h, crew("/work/crew")); id != "own" || err != nil {
+			t.Fatalf("session = %q, %v; want own, nil", id, err)
+		}
+	})
+	t.Run("unreadable indexed transcript keeps its error", func(t *testing.T) {
+		otherPrompt := strings.Replace(prompt, "7f3a9c1e5b2d4a68", "a-different-launch", 1)
+		other := first(launch.Add(time.Second), wrapped(otherPrompt))
+		root := home(t, `{"/work/crew":"dark"}`, map[string]string{"dark": own, "other": other})
+		dark := filepath.Join(root, "brain", "dark", ".system_generated", "logs", "transcript.jsonl")
+		if err := os.Chmod(dark, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dark, 0o600) })
+		h := &Herdr{AgentHomes: map[string]string{"agy": root}}
+		// The scan runs past the unreadable indexed transcript and binds
+		// nothing, so the read error stands.
+		if id, err := askCrew(t, h, crew("/work/crew")); id != "" || err == nil {
+			t.Fatalf("session = %q, %v; want \"\" and the read error", id, err)
+		}
+	})
+	t.Run("scan never binds an earlier or another launch's conversation", func(t *testing.T) {
+		old := first(launch.Add(-time.Second), wrapped(prompt))
+		otherPrompt := strings.Replace(prompt, "7f3a9c1e5b2d4a68", "a-different-launch", 1)
+		other := first(launch.Add(time.Second), wrapped(otherPrompt))
+		h := &Herdr{AgentHomes: map[string]string{"agy": home(t, `{"/work/crew":"other"}`, map[string]string{"old": old, "other": other})}}
+		if id, err := askCrew(t, h, crew("/work/crew")); id != "" || err != nil {
+			t.Fatalf("session = %q, %v; want \"\", nil", id, err)
+		}
+	})
+	t.Run("scan skips a transcript whose id holds glob characters", func(t *testing.T) {
+		// A hostile directory name would bind an id the context reader
+		// refuses; the scan skips it for the valid sibling instead.
+		hostile := "a*b?c[d"
+		root := home(t, "", map[string]string{"own": own, hostile: own})
+		dark := filepath.Join(root, "brain", hostile, ".system_generated", "logs", "transcript.jsonl")
+		// The hostile candidate is the newest, so the scan meets it first.
+		if err := os.Chtimes(dark, time.Now(), time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		h := &Herdr{AgentHomes: map[string]string{"agy": root}}
+		if id, err := askCrew(t, h, crew("/work/crew")); id != "own" || err != nil {
+			t.Fatalf("session = %q, %v; want own, nil", id, err)
+		}
+	})
 	t.Run("crew resolves the pane's home", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir()) // the daemon's home holds no index
 		pane := t.TempDir()
@@ -192,6 +294,42 @@ func TestHerdrSessionIDIndexed(t *testing.T) {
 			t.Fatalf("unrecorded home session = %q, %v; want \"\", nil", id, err)
 		}
 	})
+}
+
+// sessionIDIn reads what stands where the glob has {session}: a whole
+// segment, or inside one with a prefix or suffix, as the harness check
+// allows. Nothing plain there, or another shape, names no id.
+func TestSessionIDIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		glob, path, want string
+		ok               bool
+	}{
+		{"brain/{session}/.system_generated/logs/transcript.jsonl", "/h/brain/abc/.system_generated/logs/transcript.jsonl", "abc", true},
+		{"s/{session}.jsonl", "/h/s/abc.jsonl", "abc", true},
+		{"s/x-{session}.jsonl", "/h/s/x-abc.jsonl", "abc", true},
+		{"s/{session}-x.jsonl", "/h/s/abc-x.jsonl", "abc", true},
+		{"{session}", "/h/abc", "abc", true},
+		{"s/{session}.jsonl", "/h/s/.jsonl", "", false},
+		{"s/x-{session}", "/h/s/x-", "", false},
+		{"s/x{session}y", "/h/s/x..y", "", false},
+		{"s/{session}.jsonl", "/h/s/..jsonl", "", false},
+		{"{session}", "/h/..", "", false},
+		{"s/{session}.jsonl", "/h/s/a*b.jsonl", "", false},
+		{"s/{session}.jsonl", "/h/s/a?b.jsonl", "", false},
+		{"s/{session}.jsonl", "/h/s/a[b.jsonl", "", false},
+		{"{session}", "/h/a*b?c[d", "", false},
+		{"{session}", "/h/a\\b", "", false},
+		{"s/{session}.jsonl", "/h/s/abc.txt", "", false},
+		{"s/x-{session}.jsonl", "/h/s/y-abc.jsonl", "", false},
+		{"s/{session}.jsonl", "/h/s/deep/abc.jsonl", "", false},
+		{"s/{session}.jsonl", "/elsewhere/s/abc.jsonl", "", false},
+		{"s/other.jsonl", "/h/s/other.jsonl", "", false},
+	} {
+		if got, ok := sessionIDIn(tc.glob, "/h", tc.path); got != tc.want || ok != tc.ok {
+			t.Errorf("sessionIDIn(%q, %q) = %q, %v; want %q, %v", tc.glob, tc.path, got, ok, tc.want, tc.ok)
+		}
+	}
 }
 
 // A recorded pane HOME is the prefix of a session-file glob: absolute and

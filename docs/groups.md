@@ -2434,8 +2434,11 @@ are exact directory paths, and pins it on the session's handle when the
 conversation's transcript began at or after the session's launch, floored to
 the second. The directory can hold other panes' conversations,
 so the pin also needs that launch's first prompt in the transcript's first
-`USER_INPUT`. A pinned id never changes, and context reads only the pinned
-transcript; an unpinned session has no reading.
+`USER_INPUT`. A sibling crew in the same directory can overwrite the entry
+with its own conversation; yardr then falls back to scanning the transcripts
+for the launch's first prompt and a start at or after the launch. A pinned
+id never changes, and context reads only the pinned transcript; an unpinned
+session has no reading.
 
 Its sessions live in a database yardr does not read
 (`~/.gemini/antigravity-cli/conversations/*.db`), so no `model_reported`
