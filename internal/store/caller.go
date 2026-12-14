@@ -297,6 +297,12 @@ func (k CallerKind) String() string {
 	return "the yard's own process"
 }
 
+// PaneAuthor resolves who would make a write from this caller's pane.
+func (s *Store) PaneAuthor(ctx context.Context, actor string) (author string, err error) {
+	err = s.read(func(tx *bolt.Tx) (e error) { author, e = paneAuthor(tx, callerOf(ctx), actor); return e })
+	return author, err
+}
+
 // CallerOf is the kind of caller ctx carries (WithCaller, WithSession).
 // The daemon is asked first, since its process is in no pane; then a
 // bead's session, as paneAuthor asks, so a session's agent is never taken

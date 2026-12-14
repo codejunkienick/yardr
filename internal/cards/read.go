@@ -30,7 +30,11 @@ type reader struct {
 func (s Source) reader(ctx context.Context, actor, viewer string) (*reader, error) {
 	r := &reader{Source: s, ctx: ctx, actor: actor, viewer: viewer, device: s.Device != nil && s.Device(ctx),
 		views: map[string]*store.BeadView{}, stored: map[string]map[uint64]store.Ask{}, allows: map[string]error{}}
-	if u, err := s.Store.GetUser(ctx, actor); err == nil {
+	author, err := s.Store.PaneAuthor(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	if u, err := s.Store.GetUser(ctx, author); err == nil {
 		r.operator = u.IsOperator()
 	}
 	if r.device && !r.operator {

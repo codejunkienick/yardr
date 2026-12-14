@@ -2,14 +2,45 @@ package cards_test
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"yardr.dev/yardr/internal/cards"
+	"yardr.dev/yardr/internal/peer"
 	"yardr.dev/yardr/internal/store"
 	"yardr.dev/yardr/internal/storetest"
 )
+
+func TestOperatorCardReadsFollowThePaneAuthor(t *testing.T) {
+	_, st := storetest.NewOwned(t)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := st.AddUser(ctx, "jo", "jo")
+	must(err)
+	must(st.SetSetting(ctx, store.OperatorSetting, "jo", "jo"))
+	_, err = st.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "herdr"}, "jo")
+	must(err)
+	pid := os.Getpid()
+	p, err := peer.Describe(pid)
+	must(err)
+	must(st.CrewStarted(ctx, "yardmaster", map[string]any{"shell_pid": pid, "shell_start": p.Start}))
+
+	src := cards.Source{Store: st, Device: func(context.Context) bool { return true }}
+	if _, err := src.Cards(ctx, "jo", "open", []string{"ask"}, 0, "jo", "jo"); err != nil {
+		t.Fatalf("operator's Cards = %v", err)
+	}
+	if _, err := src.Cards(store.WithCaller(ctx, pid), "jo", "open", []string{"ask"}, 0, "jo", "jo"); err == nil || !strings.Contains(err.Error(), "operator's device") {
+		t.Fatalf("Cards from the crew pane = %v, want operator-device refusal", err)
+	}
+}
 
 // An ask decided between the queue's read and its own stands in the open
 // list no more: each card a list holds is in the state the list was asked

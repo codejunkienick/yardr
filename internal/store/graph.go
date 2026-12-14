@@ -831,16 +831,10 @@ type Note struct {
 	Ref string `json:"ref,omitempty"`
 }
 
-// paneAuthor is the actor a write by actor is recorded as: the session's
-// actor when the call comes from a bead session's pane, the crew
-// member's name when it comes from a crew pane, whatever actor says
-// (--actor, $YARDR_ACTOR). The pane is told by the store's own records
-// (paneSession, paneCrew), as a move is checked (see Expect): an agent
-// cannot write, move, ask or answer as the operator or the yardmaster by
-// naming them. A call from no pane (a person's terminal), and one from a
-// pane whose actor the store cannot tell, keeps the actor as given. Every
-// write that records who did it resolves its actor through here, once,
-// before any other use of it.
+// paneAuthor keeps a caller in a known pane from writing as the operator
+// by recording the session's actor or crew member instead of a given name.
+// When the store cannot identify a pane's author, it keeps the given name.
+// A write resolves its author here before it uses the name.
 func paneAuthor(tx *bolt.Tx, pid int, actor string) (string, error) {
 	author, _, err := paneAuthorSession(tx, pid, actor)
 	return author, err
