@@ -19,6 +19,13 @@ import (
 // group is killed again: time for a child that was being forked to be there.
 const commandKillAgain = 50 * time.Millisecond
 
+// commandWaitDelay is how long cmd.Wait gives the I/O goroutines after the
+// command exits or is killed before closing their pipes. One second expires
+// under heavy CPU load before Go schedules the pipe-copy goroutines of a
+// cleanly exited command; ten seconds still bounds a child that escaped the
+// group and held stdout or stderr open.
+const commandWaitDelay = 10 * time.Second
+
 // Command is a program the operator named in a setting, which the yard runs
 // for what it prints: a crew member's env_command, the command of a source
 // that says a subscription's limits. It is run without a shell, its stdin
@@ -42,10 +49,11 @@ type Command struct {
 	Timeout time.Duration
 	Max     int
 
-	// describe and kill are a fake process table and kill for tests; nil
-	// uses the real ones (see peer.Describe and syscall.Kill).
-	describe func(pid int) (peer.Stat, error)
-	kill     func(pid int, sig syscall.Signal) error
+	// describe, kill and waitDelay are hooks for tests; zero uses the real
+	// ones (peer.Describe, syscall.Kill, commandWaitDelay).
+	describe  func(pid int) (peer.Stat, error)
+	kill      func(pid int, sig syscall.Signal) error
+	waitDelay time.Duration
 }
 
 // Output runs the command and returns what it printed on stdout. An error
@@ -193,7 +201,7 @@ func (c Command) run(ctx context.Context, stdout, stderr io.Writer) (string, err
 		kill()
 		return err
 	}
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = c.effectiveWaitDelay()
 	// Start and Wait, not Run, so the leader's start time is read while
 	// it runs.
 	if serr := cmd.Start(); serr != nil {
@@ -229,6 +237,15 @@ func groupState(pgid int) string {
 		each = []string{"no process"}
 	}
 	return "; its group at the timeout: " + strings.Join(each, ", ")
+}
+
+// effectiveWaitDelay is the WaitDelay cmd.Wait uses: waitDelay when a test
+// sets one, else commandWaitDelay.
+func (c Command) effectiveWaitDelay() time.Duration {
+	if c.waitDelay > 0 {
+		return c.waitDelay
+	}
+	return commandWaitDelay
 }
 
 // statOf reads what the OS says of the process pid, from the fake table

@@ -337,12 +337,17 @@ pid=$!
 # default and one that has takes it as its own trap; its timer, forked holding
 # the watcher's traps, with KILL. Chrome is stopped with TERM and then, after
 # the grace, KILL, which a TERM dropped in the same way does not outlast.
-( timer=
+( # Track the last reaped background PID (starting with Chrome's $pid, which
+  # the subshell inherits in $!) rather than saving $! into a variable after
+  # sleep &: a USR1 arriving between `sleep ... &` and `timer=$!` runs the
+  # trap before the assignment and would otherwise leave sleep alive.
+  reaped=$pid
   # Invoked by the subshell's TERM/INT/HUP/USR1 trap below, not by name.
   # shellcheck disable=SC2329
   stop_timer() {
     trap - TERM INT HUP USR1
-    if [ -n "$timer" ]; then
+    timer=${!:-}
+    if [ -n "$timer" ] && [ "$timer" != "$reaped" ]; then
       # KILL ends the timer whether it has exec'd sleep yet or is still a
       # copy of this subshell with its traps, and a sleep has nothing to
       # clean up.
@@ -353,15 +358,13 @@ pid=$!
   }
   trap 'stop_timer' TERM INT HUP USR1
   sleep "$SHOT_TIMEOUT" &
-  timer=$!
-  wait "$timer"
-  timer=
+  wait "$!"
+  reaped=$!
   touch "$prof/timedout"
   kill -TERM "$pid" 2>/dev/null
   sleep 5 &
-  timer=$!
-  wait "$timer"
-  timer=
+  wait "$!"
+  reaped=$!
   kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
 watcher=$!
 wait "$pid"

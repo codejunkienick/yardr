@@ -2344,8 +2344,8 @@ func TestBeadAskRunSourceAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"its limits command [aiquokka, {provider}, --json] says what the subscription of agy as agy, claude as claude, codex as codex, copilot as copilot, grok as grok, kimi as kimi, muse as muse still carries.",
-		"command file aiquokka: [aiquokka, {provider}, --json] (limits.command",
+		"its limits command [aiquokka, {provider}, --no-refresh, --json] says what the subscription of agy as agy, claude as claude, codex as codex, copilot as copilot, grok as grok, kimi as kimi, muse as muse still carries.",
+		"command file aiquokka: [aiquokka, {provider}, --no-refresh, --json] (limits.command",
 	} {
 		if !strings.Contains(shown, want) {
 			t.Errorf("prime lacks %q:\n%s", want, shown)

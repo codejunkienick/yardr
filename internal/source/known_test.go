@@ -74,8 +74,8 @@ func TestKnownAiquokka(t *testing.T) {
 		t.Errorf("kinds = %v, want %v", d.Limits.Kinds, wantKinds)
 	}
 	if cs := d.Commands(); len(cs) != 1 || cs[0].Key != "limits.command" ||
-		strings.Join(cs[0].Argv, " ") != "aiquokka {provider} --json" {
-		t.Errorf("commands = %+v, want limits.command aiquokka {provider} --json", cs)
+		strings.Join(cs[0].Argv, " ") != "aiquokka {provider} --no-refresh --json" {
+		t.Errorf("commands = %+v, want limits.command aiquokka {provider} --no-refresh --json", cs)
 	}
 	shim, err := fs.ReadFile(files, "aiquokka")
 	if err != nil {

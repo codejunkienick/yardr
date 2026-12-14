@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os/exec"
 	"runtime"
 	"strings"
 	"syscall"
@@ -141,6 +142,29 @@ func TestCommandTimeout(t *testing.T) {
 					t.Fatalf("err = %v, want %q", err, tc.want)
 				}
 			})
+		}
+	})
+}
+
+func TestCommandWaitDelay(t *testing.T) {
+	t.Run("default leaves room for loaded I/O goroutines", func(t *testing.T) {
+		if got := (Command{}).effectiveWaitDelay(); got != 10*time.Second {
+			t.Fatalf("effectiveWaitDelay() = %s, want 10s", got)
+		}
+	})
+
+	t.Run("bounds a child that keeps stdout open after exit", func(t *testing.T) {
+		c := Command{
+			What:      "test command",
+			Argv:      []string{"sh", "-c", "sleep 0.2 &"},
+			Dir:       t.TempDir(),
+			Timeout:   5 * time.Second,
+			Max:       1024,
+			waitDelay: 50 * time.Millisecond,
+		}
+		_, err := c.Output(context.Background())
+		if !errors.Is(err, exec.ErrWaitDelay) {
+			t.Fatalf("err = %v, want %v", err, exec.ErrWaitDelay)
 		}
 	})
 }

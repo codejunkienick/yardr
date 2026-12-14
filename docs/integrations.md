@@ -567,11 +567,12 @@ carries it, so it is added by its name, with no file to hand:
 # yard's machine carries on PATH; the binary is the person's to install
 # (yardr docs integrations). It names no login of its own: the command runs
 # with the asking group's env, so a group on its own login gates on its own
-# windows.
+# windows. --no-refresh keeps a background read from renewing a stored login
+# while an agent's harness is using it.
 name: aiquokka
 about: Usage limits of the subscriptions the agents' CLIs are logged in to (github.com/McKean/aiquokka).
 limits:
-  command: [aiquokka, "{provider}", --json]
+  command: [aiquokka, "{provider}", --no-refresh, --json]
   kinds:              # harness kind -> the provider's own name for it
     agy: agy
     claude: claude
@@ -620,7 +621,7 @@ source reads nothing until it is:
    <ask> --approve`. A source
    named aiquokka that the yard already has is replaced by the `source add`
    card, which shows each changed key whole, old and new
-   ([chat.md](chat.md#questions-for-you)). The file lists five kinds, and `yardr source
+   ([chat.md](chat.md#questions-for-you)). The file lists seven kinds, and `yardr source
    check aiquokka` fails for one whose CLI is not logged in on this machine,
    which only means that kind is not read. To read fewer, delete their lines
    under `kinds` in a copy of the file (the command file goes beside it) and
@@ -745,11 +746,11 @@ they have no answer, and `source check` fails for them.
   machine, the operator's: a group whose env gives its harness another account
   is not described by it, nor is a crew member on another login.
 - **When it is asked.** A provider is slow next to everything else here,
-  may itself be bounded in how often it answers, and may renew a stored
-  login as it reads one (aiquokka does, and writes the new one back where
-  the CLI keeps it, which is why 30 seconds are never cut short). So the
-  command is run in seven places and no other. Three are **a person
-  asking**: once per provider by `yardr limits`, once per listed kind by
+  may itself be bounded in how often it answers, and a limits command may
+  renew a stored login as it reads one, which is why 30 seconds are never
+  cut short. The bundled aiquokka command passes `--no-refresh` to keep
+  reads from renewing logins. The command is run in seven places. Three are
+  **a person asking**: once per provider by `yardr limits`, once per listed kind by
   `yardr source check <name>`, and once per provider in use by `yardr doctor
   --try`; none of them remembers an answer. The fourth is the daemon, **when a
   harness has stopped on a usage limit**: while it raises a
