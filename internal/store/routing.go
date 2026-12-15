@@ -522,6 +522,9 @@ type RouteChoice struct {
 type PassedGroup struct {
 	Group  string `json:"group"`
 	Reason string `json:"reason"`
+	// Machine says every window that failed is the machine source's, a load
+	// that passes by itself rather than a provider's limit.
+	Machine bool `json:"machine,omitempty"`
 	// ResetsAt is the earliest reset among the windows that failed, where
 	// the provider said one.
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
@@ -615,7 +618,7 @@ func (r Route) ChooseAt(now time.Time, quota func(group, source string) Quota, m
 		if model != nil {
 			m = model(g.Name)
 		}
-		failed, unknown, held, resets := judge(now, limits, get, m)
+		failed, unknown, held, resets, machine := judge(now, limits, get, m)
 		if len(failed) == 0 {
 			c.Group, c.Held = g.Name, held
 			if len(unknown) > 0 {
@@ -623,108 +626,9 @@ func (r Route) ChooseAt(now time.Time, quota func(group, source string) Quota, m
 			}
 			return c
 		}
-		c.Passed = append(c.Passed, PassedGroup{Group: g.Name, Reason: strings.Join(failed, "; "), ResetsAt: resets})
+		c.Passed = append(c.Passed, PassedGroup{Group: g.Name, Reason: strings.Join(failed, "; "), Machine: machine, ResetsAt: resets})
 	}
 	return c
-}
-
-// judge compares the windows with limits: the comparisons that failed,
-// those that could not be shown and hold all the same, the windows held
-// for their reset, and the earliest reset among the windows that failed.
-// now is what a reset is measured from; a source nothing is known of is
-// said once. model is the bead's model in the group, "" where none is.
-func judge(now time.Time, limits []QuotaLimit, quota func(source string) Quota, model string) (failed, unknown, held []string, resets *time.Time) {
-	said := map[string]bool{}
-	// cannotShown files a comparison that cannot be shown: a failure,
-	// or unknown where the group holds all the same (no condition, or
-	// an answer still on its way, Quota.Pending).
-	cannotShown := func(l QuotaLimit, q Quota, note string) {
-		if l.Implicit || q.Pending {
-			unknown = append(unknown, note)
-		} else {
-			failed = append(failed, note)
-		}
-	}
-	for _, l := range limits {
-		q := quota(l.Source)
-		// With nothing known, the windows last known (Quota.LastKnown) are
-		// all there is to read, as a fresh window is: they answer as one
-		// does, and a comparison they do not answer cannot be shown.
-		windows, lastKnown := q.Windows, q.Unknown != ""
-		if lastKnown {
-			windows = q.LastKnown
-		}
-		whose := "its provider's"
-		if q.Provider != "" {
-			whose = q.Provider + "'s"
-		}
-		seen := false
-		for _, w := range windows {
-			if l.Label != "" && w.Label != l.Label {
-				continue
-			}
-			// The comparison no route wrote reads the windows every model
-			// draws from, and the bead's own model's alone: a session
-			// started into either stops on the limit at once. A window for
-			// another model, or for one where none is known, is left out,
-			// as before the choice knew the model. A condition that names
-			// the window, or every window, asked for it.
-			if l.Implicit && w.Model != "" && w.Model != model {
-				continue
-			}
-			seen = true
-			if w.UsedPercent == nil {
-				cannotShown(l, q, fmt.Sprintf("%s report does not say how far the %s window is used", whose, w.Label))
-				continue
-			}
-			under, want := l.Under, percent(l.Under)
-			if l.Target {
-				if w.TargetPercent == nil {
-					cannotShown(l, q, fmt.Sprintf("%s report does not say the target of the %s window", whose, w.Label))
-					continue
-				}
-				under = *w.TargetPercent + l.Margin
-				want = "target " + percent(*w.TargetPercent) + "%" + marginText(l.Margin)
-			}
-			if *w.UsedPercent < under {
-				continue
-			}
-			// A reset already past counts: the provider has not seen the window
-			// open yet. One it does not say never does, since the time left is
-			// then not known and the number decides.
-			if l.Within > 0 && w.ResetsAt != nil {
-				if left := w.ResetsAt.Sub(now); left <= l.Within {
-					note := fmt.Sprintf("%s %s%% but %s", w.Label, percent(*w.UsedPercent), resetsIn(left))
-					if lastKnown {
-						note += " (last known)"
-					}
-					held = append(held, note)
-					continue
-				}
-			}
-			reason := fmt.Sprintf("%s %s window is %s%% used, the route asks under %s",
-				whose, w.Label, percent(*w.UsedPercent), want)
-			if lastKnown {
-				reason += lastKnownNote(w, now)
-			}
-			failed = append(failed, reason)
-			if w.ResetsAt != nil && (resets == nil || w.ResetsAt.Before(*resets)) {
-				resets = w.ResetsAt
-			}
-		}
-		switch {
-		case seen:
-		case lastKnown:
-			if !said[l.Source] {
-				said[l.Source] = true
-				cannotShown(l, q, q.Unknown)
-			}
-		default:
-			// An answered report with no such window knows of no such
-			// limit: the comparison holds, with nothing to say of it.
-		}
-	}
-	return failed, unknown, held, resets
 }
 
 // resetsIn says when a window resets from the time left to it: "resets in
@@ -2067,9 +1971,9 @@ func (s *Store) Claim(ctx context.Context, beadID, group, stage, actor string, v
 			return fmt.Errorf("group %s runs %d of %d: %w", group, live, g.Limit, ErrAtLimit)
 		}
 		// The session keeps the kind and model it starts with, as the group
-		// has them now: the group's config, and for a herdr group without a
-		// kind the yard's default_kind, as group add resolves it. A group
-		// whose runner is not herdr has neither.
+		// has them now (a herdr group naming no kind takes the yard's
+		// default_kind, as group add resolves it; other runners have no kind).
+		// A bead's own model wins over the group's, as the runner starts it.
 		var def string
 		if _, err := get(w.Tx, bSettings, DefaultKindSetting, &def); err != nil {
 			return err
@@ -2081,6 +1985,9 @@ func (s *Store) Claim(ctx context.Context, beadID, group, stage, actor string, v
 			kind = "claude"
 		}
 		model, _ := g.Config["model"].(string)
+		if m, _ := row.Metadata["model"].(string); m != "" {
+			model = m
+		}
 		stored := Session{ID: newEdgeID(), Bead: row.UUID, Group: group, Stage: stage, Runner: g.Runner,
 			Kind: kind, Model: model, State: "starting", StartedAt: now()}
 		if err := putSession(w.Tx, &stored); err != nil {
@@ -2130,23 +2037,6 @@ func (s *Store) Claim(ctx context.Context, beadID, group, stage, actor string, v
 		return w.event(row.UUID, "claimed", actor, data)
 	})
 	return sess, err
-}
-
-// lastHeld is the group that last claimed the bead in stage, as the event
-// log still has it; "" for none.
-func lastHeld(tx *bolt.Tx, uuid, stage string) (string, error) {
-	ks := keys(tx, bEventsBy, uuid+"\x00")
-	for i := len(ks) - 1; i >= 0; i-- {
-		var e Event
-		if ok, err := get(tx, bEvents, ks[i][len(uuid)+1:], &e); err != nil {
-			return "", err
-		} else if !ok || e.Kind != "claimed" || e.Data["stage"] != stage {
-			continue
-		}
-		group, _ := e.Data["group"].(string)
-		return group, nil
-	}
-	return "", nil
 }
 
 // Routed is how a claim came to its group: the route that matched the

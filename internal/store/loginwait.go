@@ -8,10 +8,10 @@
 // wait is the login of one user, recorded when it is registered, and an ask
 // of any other user that names its reference is refused at the giving.
 // A device-code login's code goes the other way, from the login to the
-// person, and is held the same way: by the open ask that shows it, for its
-// recipient alone, while the lead holds ShowLoginCode. A server that stops
-// forgets its waits and codes with its memory, as it forgets its pairings:
-// a login led across one ends, and is led again.
+// person, and is held the same way: by the standing ask that shows it, for
+// its recipient alone, while the lead holds ShowLoginCode. A server that
+// stops forgets its waits and codes with its memory, as it forgets its
+// pairings: a login led across one ends, and is led again.
 package store
 
 import (
@@ -63,7 +63,7 @@ type LoginCodeShown struct {
 	Code string `json:"code"`
 }
 
-// codeAsk is ask seq of bead's key and recipient, ok while the yard's open code ask.
+// codeAsk is ask seq of bead's key and recipient, ok while the yard's code ask stands.
 func (s *Store) codeAsk(bead string, seq uint64) (key, to string, ok bool) {
 	_ = s.read(func(tx *bolt.Tx) error {
 		// A bead that is not there has no notes, so no ask either.
@@ -72,7 +72,7 @@ func (s *Store) codeAsk(bead string, seq uint64) (key, to string, ok bool) {
 		for _, r := range ResolveAsks(notes, now()) {
 			if r.Note.Seq == seq {
 				key, to = fmt.Sprintf("%s %d", uuid, seq), r.Ask.To
-				ok = r.AskErr == nil && r.State == AskOpen && r.Ask.ShowsCode && r.Note.Author == "yard"
+				ok = r.AskErr == nil && stands(r) && r.Ask.ShowsCode && r.Note.Author == "yard"
 			}
 		}
 		return nil
@@ -84,7 +84,7 @@ func (s *Store) codeAsk(bead string, seq uint64) (key, to string, ok bool) {
 func (s *Store) ShowLoginCode(ctx context.Context, bead string, seq uint64, code string) error {
 	key, _, ok := s.codeAsk(bead, seq)
 	if err := s.read(func(tx *bolt.Tx) error { return s.may(ctx, tx, "", ActWaitLogin, Object{Kind: KindYard}) }); err != nil || !ok {
-		return cmp.Or(err, fmt.Errorf("ask %d on %s is no open ask the yard asked to show a code on", seq, bead))
+		return cmp.Or(err, fmt.Errorf("ask %d on %s is no standing ask the yard asked to show a code on", seq, bead))
 	}
 	s.logins.codes.Store(key, code)
 	<-ctx.Done()
@@ -93,8 +93,8 @@ func (s *Store) ShowLoginCode(ctx context.Context, bead string, seq uint64, code
 	return ctx.Err()
 }
 
-// LoginCode answers the code held for actor's open code ask: one answered or
-// taken back is gone at once, though its login may run on.
+// LoginCode answers the code held for actor's code ask, open or put aside: one
+// answered, declined or taken back is gone at once, though its login may run on.
 func (s *Store) LoginCode(ctx context.Context, bead string, seq uint64, actor string) (*LoginCodeShown, error) {
 	key, to, ok := s.codeAsk(bead, seq)
 	if code, held := s.logins.codes.Load(key); held && ok && to == actor {

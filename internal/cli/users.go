@@ -65,7 +65,7 @@ another's login. In this order, after checking that all of it can be made
   is asked of them as a secret that goes to the waiting login and is kept
   nowhere. The command waits for it, within the login's own timeouts,
   proves the login with one short call on their seat, starts their
-  conversation again on it where it sat at the login screen meanwhile, and
+  conversation again on it where it is not logged in meanwhile, and
   says what it made.
 
 Routes to scripts and people take every originator's beads already, so they

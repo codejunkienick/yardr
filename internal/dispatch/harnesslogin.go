@@ -52,7 +52,7 @@ import (
 //  4. Done: the harness's onboarding is marked done where its sessions
 //     start (the login command does not, and a session that started on the
 //     login would draw the first-start flow again), and then every session
-//     of the kind sitting at its login screen is restarted: a crew session
+//     of the kind not logged in is restarted: a crew session
 //     as yardr crew restart does, and a bead session ended as aborted, so
 //     its bead is routed again and a new session starts on the login. A
 //     key's done is the same mark and restart, on the secret ask's answer,
@@ -61,8 +61,8 @@ import (
 //
 // One login is led per kind at a time: the machine's login of a kind is
 // every crew member's of that kind. A login that ends without one (the
-// leader's own timeouts, a decline, the session it was asked for leaving
-// the login screen by other means) takes its open ask back and is offered
+// leader's own timeouts, a decline, the session it was asked for logged in
+// by other means) takes its open ask back and is offered
 // again on the next held nudge, mail that came after it ended, never on
 // every pass. A sign-in the operator asks for from Providers is led the same
 // way with no crew member to seat it, on the providers journal (journalLogins).
@@ -145,7 +145,7 @@ type harnessLead struct {
 	failed       string
 }
 
-// loginSeat is a crew session at its harness's login screen, or with no
+// loginSeat is a crew session whose harness is not logged in, or with no
 // member the providers journal alone (journalSeat).
 type loginSeat struct {
 	member, user, journal, kind string
@@ -168,11 +168,11 @@ func (s loginSeat) who() string {
 }
 
 // loginRest is a kind whose led login ended without one: it is offered
-// again once a session at its screen has mail newer than head.
+// again once a session not logged in to it has mail newer than head.
 type loginRest struct{ head uint64 }
 
-// seatsAtLogin are the live crew sessions of rs marked at their harness's
-// login screen, in a stable order, each with its kind.
+// seatsAtLogin are the live crew sessions of rs marked not logged in to
+// their harness, in a stable order, each with its kind.
 func seatsAtLogin(rs []store.CrewMember, def string) []loginSeat {
 	var out []loginSeat
 	for _, r := range rs {
@@ -204,8 +204,8 @@ func seatKind(r store.CrewMember, handle map[string]any, def string) string {
 	return agents.DefaultKind
 }
 
-// harnessLogins leads the logins of the kinds crew sessions of rs sit at
-// the login screen of: it carries on the logins it leads, and offers one
+// harnessLogins leads the logins of the kinds crew sessions of rs are not
+// logged in to: it carries on the logins it leads, and offers one
 // for a kind that has none. rs is the crew as the pass read it.
 func (d *Dispatcher) harnessLogins(ctx context.Context, rs []store.CrewMember) {
 	if d.leads == nil {
@@ -352,13 +352,13 @@ func (d *Dispatcher) leadOf(seat loginSeat) *harnessLead {
 	return nil
 }
 
-// stillAtLogin reports whether any session l is led for still sits at its
-// harness's login screen in rs: the one its first ask was made for, or a
+// stillAtLogin reports whether any session l is led for is still marked
+// not logged in to its harness in rs: the one its first ask was made for, or a
 // session of a crew member its pick switched, which the login starts again
-// whatever their screens read (loggedIn). Where none does, nobody waits on
+// whatever their panes read (loggedIn). Where none does, nobody waits on
 // the login any more: the session was logged in by other means and started
 // again, or went some other way. A sign-in asked from Providers waits on
-// its journal alone, whatever sits at the screen.
+// its journal alone, whatever is marked not logged in.
 func (l *harnessLead) stillAtLogin(rs []store.CrewMember) bool {
 	// Only which sessions sit matters here, not their kinds, which are all
 	// the yard's default (the second argument) can change.
@@ -432,7 +432,7 @@ func (d *Dispatcher) offerLogin(ctx context.Context, seat loginSeat, operator st
 	if len(choices) == 0 {
 		if d.status[key] != "no recipe" {
 			d.status[key] = "no recipe"
-			d.Log.Warn("a crew member sits at its login screen, and no harness installed here has a login the yard can lead",
+			d.Log.Warn("a crew member is not logged in, and no harness installed here has a login the yard can lead",
 				"crew", seat.member, "kind", seat.kind)
 		}
 		return
@@ -445,7 +445,7 @@ func (d *Dispatcher) offerLogin(ctx context.Context, seat loginSeat, operator st
 		shown = seat.kind
 	}
 	lines := []string{
-		fmt.Sprintf("%s shows %s's login screen, so it reads no mail until the harness is logged in.", who, shown),
+		fmt.Sprintf("%s is not logged in to %s, so it reads no mail until the harness is logged in.", who, shown),
 		"The yard runs the harness's own login for you and asks you here for each step: a page to sign in on, then what the page gives you.",
 	}
 	if slices.ContainsFunc(choices, func(c loginChoice) bool { return c.apiKey }) {
@@ -485,7 +485,7 @@ func (d *Dispatcher) offerLogin(ctx context.Context, seat loginSeat, operator st
 	d.markLeadAsk(ctx, seat, l)
 	_ = d.Store.LogDispatch(ctx, seat.journal, "login_led", actor, map[string]any{
 		"crew": seat.member, "kind": seat.kind, "step": "asked", "ask": seq,
-		"reason": fmt.Sprintf("%s sits at its harness's login screen: the yard asked %s how to log it in (ask %d)", who, operator, seq)})
+		"reason": fmt.Sprintf("%s is not logged in to its harness: the yard asked %s how to log it in (ask %d)", who, operator, seq)})
 	d.Log.Info("asked how to log a harness in", "crew", seat.member, "kind", seat.kind, "ask", seq)
 }
 
@@ -493,16 +493,16 @@ func (d *Dispatcher) offerLogin(ctx context.Context, seat loginSeat, operator st
 // it waits on, what its leader printed, and its end. rs is the crew as the
 // pass read it.
 func (d *Dispatcher) carryLead(ctx context.Context, l *harnessLead, rs []store.CrewMember) {
-	// A lead whose seats have left the login screen by other means (the
+	// A lead whose seats are logged in by other means (the
 	// operator logged the harness in by hand and started the session again,
 	// or logged in in its pane, or a person's sign-in did) ends with its ask
 	// taken back. Or the card would stand for ever: nothing else ends a lead
-	// whose ask nobody answers, and while it stands no other session at the
-	// kind's screen is asked about (leadOf). It is looked at before the ask,
+	// whose ask nobody answers, and while it stands no other session not logged
+	// in to the kind is asked about (leadOf). It is looked at before the ask,
 	// so an answer given meanwhile starts no leader for a login nothing
 	// waits on.
 	if !l.stillAtLogin(rs) {
-		d.endLead(ctx, l, l.seat.who()+" no longer sits at its harness's login screen")
+		d.endLead(ctx, l, l.seat.who()+" is no longer waiting on its harness's login")
 		return
 	}
 	if l.ask != 0 {
@@ -892,7 +892,7 @@ func (d *Dispatcher) markOnboarded(ctx context.Context, kind string) {
 }
 
 // loggedIn ends l with its login made: the harness's onboarding is marked
-// done, and then every live session of its kind at the login screen, crew
+// done, and then every live session of its kind not logged in, crew
 // and bead sessions both, and the crew member its pick switched, starts
 // again. The mark comes first: a session that came up before it would meet
 // the onboarding on the login just made. A key's lead runs no leader, so
@@ -942,7 +942,7 @@ func (d *Dispatcher) loggedIn(ctx context.Context, l *harnessLead) {
 	}
 	_ = d.Store.LogDispatch(ctx, l.seat.journal, "login_led", actor, map[string]any{
 		"crew": l.seat.member, "kind": l.kind, "step": "logged_in", "proved": l.proved, "restarted": restarted,
-		"reason": fmt.Sprintf("%s is logged in: the sessions at its login screen start again", l.kind)})
+		"reason": fmt.Sprintf("%s is logged in: the sessions not logged in to it start again", l.kind)})
 	d.Log.Info("a harness was logged in through the yard's asks", "kind", l.kind, "restarted", restarted)
 }
 
@@ -954,8 +954,8 @@ func (l *harnessLead) onLedLogin(login, operator string) bool {
 	return l.step != leadKey || (login != "" && login == operator)
 }
 
-// restartBeadsAtLogin starts again every live bead session of l's kind at
-// its login screen on l's login: it is ended as aborted, which is no
+// restartBeadsAtLogin starts again every live bead session of l's kind
+// not logged in on l's login: it is ended as aborted, which is no
 // failure of the bead, the teardown stops its pane, and the bead is routed
 // again on a later pass, so a new session starts on the login. It answers
 // what it ended, as session:<id>.
@@ -1016,6 +1016,6 @@ func (d *Dispatcher) endLead(ctx context.Context, l *harnessLead, why string) {
 	d.codeLost(l)
 	_ = d.Store.LogDispatch(ctx, l.seat.journal, "login_led", actor, map[string]any{
 		"crew": l.seat.member, "kind": l.kind, "step": "failed",
-		"reason": fmt.Sprintf("the login of %s ended without one: %s. The yard asks again when a %s session at its login screen is next sent mail", l.kind, why, l.kind)})
+		"reason": fmt.Sprintf("the login of %s ended without one: %s. The yard asks again when a %s session that is not logged in is next sent mail", l.kind, why, l.kind)})
 	d.Log.Warn("a led login ended without one", "kind", l.kind, "why", why)
 }

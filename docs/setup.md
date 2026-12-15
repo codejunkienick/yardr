@@ -278,7 +278,8 @@ it at login, yardr's own or a file of yours, and else that `yardr up
 
 Not a step either: the yard sees to it. Every landing, before its tests
 run, checks the free space on the volume holding GOCACHE. Under
-`disk_keep_gb` (30 GB while unset) it points GOCACHE at a fresh sibling
+`disk_keep_gb` (30 GB while unset) it trims GOCACHE entries unused for 90
+minutes, and where that is not enough points GOCACHE at a fresh sibling
 directory with `go env -w`, so builders that start afterwards use it, and
 records the old directory with the time; a landing that starts 30 minutes
 or more after a rotation removes the recorded directories, never the live
@@ -291,6 +292,14 @@ What it did is a `disk_kept` event (`yardr events`, `yardr watch`), with
 the free space before and after and what was removed, and a gave-up line
 in the assembly's log when free space is still under 10 GB afterwards.
 
+The gates of builders and reviewers start no keeping, so a landing is not the
+only one that keeps the disk: while free space is under `disk_keep_gb` the
+daemon runs the same keeping itself, looking at most every 10 minutes and in a
+goroutine of its own, which no pass or stop waits for. A keeping that fails is
+told once in the daemon's log. On a disk that stays short that rotates GOCACHE
+every 30 minutes or so, and builds afterwards start from an empty cache;
+`disk_keep_gb` 0 turns the keeping off.
+
 A rotated directory does not wait for the next landing to go: the daemon
 removes it when its 30 minutes are over, with no landing running and
 whatever `disk_keep_gb` is set to, since a directory past its grace has no
@@ -300,8 +309,8 @@ for it), never takes the live cache or a path that is no rotated sibling of
 it, and logs the same `disk_kept` event, whose `not_rotated` says that
 nothing was rotated. A removal that fails, or a daemon that cannot ask `go`
 which cache is live (`go` is not on the PATH it runs with), is told once in
-the daemon's log and tried again after a wait that doubles up to an hour. The
-rotation itself stays the landing's keeping, under `disk_keep_gb`.
+the daemon's log and tried again after a wait that doubles up to an hour.
+Rotating is a keeping's work, under `disk_keep_gb`.
 
 The 30 minutes are a guess that a build which started before a rotation is
 over by then, and while the disk is short the guess costs more than it guards.

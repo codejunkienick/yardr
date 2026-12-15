@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+
 	"yardr.dev/yardr/internal/hooks"
 	"yardr.dev/yardr/internal/scripttest"
 	"yardr.dev/yardr/internal/source"
@@ -171,6 +173,47 @@ func TestDeclaredDeliveryRecorded(t *testing.T) {
 	if page.Total != 1 {
 		t.Fatalf("ann's inbox holds %d, want the delivery", page.Total)
 	}
+
+	// A JWT delivery follows the same receiver path, but strips its bearer
+	// token from the normalized input, the stored body and the dedupe hash.
+	key := jwtKeys()[0]
+	keys := newJWTServer(t, key)
+	jwtYard, jwtStdin := jwtDepot(t, keys.srv.URL, true)
+	first, retry := key.sign(t, time.Now()), key.sign(t, time.Now().Add(time.Second))
+	if code := jwtYard.post(t, "/hooks/chat", chatBody("spaces/S/messages/M", first), map[string]string{"Authorization": "Bearer " + first, "Content-Type": "application/json"}); code != http.StatusOK {
+		t.Fatalf("a good JWT: %d", code)
+	}
+	if code := jwtYard.post(t, "/hooks/chat", chatBody("spaces/S/messages/M", retry), map[string]string{"Authorization": "Bearer " + retry}); code != http.StatusOK {
+		t.Fatalf("a JWT redelivery: %d", code)
+	}
+	jwtEvents := jwtYard.hookEvents(t)
+	if len(jwtEvents) != 1 {
+		t.Fatalf("%d JWT hook events, want 1: the retry is the same delivery", len(jwtEvents))
+	}
+	raw, err = os.ReadFile(jwtStdin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jwtInput struct {
+		Headers map[string][]string `json:"headers"`
+		Body    map[string]any      `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &jwtInput); err != nil {
+		t.Fatalf("JWT normalize input is no {headers, body}: %v", err)
+	}
+	if strings.Contains(string(raw), retry) || jwtInput.Headers["Authorization"] != nil || jwtInput.Headers["User-Agent"] == nil {
+		t.Errorf("JWT normalize was handed the token, or lost the other headers: %s", raw)
+	}
+	if ev, _ := jwtInput.Body["authorizationEventObject"].(map[string]any); ev == nil || ev["systemIdToken"] != nil || jwtInput.Body["chat"] == nil {
+		t.Errorf("JWT normalize was handed the stripped field, or lost the rest: %s", raw)
+	}
+	payload, err := jwtYard.st.HookPayload(ctx, jwtEvents[0].Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(payload), first) || strings.Contains(string(payload), retry) {
+		t.Errorf("a JWT token was kept with the delivery: %s", payload)
+	}
 }
 
 // A bad signature, a timestamp outside the window and a failing command
@@ -214,6 +257,43 @@ func TestDeclaredDeliveryRefused(t *testing.T) {
 	}
 	if unauth, bad := r.refused(t, "unauthorized"), r.refused(t, "bad_request"); unauth != 2 || bad != 1 {
 		t.Fatalf("refused unauthorized=%d bad_request=%d, want 2 and 1", unauth, bad)
+	}
+
+	// JWT refusals say which claim failed and the audience it named, and a
+	// missing public address is unavailable so the sender retries.
+	key := jwtKeys()[0]
+	keys := newJWTServer(t, key)
+	for _, tc := range []struct {
+		name             string
+		public           bool
+		declaredAudience string
+		audience         string
+		code             int
+		want             string
+	}{
+		{"a mistyped endpoint", true, "", jwtHooks + "/chta", http.StatusUnauthorized, "unauthorized: claim aud: for another audience (the token's audience: " + jwtHooks + "/chta)"},
+		{"no public address with a literal audience", false, jwtHookURL, jwtHookURL, http.StatusServiceUnavailable, "unavailable: hook_public_url is not set"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jwtYard, _ := jwtDepot(t, keys.srv.URL, tc.public, tc.declaredAudience)
+			token := key.sign(t, time.Now(), func(c jwt.MapClaims) { c["aud"] = tc.audience })
+			if code := jwtYard.post(t, "/hooks/chat", chatBody("spaces/S/messages/M", token), map[string]string{"Authorization": "Bearer " + token}); code != tc.code {
+				t.Fatalf("JWT refusal answered %d, want %d", code, tc.code)
+			}
+			h, err := jwtYard.st.GetHook(context.Background(), "chat")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(h.RefusedFor, tc.want) {
+				t.Errorf("the hook was refused for %q, want %q", h.RefusedFor, tc.want)
+			}
+			if strings.Contains(h.RefusedFor, token) {
+				t.Errorf("the record holds the token: %q", h.RefusedFor)
+			}
+			if n := len(jwtYard.hookEvents(t)); n != 0 {
+				t.Errorf("%d hook events, want none", n)
+			}
+		})
 	}
 }
 
@@ -878,6 +958,7 @@ func TestDeclaredVerify(t *testing.T) {
 			}
 		}
 	}
+	t.Run("JWT", testDeclaredVerifyJWT)
 }
 
 // A delivery the edge kept while the yard was away is checked against
@@ -1476,18 +1557,21 @@ func TestDeclaredChallengeAnsweredAfterVerify(t *testing.T) {
 
 // With scheme secret the header holds the hook's secret itself, or a
 // field of the body does, so the command is not handed it: the signing
-// secret reaches no command. The other headers, and the other fields,
-// arrive as they do with a signature.
+// secret reaches no command. With scheme jwt the token's header and the
+// fields the declaration strips are taken out the same way. The other
+// headers, and the other fields, arrive as they do with a signature.
 func TestDeclaredNormalizeNotHandedSecret(t *testing.T) {
+	const jwtVerify = "    scheme: jwt\n    token: { header: Authorization, prefix: \"Bearer \" }\n    jwks: https://keys.example.com/certs\n    issuer: [https://issuer.example.com]\n    audience: \"{hook_url}\"\n    strip: [data.token]\n"
 	for _, tc := range []struct {
-		name      string
-		signature string
-		headers   map[string]string
-		body      string
+		name    string
+		verify  string
+		headers map[string]string
+		body    string
 	}{
-		{"in a header", "{ header: q-secret }", map[string]string{"Q-Secret": secret, "Q-Event": "ping"}, `{}`},
-		{"in the body", "{ body: token }", map[string]string{"Q-Event": "ping"}, `{"token":"` + secret + `","note":"hi"}`},
-		{"at a nested body path", "{ body: data.token }", map[string]string{"Q-Event": "ping"}, `{"data":{"token":"` + secret + `","note":"hi"}}`},
+		{"in a header", "    scheme: secret\n    signature: { header: q-secret }\n", map[string]string{"Q-Secret": secret, "Q-Event": "ping"}, `{}`},
+		{"in the body", "    scheme: secret\n    signature: { body: token }\n", map[string]string{"Q-Event": "ping"}, `{"token":"` + secret + `","note":"hi"}`},
+		{"at a nested body path", "    scheme: secret\n    signature: { body: data.token }\n", map[string]string{"Q-Event": "ping"}, `{"data":{"token":"` + secret + `","note":"hi"}}`},
+		{"a token and a field jwt strips", jwtVerify, map[string]string{"Authorization": "Bearer " + secret, "Q-Event": "ping"}, `{"data":{"token":"` + secret + `","note":"hi"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, declDir := t.TempDir(), t.TempDir()
@@ -1496,7 +1580,7 @@ func TestDeclaredNormalizeNotHandedSecret(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(declDir, "normalize"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			d, err := source.Parse("q.yaml", []byte("name: q\nhook:\n  verify:\n    scheme: secret\n    signature: "+tc.signature+"\n  bodies: unique\n  normalize: [normalize]\n"))
+			d, err := source.Parse("q.yaml", []byte("name: q\nhook:\n  verify:\n"+tc.verify+"  bodies: unique\n  normalize: [normalize]\n"))
 			if err != nil {
 				t.Fatal(err)
 			}

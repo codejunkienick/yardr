@@ -1,0 +1,44 @@
+{
+  "commonEventObject": {
+    "userLocale": "en",
+    "hostApp": "CHAT",
+    "platform": "WEB"
+  },
+  "authorizationEventObject": {
+    "systemIdToken": "stand-in-token",
+    "userIdToken": "stand-in-user-id-token",
+    "userOAuthToken": "stand-in-user-oauth-token"
+  },
+  "chat": {
+    "user": {
+      "name": "users/111000000000000000001",
+      "displayName": "Ada",
+      "type": "HUMAN"
+    },
+    "eventTime": "2026-12-14T09:00:00.000000Z",
+    "messagePayload": {
+      "space": {
+        "name": "spaces/DMAAAAAAAAA",
+        "spaceType": "DIRECT_MESSAGE",
+        "singleUserBotDm": true
+      },
+      "message": {
+        "name": "spaces/DMAAAAAAAAA/messages/DDDD.DDDD",
+        "sender": {
+          "name": "users/111000000000000000001",
+          "displayName": "Ada",
+          "type": "HUMAN"
+        },
+        "createTime": "2026-12-14T09:00:00.000000Z",
+        "thread": {
+          "name": "spaces/DMAAAAAAAAA/threads/DDDD"
+        },
+        "space": {
+          "name": "spaces/DMAAAAAAAAA"
+        },
+        "text": "morning — did the shed land?",
+        "argumentText": "morning — did the shed land?"
+      }
+    }
+  }
+}

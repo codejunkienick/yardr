@@ -237,6 +237,25 @@ func TestPeerAnswerLands(t *testing.T) {
 	if n := len(y.state(t, sbead, sseq).Answers); n != 2 {
 		t.Fatalf("a refused list left notes: %d answers, want 2", n)
 	}
+
+	// A pick made in the other yard before its option's time and delivered
+	// after it is refused with a reason of its own, and the ask stays open
+	// for another pick.
+	bound := northAsk()
+	bound.Options[0].Until = y.now.Add(time.Hour)
+	ebead, eseq := y.asked(t, bound)
+	y.now = y.now.Add(time.Hour)
+	got := y.take(t, y.answer(peerAnswer{From: "mckean", Bead: ebead, Seq: eseq, Option: 1}))
+	if got.Refused != RefusedOptionEnded ||
+		PeerRefusal("north", PeerAsk, got.Refused) != "the option picked was good until a time that had passed when the pick arrived" {
+		t.Fatalf("a pick after its option's time = %+v", got)
+	}
+	if r := y.state(t, ebead, eseq); r.State != AskOpen || len(r.Answers) != 0 {
+		t.Fatalf("after the late pick: %+v", r)
+	}
+	if got := y.take(t, y.answer(peerAnswer{From: "mckean", Bead: ebead, Seq: eseq, Option: 2})); got.Refused != "" {
+		t.Fatalf("another pick = %+v", got)
+	}
 }
 
 // Later and Decline travel as answers do, and so do words on an ask that
@@ -744,6 +763,20 @@ func TestForeignAnswerGivenUp(t *testing.T) {
 		t.Fatalf("mail = %q", mail)
 	}
 
+	// A pick refused because its option's time had passed when it arrived is
+	// no end of the ask: the question opens again, and the mail says why.
+	late := pick(1)
+	if err := y.PeerRefused(y.ctx, "north", late.Seq, "peer north: refused by the peer: "+PeerRefusal("north", PeerAsk, RefusedOptionEnded)); err != nil {
+		t.Fatal(err)
+	}
+	if q := y.queue(t); len(q.Open) != 1 || len(q.Decided) != 0 {
+		t.Fatalf("after the pick that came late: %+v", q)
+	}
+	mail = y.yardMail(t, "mckean")
+	if len(mail) != 2 || !strings.HasSuffix(mail[1], "did not land: the option picked was good until a time that had passed when the pick arrived. The question is open again.") {
+		t.Fatalf("mail = %q", mail)
+	}
+
 	// A refusal that is no end of the ask opens it again too, with an
 	// older answer that landed standing as it did.
 	first := pick(1)
@@ -760,7 +793,7 @@ func TestForeignAnswerGivenUp(t *testing.T) {
 		t.Fatalf("after the newer pick was refused: %+v", q)
 	}
 	mail = y.yardMail(t, "mckean")
-	if len(mail) != 2 || !strings.HasSuffix(mail[1], "did not land: it has taken as much mail from this yard as it takes in an hour. The question stands as answered, by what you did with it before.") {
+	if len(mail) != 3 || !strings.HasSuffix(mail[2], "did not land: it has taken as much mail from this yard as it takes in an hour. The question stands as answered, by what you did with it before.") {
 		t.Fatalf("mail = %q", mail)
 	}
 
@@ -775,7 +808,7 @@ func TestForeignAnswerGivenUp(t *testing.T) {
 		t.Fatalf("after ask_declined: %+v", q)
 	}
 	mail = y.yardMail(t, "mckean")
-	if len(mail) != 3 || !strings.HasSuffix(mail[2], "did not land: it was declined in north's yard. It takes no further answer.") {
+	if len(mail) != 4 || !strings.HasSuffix(mail[3], "did not land: it was declined in north's yard. It takes no further answer.") {
 		t.Fatalf("mail = %q", mail)
 	}
 	if err := y.AnswerAsk(y.ctx, "yd-links@north", 3, 1, "", "mckean", false, nil, 0); err == nil ||
@@ -789,8 +822,8 @@ func TestForeignAnswerGivenUp(t *testing.T) {
 			noted++
 		}
 	}
-	if noted != 3 {
-		t.Fatalf("noted events of the yard = %d, want 3", noted)
+	if noted != 4 {
+		t.Fatalf("noted events of the yard = %d, want 4", noted)
 	}
 }
 

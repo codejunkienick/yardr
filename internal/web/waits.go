@@ -10,6 +10,7 @@ import (
 
 	"yardr.dev/yardr/internal/agents"
 	"yardr.dev/yardr/internal/eta"
+	"yardr.dev/yardr/internal/rpc"
 	"yardr.dev/yardr/internal/store"
 )
 
@@ -32,6 +33,10 @@ type Line struct {
 	// first, which keep none of them silent.
 	Defaulting []DefaultAsk `json:"defaulting"`
 	Defaulted  []DefaultAsk `json:"defaulted"`
+	// Aside are the viewer's asks put aside that have not come back, the one
+	// that comes back first first: no wait either, and each is still theirs to
+	// answer, at the card's own page (askaside.go).
+	Aside []AsideAsk `json:"aside"`
 	// Late are the open beads running past their usual time, the newest
 	// change first. A late bead needs nothing yet, so they stand apart from
 	// the waits and the rail's count: the overview's pages read them, for the
@@ -160,7 +165,9 @@ type Reason struct {
 	SecretLine  string            `json:"-"`
 	SecretLogin []string          `json:"-"`
 	SecretReach []string          `json:"-"`
+	IsRun       bool              `json:"-"`
 	RunCommand  string            `json:"-"`
+	RunDesc     string            `json:"-"`
 	RunDoes     []string          `json:"-"`
 	RunBack     string            `json:"-"`
 	RunBackBy   string            `json:"-"`
@@ -274,7 +281,7 @@ func (s *Server) line(ctx context.Context, ov *Home) (*Line, error) {
 			return nil, err
 		}
 	}
-	l := &Line{As: s.acting(ctx), Defaulting: []DefaultAsk{}, Defaulted: []DefaultAsk{}, Late: []LateRow{}, Stages: []StageCount{}, Depots: []LineDepot{}}
+	l := &Line{As: s.acting(ctx), Defaulting: []DefaultAsk{}, Defaulted: []DefaultAsk{}, Aside: []AsideAsk{}, Late: []LateRow{}, Stages: []StageCount{}, Depots: []LineDepot{}}
 	add := func(counts []StageCount) {
 		for _, c := range counts {
 			if c.Open == 0 {
@@ -314,7 +321,8 @@ func (s *Server) line(ctx context.Context, ov *Home) (*Line, error) {
 // a stage routed to a manual group. Those with no reason but the last are
 // parked, and listed apart: nothing went wrong with them. An open ask that
 // names a default is none of the reasons: it stands in the line's Defaulting,
-// and the asks the yard took in the last days in its Defaulted.
+// and the asks the yard took in the last days in its Defaulted. An ask put
+// aside is none either, and stands in the line's Aside until it comes back.
 func (s *Server) waits(ctx context.Context, y *yard, l *Line) error {
 	groups, err := s.st.Groups(ctx)
 	if err != nil {
@@ -361,7 +369,7 @@ func (s *Server) waits(ctx context.Context, y *yard, l *Line) error {
 			agents[sess.Bead] = append(agents[sess.Bead], sess)
 		}
 	}
-	open, tookPart, knowledge, defaulted, err := s.openAsks(ctx, y)
+	open, tookPart, knowledge, defaulted, aside, err := s.openAsks(ctx, y)
 	if err != nil {
 		return err
 	}
@@ -392,7 +400,7 @@ func (s *Server) waits(ctx context.Context, y *yard, l *Line) error {
 			}
 		}
 	}
-	rd := s.newReader(nil)
+	rd := s.newReader(nil, s.isOperator(ctx))
 	waits, parked, defaulting := []Waiting{}, []Waiting{}, []DefaultAsk{}
 	for _, b := range y.beads {
 		for _, r := range quiet[b.ID] {
@@ -497,6 +505,7 @@ func (s *Server) waits(ctx context.Context, y *yard, l *Line) error {
 	sortDefaulting(defaulting)
 	l.Waits, l.Parked, l.Defaulting = waits, parked, defaulting
 	l.Defaulted = defaultedAsks(defaulted, time.Now())
+	l.Aside = asideAsks(aside)
 	return nil
 }
 
@@ -524,12 +533,13 @@ type knowledgeWait struct {
 //
 // And the open journals and memories that hold an open ask, which the yard
 // view lists none of (they are no work): the yard asks the operator how to
-// log a harness in on the journal of the crew member sitting at its login
-// screen, and that ask waits like any other.
+// log a harness in on the journal of the crew member whose harness is not
+// logged in, and that ask waits like any other.
 //
 // And the asks the yard took by default (DecidedAsk.ByDefault), on closed beads
-// too, newest decision first, for the line's group of them (defaultedAsks).
-func (s *Server) openAsks(ctx context.Context, y *yard) (map[string][]Reason, map[string]bool, []knowledgeWait, []store.DecidedAsk, error) {
+// too, newest decision first, for the line's group of them (defaultedAsks); and
+// the asks the person put aside that have not come back, for theirs (asideAsks).
+func (s *Server) openAsks(ctx context.Context, y *yard) (map[string][]Reason, map[string]bool, []knowledgeWait, []store.DecidedAsk, []store.DecidedAsk, error) {
 	out := map[string][]Reason{}
 	tookPart := map[string]bool{}
 	op := s.acting(ctx)
@@ -537,23 +547,23 @@ func (s *Server) openAsks(ctx context.Context, y *yard) (map[string][]Reason, ma
 		all, err := s.st.Settings(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			s.log.Error("web: settings for asks", "err", err)
-			return out, tookPart, nil, nil, nil
+			return out, tookPart, nil, nil, nil, nil
 		}
 		op = all[store.OperatorSetting]
 		if op == "" {
-			return out, tookPart, nil, nil, nil
+			return out, tookPart, nil, nil, nil, nil
 		}
 	}
 	q, err := s.st.UserAsks(ctx, op, op, s.acting(ctx))
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		s.log.Error("web: user asks", "err", err)
-		return out, tookPart, nil, nil, nil
+		return out, tookPart, nil, nil, nil, nil
 	}
 	// The queue holds closed beads too; only the open ones wait.
 	open := map[string]bool{}
@@ -575,7 +585,7 @@ func (s *Server) openAsks(ctx context.Context, y *yard) (map[string][]Reason, ma
 			b, err := s.st.GetBead(ctx, o.Bead)
 			if err != nil {
 				if ctx.Err() != nil {
-					return nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, err
 				}
 				s.log.Error("web: bead of an ask", "bead", o.Bead, "err", err)
 				continue
@@ -590,7 +600,7 @@ func (s *Server) openAsks(ctx context.Context, y *yard) (map[string][]Reason, ma
 		}
 		byBead[o.Bead] = append(byBead[o.Bead], o)
 	}
-	var defaulted []store.DecidedAsk
+	var defaulted, aside []store.DecidedAsk
 	for _, d := range q.Decided {
 		if strings.Contains(d.Bead, "@") {
 			continue
@@ -598,16 +608,20 @@ func (s *Server) openAsks(ctx context.Context, y *yard) (map[string][]Reason, ma
 		if d.ByDefault && d.State == store.AskAnswered.String() {
 			defaulted = append(defaulted, d)
 		}
+		if d.State == store.AskAside.String() {
+			aside = append(aside, d)
+		}
 		if open[d.Bead] && d.TookPart() {
 			tookPart[d.Bead] = true
 		}
 	}
+	operator := s.isOperator(ctx)
 	now := time.Now()
 	for id, opens := range byBead {
 		notes, err := s.st.Notes(ctx, id)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			s.log.Error("web: bead notes for asks", "bead", id, "err", err)
 			continue
@@ -621,13 +635,16 @@ func (s *Server) openAsks(ctx context.Context, y *yard) (map[string][]Reason, ma
 			if !ok || r.AskErr != nil || r.Ask.To != op || r.State != store.AskOpen {
 				continue
 			}
-			reason := askReason(r)
+			reason := askReason(r, operator)
 			// The default is the queue row's, which says it only while the yard
 			// will take it: an ask whose default was dropped is a plain wait.
 			reason.Default, reason.By = o.Default, o.DefaultAt
 			// The card's weight and its follow-ons are the queue row's, which
 			// weighs the card with them.
 			reason.Weight, reason.Follows = o.Weight, o.Follows
+			if !operator && r.Ask.Run != nil && store.RunHeld(*r.Ask.Run) {
+				reason.Weight = store.WithoutWeightWords(reason.Weight)
+			}
 			// The code is read as the viewer, never as the operator the
 			// list falls back to for a view that acts as nobody.
 			if reason.ShowsCode {
@@ -638,7 +655,7 @@ func (s *Server) openAsks(ctx context.Context, y *yard) (map[string][]Reason, ma
 			out[id] = append(out[id], reason)
 		}
 	}
-	return out, tookPart, knowledge, defaulted, nil
+	return out, tookPart, knowledge, defaulted, aside, nil
 }
 
 // askReason is one open ask as a wait: the question in one line, its
@@ -653,7 +670,7 @@ func (s *Server) openAsks(ctx context.Context, y *yard) (map[string][]Reason, ma
 // row shows the card's weight beside the question, so the yard's mark goes
 // from the question where it carries it, as on the card: a line starting
 // with the mark is the yard's.
-func askReason(r store.ResolvedAsk) Reason {
+func askReason(r store.ResolvedAsk, operator bool) Reason {
 	context := make([]string, len(r.Ask.Context))
 	for i, line := range r.Ask.Context {
 		context[i] = store.OneLine(line)
@@ -664,17 +681,32 @@ func askReason(r store.ResolvedAsk) Reason {
 		Several: r.Ask.Several, Recommended: r.Ask.Recommended, Files: r.Ask.Files}
 	switch {
 	case r.Ask.Run != nil:
-		// The yard's own, and never shortened: the command as it would run.
-		out.RunCommand = r.Ask.Run.Command()
-		out.RunDoes = r.Ask.Run.Does
-		out.RunBack = r.Ask.Run.Back
-		out.RunBackBy = r.Ask.Run.BackBy
-		out.RunAsk = r.Ask.Run.Ask
+		out.IsRun = true
 		// The asked user's own card, from the argv at hand: their own
 		// pairing (argv's user is the asked user) or their own user key.
 		argv := r.Ask.Run.Argv
 		out.Own = (store.IsDevicePairRun(argv) && argv[3] == r.Ask.To) ||
 			(store.IsUserKeyRun(argv) && argv[2] == r.Ask.To)
+		run := &store.RunAsked{
+			Argv:        r.Ask.Run.Argv,
+			General:     r.Ask.Run.General,
+			Command:     r.Ask.Run.Command(),
+			Description: r.Ask.Run.Description,
+			Does:        r.Ask.Run.Does,
+			Back:        r.Ask.Run.Back,
+			BackBy:      r.Ask.Run.BackBy,
+			Ask:         r.Ask.Run.Ask,
+		}
+		if !operator {
+			run, _ = rpc.WithoutRunWords(run, nil)
+		}
+		// The yard's own, and never shortened: the command as it would run.
+		out.RunCommand = run.Command
+		out.RunDesc = run.Description
+		out.RunDoes = run.Does
+		out.RunBack = run.Back
+		out.RunBackBy = run.BackBy
+		out.RunAsk = run.Ask
 	case r.Ask.Secret != nil:
 		// The yard's line, never the asker's words: what is asked for.
 		out.SecretLine, out.SecretLogin, out.SecretReach = r.Ask.Secret.Line(agents.Catalogue()), r.Ask.Secret.LoginLines(), r.Ask.Secret.Reach()

@@ -54,6 +54,9 @@ func rowFor(was AskRun) (*runCommand, []string, error) {
 // command the yard has not checked, as the operator. It is strong
 // (StrongWeight) on that class alone.
 func generalWeight(_ *wtx, run AskRun) ([]AskWeight, error) {
+	if run.Shell {
+		return []AskWeight{weighs(WeightCode, "a shell line of the yard's machine, shown whole and unchecked: "+run.Command())}, nil
+	}
 	return []AskWeight{weighs(WeightCode, "a yardr command no card fits, shown whole and unchecked: "+runCommandLine(run.Argv))}, nil
 }
 
@@ -72,21 +75,24 @@ func (w *wtx) generalCard(run AskRun, asking bool) (AskRun, error) {
 		words = run.Argv
 	}
 	if asking {
-		return generalCardFor(words, now().Add(generalTTL)), nil
+		return generalCardFor(words, now().Add(generalTTL), run.Shell), nil
 	}
 	expiry, err := time.Parse(time.RFC3339, run.Seen["general expires"])
 	if err != nil {
 		return AskRun{}, fmt.Errorf("the card holds no general expiry the yard wrote")
 	}
-	return generalCardFor(words, expiry), nil
+	return generalCardFor(words, expiry, run.Shell), nil
 }
 
 // generalCardFor is the stored general card of words, good until
 // expiry: the words whole as both Argv and General, the fixed
 // description, the unchecked sentences with the words numbered, and
 // the deadline alone in Seen. Nothing the writer sent beside the words
-// stands.
-func generalCardFor(words []string, expiry time.Time) AskRun {
+// stands. A shell card's is shellCardFor's.
+func generalCardFor(words []string, expiry time.Time, shell bool) AskRun {
+	if shell {
+		return *shellCardFor(words, expiry)
+	}
 	words = slices.Clone(words)
 	return AskRun{
 		Argv:        words,
@@ -204,7 +210,7 @@ func (w *wtx) askedGeneral(ctx context.Context, run AskRun, to, actor string) (*
 	if actor != ym {
 		return nil, fmt.Errorf("a general run card is the yardmaster's (%s) to file: this is %s", ym, or(actor, "nobody"))
 	}
-	if w.settingValue(GeneralCardsSetting) == "false" {
+	if !run.Shell && w.settingValue(GeneralCardsSetting) == "false" {
 		return nil, fmt.Errorf("general run cards are off: the operator turned them off in a terminal with yardr settings set %s false; they turn them on again there with yardr settings set %s true", GeneralCardsSetting, GeneralCardsSetting)
 	}
 	ops, err := operatorsIn(w.Tx)
@@ -216,6 +222,9 @@ func (w *wtx) askedGeneral(ctx context.Context, run AskRun, to, actor string) (*
 	}
 	if !ops.is(to) {
 		return nil, fmt.Errorf("a general run card is %s to approve (%s): the yard runs it as them, so %s cannot be asked to", ops.article(), ops, to)
+	}
+	if run.Shell {
+		return w.askedShell(run)
 	}
 	words := slices.Clone(run.General)
 	if len(words) > 0 && words[0] == "yardr" {
@@ -258,7 +267,7 @@ func (w *wtx) askedGeneral(ctx context.Context, run AskRun, to, actor string) (*
 	if c, _, err := parseRow(words); err == nil {
 		return nil, fmt.Errorf("%s has its own card (%s): the specific card is the only door, so file it with --run, not as a general card", runCommandLine(words), c.use)
 	}
-	card := generalCardFor(words, now().Add(generalTTL))
+	card := generalCardFor(words, now().Add(generalTTL), false)
 	return &card, nil
 }
 
@@ -300,11 +309,17 @@ func generalNever(words []string) error {
 		if len(words) < 3 {
 			return fmt.Errorf("a general card never carries %s: it names no setting", line)
 		}
+		// Some keys are Askable for some values only (settingSetAsk), read from
+		// a card's own four words: no other form is a card, so none has a value.
 		key, _, _ := strings.Cut(words[2], "=")
+		var value string
+		if len(words) == 4 {
+			value = words[3]
+		}
 		if _, ok := SettingOf(key); !ok {
 			return fmt.Errorf("no setting %q; there is: %s", key, strings.Join(SettingKeys(), ", "))
 		}
-		if settingAsk(key) == Alone {
+		if settingSetAsk(key, value) == Alone {
 			return fmt.Errorf("a general card never carries %s: setting %s is the operator's alone, typed in a terminal and never proposed as a run ask", line, key)
 		}
 	}
@@ -333,6 +348,9 @@ func (w *wtx) generalStale(seq uint64, was, _ AskRun) error {
 	expiry, err := time.Parse(time.RFC3339, was.Seen["general expires"])
 	if err != nil {
 		return fmt.Errorf("ask %d holds no general expiry the yard wrote. %s", seq, nothingRan)
+	}
+	if was.Shell && w.settingValue(ShellCardsSetting) != "true" {
+		return fmt.Errorf("ask %d: shell cards are off: nothing ran", seq)
 	}
 	if !now().Before(expiry) {
 		return fmt.Errorf("ask %d was good until %s and that time has passed: the general card has expired. %s", seq, expiry.Local().Format("15:04:05"), nothingRan)

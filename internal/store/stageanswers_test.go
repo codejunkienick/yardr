@@ -88,6 +88,8 @@ func TestStageAnswerChoiceMoves(t *testing.T) {
 	}
 	got := stageAsks(t, s, b.ID)
 	before := stageAnswerNotes(t, s, b.ID)
+	// A pick that reports a done keeps the branch's tip as Done does.
+	built := moveTo(t, depotPath(t, s, "web"), b.ID)
 	if err := s.AddAnswer(ctx, b.ID, store.Answer{Ask: got[0].Note.Seq, Option: 1, Words: "ship it"}, "ada"); err != nil {
 		t.Fatal(err)
 	}
@@ -95,8 +97,8 @@ func TestStageAnswerChoiceMoves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cur.Stage != "approved" {
-		t.Fatalf("after the pick the bead is in %s, want approved", cur.Stage)
+	if cur.Stage != "approved" || cur.Metadata["tip"] != built {
+		t.Fatalf("after the pick the bead is in %s with tip %v, want approved with %s", cur.Stage, cur.Metadata["tip"], built)
 	}
 	outcome, ok := stageAnswerAdvanced(t, s, b.ID, "approved")
 	if !ok || outcome != "done" {
@@ -142,11 +144,14 @@ func TestStageAnswerChoiceMoves(t *testing.T) {
 		stageAsks(t, y.api, b.ID)[0].State != store.AskOpen {
 		t.Fatalf("a refused pick left notes %d (was %d), the bead in %s, the card %s", len(after), len(before), y.stage(t, b.ID), stageAsks(t, y.api, b.ID)[0].State)
 	}
+	// An advance is no verdict: the tip stays what the last done kept.
+	kept := beadTip(t, y.api, b.ID)
+	moveTo(t, y.repo, b.ID)
 	if err := y.api.AddAnswer(y.ctx, b.ID, store.Answer{Ask: card.Note.Seq, Option: 1}, "ada"); err != nil {
 		t.Fatal(err)
 	}
-	if y.stage(t, b.ID) != "approved" {
-		t.Fatalf("after the pick of approved the bead is in %s", y.stage(t, b.ID))
+	if y.stage(t, b.ID) != "approved" || beadTip(t, y.api, b.ID) != kept {
+		t.Fatalf("after the pick of approved the bead is in %s with tip %v, want %v", y.stage(t, b.ID), beadTip(t, y.api, b.ID), kept)
 	}
 }
 
@@ -817,6 +822,7 @@ func TestStageAnswerFromLink(t *testing.T) {
 	if err != nil || len(out) != 1 {
 		t.Fatalf("outbox = %+v, %v", out, err)
 	}
+	built := moveTo(t, depotPath(t, s, "web"), b.ID)
 	if taken := stageAnswerFromLink(t, own, ctx, key, "ans1", out[0].ID, "mckean", b.ID, got[1].Note.Seq,
 		map[string]any{"option": 1, "words": "from afar"}); taken.Refused != "" {
 		t.Fatalf("the remote pick = %+v", taken)
@@ -825,8 +831,8 @@ func TestStageAnswerFromLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cur.Stage != "approved" {
-		t.Fatalf("after the remote pick the bead is in %s", cur.Stage)
+	if cur.Stage != "approved" || cur.Metadata["tip"] != built {
+		t.Fatalf("after the remote pick the bead is in %s with tip %v, want approved with %s", cur.Stage, cur.Metadata["tip"], built)
 	}
 	outcome, ok := stageAnswerAdvanced(t, s, b.ID, "approved")
 	if !ok || outcome != "done" {
@@ -870,12 +876,14 @@ func TestStageAnswerFromLink(t *testing.T) {
 	if after := stageAnswerNotes(t, y.api, b.ID); len(after) != len(movesBefore) || y.stage(t, b.ID) != "decide" {
 		t.Fatalf("a refused remote pick left notes %d (was %d), the bead in %s", len(after), len(movesBefore), y.stage(t, b.ID))
 	}
+	kept := beadTip(t, y.api, b.ID)
+	moveTo(t, y.repo, b.ID)
 	if taken := stageAnswerFromLink(t, y.own, y.ctx, movesKey, "ans2", movesOut[0].ID, "hal", b.ID, got[0].Note.Seq,
 		map[string]any{"option": 1, "words": "from afar"}); taken.Refused != "" {
 		t.Fatalf("the remote pick of approved = %+v", taken)
 	}
-	if y.stage(t, b.ID) != "approved" {
-		t.Fatalf("after the remote pick the bead is in %s, want approved", y.stage(t, b.ID))
+	if y.stage(t, b.ID) != "approved" || beadTip(t, y.api, b.ID) != kept {
+		t.Fatalf("after the remote pick the bead is in %s with tip %v, want approved with %v", y.stage(t, b.ID), beadTip(t, y.api, b.ID), kept)
 	}
 	if outcome, ok := stageAnswerAdvanced(t, y.api, b.ID, "approved"); !ok || outcome != "" {
 		t.Fatalf("advanced into approved: outcome %q, found %v; want a move that reports none", outcome, ok)

@@ -19,10 +19,47 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/spf13/cobra"
+
 	"yardr.dev/yardr/internal/pack"
 	"yardr.dev/yardr/internal/source"
 	"yardr.dev/yardr/internal/store"
 )
+
+// checkShellAskFlags enforces the --run-shell and --run-dir rules: neither
+// goes beside another run, depot-push or secret flag, and each needs the
+// other. Clashes are checked first so either flag beside another card's
+// flag names the clash rather than asking for its pair.
+func checkShellAskFlags(c *cobra.Command) error {
+	shell := c.Flags().Changed("run-shell")
+	dir := c.Flags().Changed("run-dir")
+	if !shell && !dir {
+		return nil
+	}
+	which := "--run-shell"
+	if !shell {
+		which = "--run-dir"
+	} else if dir {
+		which = "--run-shell/--run-dir"
+	}
+	switch {
+	case c.Flags().Changed("depot-push") || c.Flags().Changed("depot-push-off"):
+		return fmt.Errorf("--depot-push turns a depot's push on or off and %s files a shell card: one of the two", which)
+	case c.Flags().Changed("run"):
+		return fmt.Errorf("--run proposes a command of the list and %s files a shell card: one of the two", which)
+	case c.Flags().Changed("run-word"):
+		return fmt.Errorf("--run-word gives a general card's words and %s files a shell card: one of the two", which)
+	case c.Flags().Changed("secret") || c.Flags().Changed("secret-login") || c.Flags().Changed("secret-hook"):
+		return fmt.Errorf("%s files a shell card and a secret flag asks for a value: one of the two", which)
+	case c.Flags().Changed("run-test") || c.Flags().Changed("run-cmd") || c.Flags().Changed("run-role") || c.Flags().Changed("run-says") || c.Flags().Changed("run-makes") || c.Flags().Changed("run-flow") || c.Flags().Changed("run-flow-line"):
+		return fmt.Errorf("%s files a shell card: --run-test, --run-cmd, --run-role, --run-says, --run-makes, --run-flow and --run-flow-line go beside --run, not beside it", which)
+	case shell && !dir:
+		return fmt.Errorf("--run-shell needs --run-dir <dir>: the absolute directory the line runs in (D: on stdin)")
+	case dir && !shell:
+		return fmt.Errorf("--run-dir names the directory a shell card runs in: it goes with --run-shell <line> (X: on stdin)")
+	}
+	return nil
+}
 
 // askRunCarried is the run ask --run names, as it is sent: the command as
 // typed, in one string, for the yard to split and parse, and what that
@@ -359,6 +396,16 @@ func groupAddCommand(command string) bool {
 		words = words[1:]
 	}
 	return len(words) >= 3 && words[0] == "group" && words[1] == "add"
+}
+
+// groupSetCommand reports whether command is the run ask group set <name>
+// ...: those words, with or without the leading yardr.
+func groupSetCommand(command string) bool {
+	words := strings.Fields(command)
+	if len(words) > 0 && words[0] == "yardr" {
+		words = words[1:]
+	}
+	return len(words) >= 3 && words[0] == "group" && words[1] == "set"
 }
 
 // groupAddPrompt reads what a run ask of group add ... carries: the text

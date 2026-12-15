@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -917,12 +918,14 @@ func TestSpeakerFilterKey(t *testing.T) {
 // A user's identity in a source is one to one: setting another user's
 // to the member id one already holds is refused in the write that
 // sets it, as the terminal runs it and as an approval runs it (the
-// operator), and neither user's identity moves.
+// operator), and neither user's identity moves. A crew member is another
+// speaker in the same space, where the source hears by identity.
 func TestUserIdentityOneToOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := storetest.New(t)
 	declarePack(t, s, "slack")
+	declarePack(t, s, "github")
 	for _, u := range []string{"ada", "bo"} {
 		if _, err := s.AddUser(ctx, u, u); err != nil {
 			t.Fatal(err)
@@ -933,7 +936,7 @@ func TestUserIdentityOneToOne(t *testing.T) {
 	}
 	// By terminal: bo, as themselves.
 	if err := s.SetIdentity(ctx, "bo", "slack", store.Identity{ID: "U012"}, "bo"); err == nil ||
-		!strings.Contains(err.Error(), "U012 in slack names ada already") {
+		!strings.Contains(err.Error(), "U012 in slack names user ada already") {
 		t.Fatalf("second holder by terminal = %v, want a refusal naming ada", err)
 	}
 	// By card alike: the operator, as an approval runs the same write.
@@ -946,12 +949,12 @@ func TestUserIdentityOneToOne(t *testing.T) {
 		_ = err
 	}
 	if err := s.SetIdentity(ctx, "bo", "slack", store.Identity{ID: "U012"}, "op"); err == nil ||
-		!strings.Contains(err.Error(), "names ada already") {
+		!strings.Contains(err.Error(), "names user ada already") {
 		t.Fatalf("second holder by approval = %v, want a refusal naming ada", err)
 	}
 	// A key that is another's id is the same collision.
 	if err := s.SetIdentity(ctx, "bo", "slack", store.Identity{Key: "U012"}, "bo"); err == nil ||
-		!strings.Contains(err.Error(), "names ada already") {
+		!strings.Contains(err.Error(), "names user ada already") {
 		t.Fatalf("second holder by key = %v, want a refusal naming ada", err)
 	}
 	ada, err := s.GetUser(ctx, "ada")
@@ -977,5 +980,112 @@ func TestUserIdentityOneToOne(t *testing.T) {
 	}
 	if err := s.SetIdentity(ctx, "bo", "slack", store.Identity{ID: "U012"}, "bo"); err != nil {
 		t.Fatalf("bo after ada removed theirs: %v", err)
+	}
+
+	// A crew member is not given a user's id, nor a user a crew member's
+	// id or a key in any case.
+	if _, err := s.PutCrew(ctx, store.CrewMember{Name: "porter", Runner: "herdr"}, "op"); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(name, source string, id store.Identity, want string) {
+		t.Helper()
+		if err := s.SetIdentity(ctx, name, source, id, "op"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("giving %s %+v in %s = %v, want %q", name, id, source, err, want)
+		}
+	}
+	refused("porter", "slack", store.Identity{ID: "U012"}, "crew member porter: U012 in slack names user bo already: an id in a source names one speaker of the yard")
+	// The word named is the one the other speaker holds: the key where only the
+	// key clashes, not the free id beside it.
+	refused("porter", "slack", store.Identity{ID: "U9", Key: "U012"}, "crew member porter: U012 in slack names user bo already")
+	if err := s.SetIdentity(ctx, "porter", "slack", store.Identity{ID: "U7", Key: "app"}, "op"); err != nil {
+		t.Fatal(err)
+	}
+	refused("ada", "slack", store.Identity{ID: "U7"}, "user ada: U7 in slack names crew member porter already: an id in a source names one speaker of the yard")
+	refused("ada", "slack", store.Identity{Key: "APP"}, "names crew member porter already")
+	// Where both words clash, each with another speaker, the id is named with
+	// the one who holds it.
+	refused("ada", "slack", store.Identity{ID: "U7", Key: "U012"}, "user ada: U7 in slack names crew member porter already")
+	// A key that differs only in case from another's id would name both in one
+	// delivery, so the second of the two is refused, whichever it is.
+	refused("porter", "slack", store.Identity{Key: "u012"}, "crew member porter: u012 in slack names user bo already")
+	if err := s.SetIdentity(ctx, "porter", "slack", store.Identity{Key: "u9"}, "op"); err != nil {
+		t.Fatal(err)
+	}
+	refused("ada", "slack", store.Identity{ID: "U9"}, "user ada: U9 in slack names crew member porter already")
+
+	// A source that hears nobody by identity takes one id for both, and an id
+	// and a key that differ only in case.
+	for _, w := range []struct {
+		name string
+		id   store.Identity
+	}{
+		{"ada", store.Identity{Key: "octo"}}, {"porter", store.Identity{Key: "octo"}},
+		{"porter", store.Identity{Key: "robot"}}, {"ada", store.Identity{Key: "robot"}},
+		{"ada", store.Identity{ID: "U5"}}, {"porter", store.Identity{Key: "u5"}},
+		{"porter", store.Identity{Key: "u6"}}, {"ada", store.Identity{ID: "U6"}},
+	} {
+		if err := s.SetIdentity(ctx, w.name, "github", w.id, "op"); err != nil {
+			t.Errorf("giving %s %+v in github: %v", w.name, w.id, err)
+		}
+	}
+}
+
+// A source that starts to hear by identity, added or replaced, is refused
+// where one sender would name two speakers there, as ids given while it did
+// not may, and the yard's sources stay as they were. With the ids apart it is
+// taken.
+func TestPutSourceStartingToHearByIdentity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, source, pack string // pack declares the source as it stands first
+	}{
+		{"added", "chat", ""},
+		{"replacing one that hears by address", "telegram", "telegram"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := storetest.New(t)
+			if tc.pack != "" {
+				declarePack(t, s, tc.pack)
+			}
+			if _, err := s.AddUser(ctx, "ada", "me"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.PutCrew(ctx, store.CrewMember{Name: "clerk"}, "me"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetIdentity(ctx, "ada", tc.source, store.Identity{ID: "U7"}, "ada"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetIdentity(ctx, "clerk", tc.source, store.Identity{Key: "u7"}, "me"); err != nil {
+				t.Fatal(err)
+			}
+			before, err := s.Sources(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			head, err := s.Head(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "source " + tc.source + " hears by identity, but crew member clerk and user ada would both name one sender in it: give one another identity, then add the source again"
+			if _, err := s.PutSource(ctx, "s.yaml", identitySource(tc.source), "me"); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if now, _ := s.Head(ctx); now != head {
+				t.Fatalf("refused, yet %d events were logged", now-head)
+			}
+			if after, err := s.Sources(ctx); err != nil || !reflect.DeepEqual(after, before) {
+				t.Fatalf("refused, yet the sources are %+v, %v", after, err)
+			}
+
+			if err := s.SetIdentity(ctx, "clerk", tc.source, store.Identity{Key: "u8"}, "me"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.PutSource(ctx, "s.yaml", identitySource(tc.source), "me"); err != nil {
+				t.Fatalf("with the ids apart: %v", err)
+			}
+		})
 	}
 }

@@ -13,7 +13,8 @@ import (
 // carrySetupSignIn carries the selected sign-in into the connector's sources:
 // yardr probes every source through the edge before setting any hosted mint;
 // gws clears a prior mint override so the declaration's own mint stands. A
-// card that offered no choice leaves its mint as it was.
+// setup that took none (a card that offered no choice, or a kept account)
+// leaves its mint as it was.
 func (c *carrier) carrySetupSignIn(ctx context.Context, rec *store.Carry, setup *store.ConnectorSetup) ([]string, string) {
 	if setup.SignIn == source.SignInGWS {
 		return c.carrySetupGWS(ctx, rec, setup)
@@ -91,7 +92,7 @@ func setupSignInFailure(setup *store.ConnectorSetup, edge, why string) string {
 	if edge == "" {
 		edge = "<edge-url>"
 	}
-	return fmt.Sprintf("%s, but the hosted mint was not set: %s. Finish it with yardr edge setup-google %s in a terminal, then grant the preset's calls: %s.",
+	return fmt.Sprintf("%s, but the hosted mint was not set: %s. Finish it with yardr edge setup-google %s in a terminal, or keep the connector's own mint with --sign-in gws on a new setup card; then grant the preset's calls: %s.",
 		setupStands(setup), why, edge, strings.Join(setupGrantCommands(setup), "; "))
 }
 

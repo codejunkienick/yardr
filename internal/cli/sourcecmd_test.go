@@ -1461,6 +1461,16 @@ func TestSourceShowHookVerify(t *testing.T) {
 		{"sha256 said outright", plain + `    algorithm: sha256
     signature: { header: X-Sig-256, encoding: hex, prefix: "sha256=" }
 `, `hook.verify: hmac-sha256 over the body, the signature in the header X-Sig-256 as hex past the prefix "sha256="`},
+		// A signed token is named by what is checked of it, every value of
+		// the declaration quoted.
+		{"a signed token", `    scheme: jwt
+    token: { header: Authorization, prefix: "Bearer " }
+    jwks: https://www.googleapis.com/oauth2/v3/certs
+    issuer: [https://accounts.google.com, accounts.google.com]
+    audience: "{hook_url}"
+    claims: { email: "{secret}", email_verified: true }
+    strip: [authorizationEventObject.systemIdToken]
+`, `hook.verify: a token in the header Authorization past the prefix "Bearer ", signed RS256 or ES256 by a key published at "https://www.googleapis.com/oauth2/v3/certs" (scheme jwt), naming the issuer "https://accounts.google.com" or "accounts.google.com" and the audience "{hook_url}", within a minute of its times, and the claims "email" "{secret}", "email_verified" true, where {hook_url} is the hook's public address (hook_public_url, a slash, its name) and {secret} is what its secret file holds; the body's fields "authorizationEventObject.systemIdToken" are taken out before it is kept or handed on`},
 		// A secret in the body is named by its field, quoted as a signed
 		// template is: a dot path may hold any text with something
 		// between its dots.
@@ -1634,7 +1644,7 @@ func TestSourceAddAKnownName(t *testing.T) {
 	out, err := run(t, a.sourceCmd(), "add", "aiquokka")
 	for _, want := range []string{
 		"source aiquokka saved: no call, its limits command alone",
-		"limits: its command says what the subscription of agy, claude, codex, grok, kimi, muse still carries",
+		"limits: its command says what the subscription of agy, claude, codex, copilot, grok, kimi, muse still carries",
 		"next: yardr source check aiquokka",
 		"the commands' files are under " + filepath.Join(home, "sources", "aiquokka") + ", each mode 0700: aiquokka",
 	} {

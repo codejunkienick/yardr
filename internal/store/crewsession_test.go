@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -918,7 +919,7 @@ func TestJournalHandoffPerSession(t *testing.T) {
 	// The same words are told apart by the session that wrote them: hal
 	// saying them again is a repeat though the line wrote since, the line
 	// saying hal's newest words is a handoff of its own though they are the
-	// journal's newest, and hal's next session, once started, saying them
+	// journal's newest, and hal's next session, once it starts, saying them
 	// again is a handoff of its own too.
 	handoff := func(from context.Context, text string) bool {
 		t.Helper()
@@ -949,11 +950,27 @@ func TestJournalHandoffPerSession(t *testing.T) {
 	if got := written(); !slices.Equal(got, want) {
 		t.Fatalf("handoffs = %q, want %q", got, want)
 	}
+	// hal's session wrote these while its start was still being recorded, so
+	// the record of that start keeps the restart they ask for.
 	if err := s.CrewStartedFor(ctx, "yardmaster", "hal", shell); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ = s.GetCrew(ctx, "yardmaster"); r.Conversations["hal"].RestartRequested != "handoff" {
+		t.Errorf("hal restart once started = %q, want handoff", r.Conversations["hal"].RestartRequested)
+	}
+	if !handoff(pane, "hal moves on") {
+		t.Error("hal's handoff again, in the session that wrote it, was written: want a repeat")
+	}
+	// The next start answers that request at its first record, so the new
+	// session's handoff in the same words is its own before the start ends.
+	if err := s.CrewStartingFor(ctx, "yardmaster", "hal", shell); err != nil {
 		t.Fatal(err)
 	}
 	if handoff(pane, "hal moves on") {
 		t.Error("hal's next session's handoff in the same words was taken for a repeat")
+	}
+	if err := s.CrewStartedFor(ctx, "yardmaster", "hal", shell); err != nil {
+		t.Fatal(err)
 	}
 	want = append(want, "hal:hal moves on")
 	if got := written(); !slices.Equal(got, want) {
@@ -984,6 +1001,87 @@ func TestStaleConversationWritable(t *testing.T) {
 	if err := s.CrewStatusFor(ctx, "yardmaster", "ada", "idle"); err == nil {
 		t.Errorf("CrewStatusFor never-declared ada = ok, want refusal")
 	}
+}
+
+// A start answers the restart asked before it: the start's first record takes
+// that request away. One asked while the session starts, from a terminal, from
+// the starting pane or by the daemon, is kept through the start's second record
+// and its end. A failed start leaves its pane on record, which is no start
+// underway, so the next start's first record still takes a request away.
+func TestRestartKeptWhileStarting(t *testing.T) {
+	t.Parallel()
+	s := storetest.Open(t, filepath.Join(t.TempDir(), "yard.db"))
+	ctx := seedSessionYard(t, s)
+	pane, shell := paneCtx(t, ctx)
+	term := store.WithCaller(ctx, os.Getppid())
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	stands := func(want string) {
+		t.Helper()
+		r, err := s.GetCrew(ctx, "yardmaster")
+		must(err)
+		if r.RestartRequested != want || (r.RestartRequestedAt != nil) != (want != "") {
+			t.Errorf("restart asked = %q at %v, want %q", r.RestartRequested, r.RestartRequestedAt, want)
+		}
+	}
+	taken := func(from context.Context, reason, actor string) {
+		t.Helper()
+		must(s.RequestRestartFor(from, "yardmaster", "", reason, "", actor))
+		stands(reason)
+	}
+
+	// A start records itself twice before its agent runs: before it makes the
+	// pane (the first record) and once it knows the pane's shell (the second).
+	for _, asker := range []struct {
+		from  context.Context
+		actor string
+	}{
+		{term, "jo"},
+		{pane, "yard"}, // the new session itself, known by its shell
+		{ctx, "yard"},  // the daemon
+	} {
+		taken(term, "before the start", "jo")
+		must(s.CrewStartingFor(ctx, "yardmaster", "", nil)) // as yardr down clears a start
+		stands("before the start")
+		must(s.CrewStartingFor(ctx, "yardmaster", "", shell))
+		stands("")
+		taken(asker.from, "while starting", asker.actor)
+		must(s.CrewStartingFor(ctx, "yardmaster", "", shell))
+		stands("while starting")
+		must(s.CrewStartedFor(ctx, "yardmaster", "", shell))
+		stands("while starting")
+		must(s.CrewStoppedFor(ctx, "yardmaster", "", "gone"))
+	}
+
+	must(s.CrewStartingFor(ctx, "yardmaster", "", shell))
+	must(s.CrewStartFailedFor(ctx, "yardmaster", "", "no prompt", time.Hour))
+	taken(term, "after a failed start", "jo")
+	must(s.CrewStartingFor(ctx, "yardmaster", "", shell))
+	stands("")
+	taken(term, "while retrying", "jo")
+	must(s.CrewStartingFor(ctx, "yardmaster", "", shell))
+	stands("while retrying")
+
+	// Enabling clears the retry wait but leaves a failed pane on record. The
+	// empty herdr-session marker still identifies the next start's first record.
+	must(s.CrewStartFailedFor(ctx, "yardmaster", "", "no prompt", time.Hour))
+	must(s.SetCrewEnabled(ctx, "yardmaster", true, "", "jo"))
+	taken(term, "before enabled retry", "jo")
+	first := maps.Clone(shell)
+	first[store.HandleHerdrSession] = ""
+	must(s.CrewStartingFor(ctx, "yardmaster", "", first))
+	stands("")
+
+	// If the daemon dies after the first record, the next process sees the
+	// same marker and must still take away a request asked before its start.
+	must(s.CrewStartingFor(ctx, "yardmaster", "", first))
+	taken(term, "before recovered start", "jo")
+	must(s.CrewStartingFor(ctx, "yardmaster", "", first))
+	stands("")
 }
 
 // A context nudge is recorded with its reading and a crew_context_asked

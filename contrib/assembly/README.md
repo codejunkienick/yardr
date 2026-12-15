@@ -17,7 +17,12 @@ up from it (`yardr setup`, `yardr depot init`) runs
 train's branch for a child of a train). It is routed for `approved`. With
 `YARDR_PUSH` set it first brings the base up to that remote, fast-forward
 only; a base that diverged from the remote's branch reports `failed` with a
-note saying so, never merged or forced. It then
+note saying so, never merged or forced. It lands only what the last verdict
+saw: every report of a done outcome, `bead done` or any other, keeps the
+commit the branch is at as the bead's `tip` (`none` where it reads no branch), and a branch that holds anything but that commit,
+or merge-local's own rewrite of it (with `none`, any commit over the base),
+reports `failed` with a note naming the commits (docs/line.md, "Approved: the
+assembly lands it on main"). It then
 rebases `yard/<bead>` onto the base if the base moved; a conflict goes to
 the mergers with the conflicting files: it reports `conflict` where the flow
 offers that outcome, else advances to `merge` where the flow allows it, else
@@ -78,12 +83,16 @@ is neither red nor "could not run": it is run once more on the same commit,
 with a note of the first run's output, and held with both outputs if a
 signal ends it again.
 Before the tests run, the yard keeps its disk (`yardr disk keep`): under
-`disk_keep_gb` free on GOCACHE's volume it rotates GOCACHE at a fresh
-sibling directory (not within 30 minutes of the last rotation), removes a
+`disk_keep_gb` free on GOCACHE's volume it trims live GOCACHE entries unused
+for 90 minutes, then rotates GOCACHE at a fresh sibling directory if that did
+not bring free space over the threshold (not within 30 minutes of the last
+rotation), removes a
 rotated directory once it has stood aside for 30 minutes, and clears
 go-build directories in GOTMPDIR older than 3 hours, logging a
 `disk_kept` event with what it did
-(docs/setup.md, "The machine's disk"). The daemon also removes a rotated
+(docs/setup.md, "The machine's disk"). The daemon runs the same keeping itself
+while the disk is short, at most every 10 minutes, since the gates of builders
+and reviewers start none. It also removes a rotated
 directory when its 30 minutes are over, so one does not wait for the next
 landing, and under the gate's floor the keeping and the daemon take one inside
 its 30 minutes when no go process can be using it. Best effort: a keep that fails is

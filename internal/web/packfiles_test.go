@@ -559,6 +559,16 @@ func TestPackFilePages(t *testing.T) {
 		t.Errorf("GET a file of a bead that is not there: %d, want 404", r.status)
 	}
 
+	// A card put aside is still its reader's to approve before it comes back:
+	// it draws its links as the open card does, and they open.
+	must(t, y.st.AddAnswer(ctx, b.ID, store.Answer{Ask: seq, Later: true}, "jo"))
+	if r := y.getNoFollow(base+"1", jo); r.status != http.StatusOK || len(preBlocks(r.body)) == 0 {
+		t.Errorf("GET file 1 of the card put aside: %d, want it opened: %.200s", r.status, r.body)
+	}
+	if card := y.surfaceBody("/beads/"+b.ID, jo); !strings.Contains(card, `<a class="opens" href="`+base+`1">Read the full text from the first file</a>`) {
+		t.Errorf("the card put aside draws no link to its files")
+	}
+
 	// The pages end with the ask: declined, none of them opens.
 	must(t, y.st.DeclineAsk(ctx, b.ID, seq, "not now", "jo"))
 	for _, n := range []string{"1", "20", "42"} {

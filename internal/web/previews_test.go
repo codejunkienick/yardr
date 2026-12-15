@@ -406,6 +406,14 @@ func TestPreviewsPageDrawsARunningWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A kept page's row is an address and has no card.
+	ref, err := f.st.PutBlob(ctx, []byte("<!DOCTYPE html><p>kept</p>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.PublishPage(ctx, store.NewPage{Title: "kept", Files: []store.BlobFile{{Hash: ref.Hash, Name: "p.html"}}}, "ada"); err != nil {
+		t.Fatal(err)
+	}
 
 	acting := f.as(t, "ada")
 	var got web.Previews

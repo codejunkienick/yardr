@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"yardr.dev/yardr/internal/agents"
+	"yardr.dev/yardr/internal/diskkeep"
 	"yardr.dev/yardr/internal/limits"
 	"yardr.dev/yardr/internal/store"
 )
@@ -160,12 +161,32 @@ func LimitsRunsInFlight(d *Dispatcher) int {
 	return n
 }
 
-// WarmLimitsForTest warms the cache as Run's start does, and waits for
-// the warmed keys' refreshes to land, so a test's first pass reads them.
+// WarmLimitsForTest warms the cache as the daemon's first pass does, and
+// waits for the warmed keys' refreshes to land, so a test's first pass reads
+// them.
 func WarmLimitsForTest(d *Dispatcher, ctx context.Context) {
-	d.warmLimits(ctx)
+	d.limitsWarmed = ""
+	d.rewarmLimits(ctx)
 	WaitLimitsIdle(d)
 }
+
+// MarkLimitsWarmed marks the sources as they stand as warmed for, warming no
+// key, so that a test of what a pass's own reads ask starts from a cold cache,
+// which the daemon's first pass would have warmed. A source declared or
+// replaced after it is warmed for at the next pass.
+func MarkLimitsWarmed(d *Dispatcher) {
+	warmed := &Dispatcher{Store: noLimitKeys{d.Store}, Home: d.Home}
+	warmed.rewarmLimits(context.Background())
+	d.limitsWarmed = warmed.limitsWarmed
+}
+
+// noLimitKeys is a store with nothing whose limits a warm-up asks: no group,
+// route or crew member, its sources as they are.
+type noLimitKeys struct{ store.API }
+
+func (noLimitKeys) Groups(context.Context) ([]store.Group, error)    { return nil, nil }
+func (noLimitKeys) Routes(context.Context) ([]store.Route, error)    { return nil, nil }
+func (noLimitKeys) Crew(context.Context) ([]store.CrewMember, error) { return nil, nil }
 
 // LimitsWanted is the refresher's wanted keys, sorted, for a test that
 // says a read left no want (an unresolvable one) or that a lease ended.
@@ -246,6 +267,13 @@ func SetLiveGOCACHE(d *Dispatcher, liveOf func() (string, error)) { d.gocache.li
 // not make the disk short. It is set before a pass, as SetLiveGOCACHE is.
 func SetEarlyOf(d *Dispatcher, earlyOf func(olds []store.GOCACHEDir, at time.Time) bool) {
 	d.gocache.earlyOf = earlyOf
+}
+
+// SetKeepOf makes d's looks for a keeping run keepOf where the disk is short.
+// Without one a test's passes keep nothing (diskkeep.DaemonKeeping is nil). It
+// is set before a pass, as SetLiveGOCACHE is.
+func SetKeepOf(d *Dispatcher, keepOf func(context.Context, store.API, map[string]string) (*diskkeep.Report, error)) {
+	d.gocache.keepOf = keepOf
 }
 
 // WaitForgetIdle waits for the run that makes harnesses forget old sessions in

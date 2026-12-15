@@ -48,8 +48,8 @@ func comparePeerIdentity(a, b PeerIdentity) int {
 // id.Crew of the peer name's yard, in place of the id that crew member had
 // in that source. It refuses a source that hears nobody by identity, where
 // no delivery would be heard as anyone, and an id that names a speaker
-// already, a user of this yard or a crew member of a linked one. One id
-// names one speaker, so hearing never has to choose between two. It logs
+// already: a user or crew member of this yard, or a linked yard's crew. One
+// id names one speaker, so hearing never has to choose between two. It logs
 // peer_identity_set. Mapping an id clears it from the source's ignore list
 // in the same write, as mapping a user does (setUserIdentity): a mapped
 // sender is never also ignored, and the operator has answered for this one
@@ -222,16 +222,24 @@ func (s *Store) PeerIdentities(ctx context.Context) (map[string][]PeerIdentity, 
 }
 
 // speakerHolding is the speaker, besides the crew member of the peer that is
-// being given it, whom a delivery from id in source would be heard as: a
-// user whose identity matches it, else a crew member of a linked yard mapped
-// to it. "" for nobody. It reads what the receiver reads (User.IsIn,
-// PeerIdentity.IsIn), so a clash here is an id hearing could not choose a
-// speaker for.
+// being given id, whom a delivery from it in source would be heard as: a user,
+// else a crew member of this yard, else one of a linked yard. "" for nobody.
+// It reads what the receiver reads (IsIn), so a clash here is an id hearing
+// could not choose a speaker for.
 func speakerHolding(tx *bolt.Tx, source, id, peer, crew string) (string, error) {
 	var holder string
 	err := each(tx, bUsers, "", func(_ []byte, u *User) error {
 		if holder == "" && u.IsIn(source, id) {
 			holder = u.Name
+		}
+		return nil
+	})
+	if err != nil || holder != "" {
+		return holder, err
+	}
+	err = each(tx, bCrew, "", func(_ []byte, r *CrewMember) error {
+		if holder == "" && r.IsIn(source, id) {
+			holder = "crew member " + r.Name
 		}
 		return nil
 	})
@@ -250,9 +258,8 @@ func speakerHolding(tx *bolt.Tx, source, id, peer, crew string) (string, error) 
 }
 
 // peerHolding is the crew member of a linked yard, as <crew>@<peer>, whom a
-// delivery from the sender the user identity id names in source would also
-// be heard as: the reverse of speakerHolding, for a user's new identity. ""
-// for nobody.
+// delivery from a sender that id names in source would also be heard as: the
+// reverse of speakerHolding, for a new identity. "" for nobody.
 func peerHolding(tx *bolt.Tx, source string, id Identity) (string, error) {
 	var holder string
 	err := each(tx, bPeers, "", func(_ []byte, p *Peer) error {
@@ -264,4 +271,9 @@ func peerHolding(tx *bolt.Tx, source string, id Identity) (string, error) {
 		return nil
 	})
 	return holder, err
+}
+
+// overlaps reports whether some sender value would name both i and o.
+func (i Identity) overlaps(o Identity) bool {
+	return i.is(o.ID) || i.is(o.Key) || o.is(i.ID) || o.is(i.Key)
 }

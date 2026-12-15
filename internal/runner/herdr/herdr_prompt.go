@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"yardr.dev/yardr/internal/agents"
 	"yardr.dev/yardr/internal/dispatch"
 	"yardr.dev/yardr/internal/store"
 )
@@ -56,7 +58,7 @@ func (h *Herdr) startAgent(ctx context.Context, args []string, name, prompt stri
 			return handle, nil
 		}
 	} else if err != nil {
-		return handle, err
+		return handle, h.startFailure(ctx, handle, err)
 	}
 	if up, known := h.HarnessScreen(ctx, handle); known && !up {
 		// Started, and not the harness's own screen yet: keys typed now go
@@ -138,6 +140,66 @@ func (h *Herdr) startAgent(ctx context.Context, args []string, name, prompt stri
 		handle[store.PendingPrompt] = prompt
 	}
 	return handle, nil
+}
+
+// The most of a pane's end that the error of a start herdr gave up carries
+// (see startFailure): it becomes the reason the session ends with.
+const (
+	startPaneLines = 8
+	startPaneRunes = 480
+)
+
+// startFailure is err, herdr's words for a start it gave up, followed by
+// what can be seen of it: the harness, the version of it installed and the
+// end of its pane. herdr says no more than that it timed out, and the pane
+// is closed with the start, so a report of the failure would have nothing
+// else to go by. A pane that cannot be read, and a version nothing answers,
+// leave their part out. err stays wrapped, for what reads its class (see
+// dispatch.IsRuntime).
+func (h *Herdr) startFailure(ctx context.Context, handle map[string]any, err error) error {
+	kind, _ := handle[harnessKind].(string)
+	saw := strings.TrimSpace("harness " + kind + " " + h.HarnessVersion(ctx, kind))
+	if pane := h.startPane(ctx, handle, kind); pane != "" {
+		saw += "; pane: " + pane
+	}
+	return fmt.Errorf("%w (%s)", err, saw)
+}
+
+// startPane is the end of the pane of a start that failed, on one line: its
+// last startPaneLines lines that say something, cut to startPaneRunes from
+// the front, so that the newest stand whole. Blank lines and rules say
+// nothing. The reason reaches session_failed, the feed and the yard's mail,
+// so a line that names a value is left out: one with "=", the shape of a
+// setting or a credential, and one naming a variable that holds the kind's
+// API key, whose end Claude Code's key dialog draws.
+func (h *Herdr) startPane(ctx context.Context, handle map[string]any, kind string) string {
+	// More are read than are kept, to make up for the ones left out.
+	tail, err := h.Tail(ctx, handle, 4*startPaneLines)
+	if err != nil {
+		return ""
+	}
+	harness, _ := agents.Lookup(kind)
+	var lines []string
+	rows := strings.Split(tail, "\n")
+	if strings.HasPrefix(tail, "…") {
+		// CutTail cut mid-line: what is left of that line may be the end of
+		// a value whose "=" or name went with its start.
+		rows = rows[1:]
+	}
+	for _, l := range rows {
+		// The runs of spaces are a TUI's columns and padding.
+		l = strings.Join(strings.Fields(l), " ")
+		if l == "" || isRule(strings.ReplaceAll(l, " ", "")) || strings.Contains(l, "=") ||
+			slices.ContainsFunc(harness.LoginEnv, func(name string) bool { return strings.Contains(l, name) }) {
+			continue
+		}
+		lines = append(lines, l)
+	}
+	out := []rune(strings.Join(lines[max(len(lines)-startPaneLines, 0):], "; "))
+	if len(out) > startPaneRunes {
+		return "…" + string(out[len(out)-startPaneRunes+1:])
+	}
+	return string(out)
 }
 
 // promptBound bounds herdr's wait for an agent to start on a prompt

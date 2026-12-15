@@ -429,8 +429,8 @@ func withStatus(crew []store.CrewMember, with string) string {
 }
 
 // memberStatus is the state of a crew member in footplate's words. It uses the
-// crew state and status directly, but for a login screen: a member there reads
-// no mail, however its runtime reads it, and "idle" would say it does
+// crew state and status directly, but for a harness not logged in: such a member
+// reads no mail, however its runtime reads it, and "idle" would say it does
 // (yardr-302g). yardr chat adds a refinement for failed retries.
 func memberStatus(r store.CrewMember) string {
 	switch r.State {

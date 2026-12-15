@@ -1,30 +1,38 @@
 # Drive as a declared source: files listed, read and shared with one
 # address, folders and empty Google Docs and Slides created for the
 # docs and slides sources to fill, a file copied whole (a Doc keeps its
-# formatting, for the docs source to replace the text of), a file's
-# comments listed and replied to, resolving with the reply when asked,
-# and a file's bytes put in and taken out. An upload is two calls: blank
-# makes an empty file with its name and parent, and upload fills it with
-# a local file's bytes by Drive's media upload (uploadType=media, the
-# file as the whole body), 5 MB at most, Drive's limit for that upload.
+# formatting, for the docs source to replace the text of), renamed or
+# moved to another folder, a file's comments listed and replied to,
+# resolving with the reply when asked, and a file's bytes put in and
+# taken out. An upload is two calls: blank makes an empty file with its
+# name and parent, and upload fills it with a local file's bytes by
+# Drive's media upload (uploadType=media, the file as the whole body),
+# 5 MB at most, Drive's limit for that upload.
 # upload is the one call that changes a file's content, and it replaces
 # all of it; Drive keeps the earlier revisions. A download writes a
 # stored file's bytes into the working directory (alt=media); a Google
 # Doc, Sheet or Slides file has no stored bytes and Drive refuses it.
+# An export is what takes one of those out: it writes the file as a PDF,
+# an Office file, CSV or plain text, as the call lists, into the working
+# directory the same way, and Drive caps an export at 10 MB.
 # What type Drive gives an uploaded file is unknown until a real trial:
 # the body goes as application/octet-stream, the yard's type for every
 # raw body, and the file's type is not set by the call.
-# What it never does: no delete, no Drive update verb but upload (no
-# rename, no move: a copy is a call of its own), no trash, no multipart
-# or resumable upload (so nothing over 5 MB), no type set on a file of
-# its own, no export of a Doc, Sheet or Slides file to another format,
-# and no paging (pageToken is not declared, so one page is all a call
-# reads). A share is reader or
-# commenter to one address: no writer or owner, no domain or
-# anyone-with-link share, no unsharing. A copy is one file under a new
-# name, in one folder when asked: no folder copied. A reply answers a
-# comment that is there: no new top-level anchored comment (anchors are
-# fragile), no deleting, no reopen, and no hearing comments as events.
+# A rename gives a file a new name and a move takes it out of one folder
+# into another, each a PATCH of the file (the name as the body, or
+# addParents and removeParents in the query and no body); neither sets
+# supportsAllDrives, so a file in a Shared Drive is outside them.
+# What it never does: no delete, no Drive update verb but upload, rename
+# and move (a copy is a call of its own), no trash, no multipart or
+# resumable upload (so nothing over 5 MB), no type set on a file of its
+# own, no export to a format the call does not list, and no paging
+# (pageToken is not declared, so one page is all a call reads). A share
+# is reader or commenter to one address: no writer or owner, no domain
+# or anyone-with-link share, no unsharing. A copy is one file under a
+# new name, in one folder when asked: no folder copied. A reply answers
+# a comment that is there: no new top-level anchored comment (anchors
+# are fragile), no deleting, no reopen, and no hearing comments as
+# events.
 #
 # Checked against the discovery document
 # (https://www.googleapis.com/discovery/v1/apis/drive/v3/rest) on 16
@@ -52,6 +60,20 @@
 # Drive, a Docs, Sheets or Slides file needing files.export. The document
 # gives a media upload's limit as Drive's whole 5 TB; the 5 MB is Drive's
 # upload guide's, for a simple upload, above which it asks a resumable one.
+# The rename, move and export checked 9 December 2026: files.update is
+# PATCH of the file's metadata with patch semantics (only the fields the
+# body names change), takes addParents and removeParents as comma
+# separated ids in the query, and answers the file in the fields the
+# call names; files.export is GET of the file's id with /export, takes a
+# required mimeType in the query, answers the exported bytes, and limits
+# the exported content to 10 MB. Tried on 9 December 2026 with a gws
+# login: a rename and a move answered the new name and parents, and file
+# read the same back; a move whose from names no file was refused with a
+# 404 and changed nothing, while one whose from names a folder the file is
+# not in moved it to the folder named by to all the same, so from guards
+# nothing and file is read first; an export of a Doc as pdf wrote a file
+# that begins %PDF, as docx and pptx a zip, and as a format the file's
+# type has no export to was refused with a 400.
 #
 # The credential mints like google-mail's: GOOGLE_ACCOUNT names the
 # account (an address, no secret) and google-mint, beside this file,
@@ -59,7 +81,7 @@
 # takes no idempotency key, so the file names none: a folder or a copy
 # tried again after a lost answer is made twice.
 name: google-drive
-about: Drive files listed, read, copied and shared; folders and empty Docs and Slides created; comments listed and replied to; files uploaded and downloaded.
+about: Drive files listed, read, copied, renamed, moved and shared; folders and empty Docs and Slides created; comments listed and replied to; files uploaded, downloaded and exported.
 base: https://www.googleapis.com
 credential:
   env: GOOGLE_TOKEN
@@ -162,6 +184,26 @@ calls:
       path: /drive/v3/files/{id}
       query: { alt: media }
     answer: { file: true }
+  export:
+    kind: read
+    about: Export a Google Doc, Sheet or Slides file to another format, into the working directory, 10 MB at most; Drive refuses a format the file's type has no export to
+    params:
+      id: { type: string, pattern: "^[A-Za-z0-9_-]+$", max: 200, log: true }
+      mimeType:
+        type: enum
+        values:
+          - application/pdf
+          - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+          - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+          - application/vnd.openxmlformats-officedocument.presentationml.presentation
+          - text/csv
+          - text/plain
+          - text/markdown
+    request:
+      method: GET
+      path: /drive/v3/files/{id}/export
+      query: { mimeType: "{mimeType}" }
+    answer: { file: true }
   copy:
     kind: update
     about: Copy a file whole, formatting and all, under a new name
@@ -175,6 +217,30 @@ calls:
       query: { fields: "id,name,webViewLink" }   # Drive answers a default few fields unless told which
       body: { name: "{name}", parents: ["{parent}"] }
     answer: { select: [id, name, webViewLink] }
+  rename:
+    kind: update
+    about: Rename a file; its folder and content stay
+    params:
+      id: { type: string, pattern: "^[A-Za-z0-9_-]+$", max: 200, log: true }
+      name: { type: string, pattern: '^[^\n]+$', max: 200 }   # free text, held to one non-empty line: its value is in no event
+    request:
+      method: PATCH
+      path: /drive/v3/files/{id}
+      query: { fields: "id,name" }   # Drive answers a default few fields unless told which
+      body: { name: "{name}" }
+    answer: { select: [id, name] }
+  move:
+    kind: update
+    about: Move a file from one folder to another; read file first for its current parent, which is the folder to move it from
+    params:
+      id: { type: string, pattern: "^[A-Za-z0-9_-]+$", max: 200, log: true }
+      from: { type: string, pattern: "^[A-Za-z0-9_-]+$", max: 200, log: true }   # the folder it is in, one of file's parents; Drive refuses an id that names nothing, and ignores a folder the file is not in
+      to: { type: string, pattern: "^[A-Za-z0-9_-]+$", max: 200, log: true }   # the folder it goes into
+    request:
+      method: PATCH
+      path: /drive/v3/files/{id}
+      query: { addParents: "{to}", removeParents: "{from}", fields: "id,name,parents" }   # the parents change in the query, so the call sends no body
+    answer: { select: [id, name, parents] }
   share:
     kind: update
     about: Share a file with one address, reader or commenter
@@ -214,5 +280,9 @@ calls:
     answer: { select: [id, content, action] }   # the reply it made; action only when it resolved
 
 # The mint runs gws on this machine; GWS_BIN may name another copy.
+# install-gws leaves it in ~/.local/bin where npm cannot write its global
+# directory, which a server's PATH need not hold: any names the mint's
+# common directories, so the yard finds gws there all the same.
 needs:
-  - { program: gws, env: GWS_BIN, install: [install-gws] }
+  - { program: gws, env: GWS_BIN, any: [~/.local/bin/gws, ~/.cargo/bin/gws, /opt/homebrew/bin/gws, /usr/local/bin/gws], install: [install-gws] }
+  - { program: curl }

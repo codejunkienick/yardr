@@ -33,9 +33,14 @@ import (
 const purgeAsk = "?"
 
 // nothingStopped is the sentence a refusal of --purge ends with: it came
-// before anything was stopped or deleted. It is a sentence of its own, passed
+// before anything was stopped or deleted. noAgentStopped is the one where a
+// server that answered nothing, and the daemon, were stopped before the
+// refusal could be made (readForDown). Each is a sentence of its own, passed
 // through %s, so the error strings that carry it do not end in a period.
-const nothingStopped = "Nothing was stopped or deleted."
+const (
+	nothingStopped = "Nothing was stopped or deleted."
+	noAgentStopped = "No agent was stopped and nothing was deleted."
+)
 
 // purgeFlag is --purge: whether it was given, and the name it was given.
 type purgeFlag struct {
@@ -259,9 +264,13 @@ func readYard(ctx context.Context, cfg *config.Config, st store.API) (*yardFacts
 // is left. An error is one that kept it from doing anything: a --purge that
 // was not agreed to among them.
 func (a *app) uninstallYard(w, warn io.Writer, ctx context.Context, cfg *config.Config, yes bool, wait time.Duration, purge purgeFlag) (*uninstallReport, error) {
-	rep := &uninstallReport{Home: cfg.Home, Login: []loginUnit{}}
+	rep := &uninstallReport{Home: cfg.Home, Login: []loginUnit{}, Left: []leftThing{}}
 	var facts *yardFacts
-	down, err := a.down(w, warn, ctx, cfg, yes, wait, loginAll, func(st store.API) error {
+	down, err := a.down(w, warn, ctx, cfg, yes, wait, loginAll, func(found downFound) error {
+		st, end := found.st, nothingStopped
+		if found.hung {
+			end = noAgentStopped
+		}
 		f, err := readYard(ctx, cfg, st)
 		if err != nil {
 			return err
@@ -271,9 +280,9 @@ func (a *app) uninstallYard(w, warn io.Writer, ctx context.Context, cfg *config.
 			// The store goes with the home, and in it what only the operator
 			// may change: a line, asked of the store, before anything stops.
 			if err := st.May(ctx, a.who(), store.ActDeleteYardHome, store.Object{Kind: store.KindYard}); err != nil {
-				return fmt.Errorf("%w. %s", err, nothingStopped)
+				return fmt.Errorf("%w. %s", err, end)
 			}
-			return a.agreePurge(w, cfg, f, purge.name, yes)
+			return a.agreePurge(w, cfg, f, purge.name, yes, end)
 		}
 		return nil
 	})
@@ -293,9 +302,18 @@ func (a *app) uninstallYard(w, warn io.Writer, ctx context.Context, cfg *config.
 			refused.cmd = "uninstall"
 			return nil, refused
 		}
+		if refused, ok := err.(errAgentPane); ok {
+			refused.cmd = "uninstall"
+			return nil, refused
+		}
 		return nil, err
 	default:
-		rep.Yard, rep.Name, rep.Beads, rep.Down, rep.Confirm = true, facts.name, facts.beads, down, down.Confirm
+		rep.Yard, rep.Down, rep.Confirm = true, down, down.Confirm
+		// down never read the yard where its server answered nothing and did
+		// not stop: there are no facts of it then.
+		if facts != nil {
+			rep.Name, rep.Beads = facts.name, facts.beads
+		}
 		if down.Login == nil && managerOf() != "" {
 			// down returns before looking at login services when it cannot stop
 			// the daemon, and its JSON confirmation path deliberately removes
@@ -313,13 +331,17 @@ func (a *app) uninstallYard(w, warn io.Writer, ctx context.Context, cfg *config.
 			rep.Purge = purgeHome(ctx, cfg, facts)
 			done = rep.Purge.Error == ""
 		case !rep.Confirm:
-			rep.Purge = &purgeReport{Home: cfg.Home, Beads: facts.beads, Kept: []keptPath{},
+			rep.Purge = &purgeReport{Home: cfg.Home, Beads: rep.Beads, Kept: []keptPath{},
 				Error: "not deleted: the yard is not all stopped, or a login service of it is left",
 				Do:    yardrAt(cfg.Home) + " uninstall --purge, once more"}
 		}
 		rep.Uninstalled = done
 	}
-	rep.Left = whatIsLeft(ctx, cfg, facts, rep.Login, rep.Purge != nil && rep.Purge.Deleted)
+	// A yard that was not read has no list of what is left: without its facts
+	// the list would say no yard is in the home.
+	if !rep.Yard || facts != nil {
+		rep.Left = whatIsLeft(ctx, cfg, facts, rep.Login, rep.Purge != nil && rep.Purge.Deleted)
+	}
 	return rep, nil
 }
 
@@ -412,8 +434,9 @@ func purgeable(cfg *config.Config, f *yardFacts) error {
 
 // agreePurge is the agreement --purge needs before anything is stopped:
 // the yard's name, typed in a terminal or given as the flag's value, and
-// with nobody to ask --yes beside it. An error is a refusal.
-func (a *app) agreePurge(w io.Writer, cfg *config.Config, f *yardFacts, given string, yes bool) error {
+// with nobody to ask --yes beside it. An error is a refusal, and ends with
+// end, which says what was not done.
+func (a *app) agreePurge(w io.Writer, cfg *config.Config, f *yardFacts, given string, yes bool, end string) error {
 	if err := purgeable(cfg, f); err != nil {
 		return err
 	}
@@ -422,15 +445,15 @@ func (a *app) agreePurge(w io.Writer, cfg *config.Config, f *yardFacts, given st
 	asks := interactive() && !a.json
 	switch {
 	case given != purgeAsk && given != f.name:
-		return fmt.Errorf("--purge=%s does not name this yard: --purge deletes %s. %s", given, what, nothingStopped)
+		return fmt.Errorf("--purge=%s does not name this yard: --purge deletes %s. %s", given, what, end)
 	case given != purgeAsk && (yes || asks):
 		// Named on the command line: by a person at a terminal, or by a
 		// caller that says --yes too.
 		return nil
 	case given != purgeAsk:
-		return fmt.Errorf("--purge deletes %s. With nobody to ask (no terminal) it needs --yes beside the yard's name: %s. %s", what, both, nothingStopped)
+		return fmt.Errorf("--purge deletes %s. With nobody to ask (no terminal) it needs --yes beside the yard's name: %s. %s", what, both, end)
 	case !asks:
-		return fmt.Errorf("--purge deletes %s. With nobody to ask (no terminal) it takes the yard's name as its value, and --yes: %s. %s", what, both, nothingStopped)
+		return fmt.Errorf("--purge deletes %s. With nobody to ask (no terminal) it takes the yard's name as its value, and --yes: %s. %s", what, both, end)
 	}
 	fmt.Fprintf(w, "yardr uninstall --purge deletes %s.\n", what)
 	fmt.Fprintln(w, "Kept: a depot's repository, a worktree with uncommitted changes, every branch, and this program.")
@@ -440,7 +463,7 @@ func (a *app) agreePurge(w io.Writer, cfg *config.Config, f *yardFacts, given st
 		return err
 	}
 	if strings.TrimSpace(typed) != f.name {
-		return fmt.Errorf("%q is not the yard's name. %s", strings.TrimSpace(typed), nothingStopped)
+		return fmt.Errorf("%q is not the yard's name. %s", strings.TrimSpace(typed), end)
 	}
 	return nil
 }
@@ -776,7 +799,9 @@ func (r *uninstallReport) print(w io.Writer) {
 			}
 		}
 	}
-	fmt.Fprintln(w, "\nNot touched, and where each is:")
+	if len(r.Left) > 0 {
+		fmt.Fprintln(w, "\nNot touched, and where each is:")
+	}
 	for _, l := range r.Left {
 		line := l.Path
 		if l.Detail != "" {

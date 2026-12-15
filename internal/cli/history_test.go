@@ -235,10 +235,17 @@ func TestEventsSinceAndKind(t *testing.T) {
 	if len(old) != len(all) {
 		t.Errorf("--since 2020 = %d events, want all %d", len(old), len(all))
 	}
-	// A future time keeps none.
+	// A future time or an unmatched kind keeps none, and prints [] not null.
 	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-	if evs := events("--since", future); len(evs) != 0 {
-		t.Errorf("--since future = %d events, want none", len(evs))
+	for _, args := range [][]string{{"--since", future}, {"--kind", "no-such-kind"}} {
+		aj := &app{st: st, actor: "me", json: true}
+		got, err := run(t, aj.eventsCmd(), args...)
+		if err != nil {
+			t.Fatalf("events %v --json: %v", args, err)
+		}
+		if got != "[]\n" {
+			t.Errorf("events %v --json = %q, want %q", args, got, "[]\n")
+		}
 	}
 	// With -n, the newest of those in the window.
 	if evs := events("--since", "2h", "-n", "5"); len(evs) != 5 {

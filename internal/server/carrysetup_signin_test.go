@@ -124,6 +124,7 @@ func plantAccountOf(t *testing.T, st *store.Store, pack, account string) string 
 // through the edge once, with the account the card wrote, and sets the hosted
 // mint, each verified back, before the grants.
 func TestCarrySetupSignInYardr(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, bead, edge, c, srv := signInYard(t)
 
@@ -184,6 +185,8 @@ func TestCarrySetupSignInYardr(t *testing.T) {
 	if mints := edge.State().Mints; len(mints) != 3 {
 		t.Fatalf("the edge took %d probes, want one for calendar and one for each of docs and slides", len(mints))
 	}
+
+	carrySetupSignInHosted(t)
 }
 
 // With no connection at the edge the card fails naming the page to connect at,
@@ -192,6 +195,7 @@ func TestCarrySetupSignInYardr(t *testing.T) {
 // the scope check, and a connector of two sources stands half set for neither:
 // every source is probed before any is set.
 func TestCarrySetupSignInRefusals(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, bead, edge, c, srv := signInYard(t)
 	edge.Behave(func(b *standin.EdgeBehaviour) {
@@ -208,7 +212,7 @@ func TestCarrySetupSignInRefusals(t *testing.T) {
 	for _, want := range []string{
 		"connector google-calendar is applied and the account GOOGLE_ACCOUNT is set in",
 		"the hosted mint was not set: connect first at " + srv.URL + "/connectors/google.",
-		"Finish it with yardr edge setup-google " + srv.URL + " in a terminal, then grant the preset's calls: yardr source grant google-calendar read --crew yardmaster",
+		"Finish it with yardr edge setup-google " + srv.URL + " in a terminal, or keep the connector's own mint with --sign-in gws on a new setup card; then grant the preset's calls: yardr source grant google-calendar read --crew yardmaster",
 	} {
 		if !strings.Contains(lines, want) {
 			t.Fatalf("the failed card has no %q:\n%s", want, lines)
@@ -245,6 +249,7 @@ func TestCarrySetupSignInRefusals(t *testing.T) {
 // An approval that chose gws carries out as one always did: no probe, no hosted
 // mint, the connector's own mint standing, and the grants made.
 func TestCarrySetupSignInGWS(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, bead, edge, c, _ := signInYard(t)
 	seq := signInAsk(t, st, bead, "google-calendar", "gws")
@@ -303,5 +308,188 @@ func TestCarrySetupSignInGWS(t *testing.T) {
 	}
 	if lines := resolvedLines(t, st2, bead2, gwsSeq); !strings.Contains(lines, "mint restored to the connector's own mint") {
 		t.Fatalf("the carried-out card does not say the mint was restored:\n%s", lines)
+	}
+}
+
+// A setup that keeps the account its source holds, with no sign-in named, leaves
+// the source's mint as it stands and goes on to the grants, though the edge
+// would refuse the account for being another than the one connected there: the
+// card says the sign-in stays as it is, and the carrying out makes no call to
+// the edge. The same setup naming yardr is still tried at the edge as ever, and
+// stops before the grants in words that name --sign-in gws as the other way.
+func TestCarrySetupKeepLeavesTheMint(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, bead, edge, c, _ := signInYard(t)
+	// An earlier setup left the source on the account of a gws login, and the
+	// operator set a mint of their own over the declaration's.
+	first := signInAsk(t, st, bead, "google-calendar", "gws")
+	if did, err := c.carryNext(ctx); err != nil || !did {
+		t.Fatalf("carryNext = %v, %v", did, err)
+	}
+	if rec := carryState(t, st, bead, first); rec.State != store.CarryDone {
+		t.Fatalf("the first record = %+v, want done", rec)
+	}
+	const mint = "/usr/local/bin/ops-mint"
+	if _, err := st.SetSource(ctx, "google-calendar", store.SourceMintCommand, mint, "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	edge.Behave(func(b *standin.EdgeBehaviour) {
+		b.MintRefuse, b.MintReason = 403, "Google is connected for this account as ada@example.com, not ops@example.com: the edge mints only for the address the account connected, so a call as another Google account needs a local mint"
+	})
+
+	seq := askSetupApprove(t, st, bead, "pack setup google-calendar --crew yardmaster --preset create --account keep")
+	if words := strings.Join(askedSetupCard(t, st, bead, seq).Does, "\n"); !strings.Contains(words, "the sign-in stays as it is (the account is kept); --sign-in yardr or gws changes it.") {
+		t.Fatalf("the card's words are\n%s\nwant the sign-in said to stay as it is", words)
+	}
+	if did, err := c.carryNext(ctx); err != nil || !did {
+		t.Fatalf("carryNext = %v, %v", did, err)
+	}
+	if rec := carryState(t, st, bead, seq); rec.State != store.CarryDone {
+		t.Fatalf("the record = %+v, want done, with the card\n%s", rec, resolvedLines(t, st, bead, seq))
+	}
+	if src, err := st.GetSource(ctx, "google-calendar"); err != nil || src.MintCommand != mint {
+		t.Fatalf("the source = %+v, %v, want the mint it had, %s", src, err, mint)
+	}
+	if mints := edge.State().Mints; len(mints) != 0 {
+		t.Fatalf("the edge took %+v, want no call", mints)
+	}
+	if lines := resolvedLines(t, st, bead, seq); strings.Contains(lines, "mint set to") || strings.Contains(lines, "mint restored") {
+		t.Fatalf("the carried-out card sets a mint:\n%s", lines)
+	}
+	grantHeld(t, st, "google-calendar", store.Grantee{Crew: "yardmaster"}, "create", "read")
+
+	// Naming yardr beside keep is the sign-in it always was: tried at the edge,
+	// refused there, and the grants of the preset left unmade.
+	yardrSeq := askSetupApprove(t, st, bead, "pack setup google-calendar --crew yardmaster --preset everything --sign-in yardr --account keep")
+	if did, err := c.carryNext(ctx); err != nil || !did {
+		t.Fatalf("carryNext = %v, %v", did, err)
+	}
+	if rec := carryState(t, st, bead, yardrSeq); rec.State != store.CarryFailed {
+		t.Fatalf("the record = %+v, want failed", rec)
+	}
+	if lines := resolvedLines(t, st, bead, yardrSeq); !strings.Contains(lines, "or keep the connector's own mint with --sign-in gws on a new setup card;") {
+		t.Fatalf("the failed card does not name --sign-in gws:\n%s", lines)
+	}
+	if mints := edge.State().Mints; len(mints) != 1 {
+		t.Fatalf("the edge took %d calls, want the one probe of the named yardr", len(mints))
+	}
+	grantHeld(t, st, "google-calendar", store.Grantee{Crew: "yardmaster"}, "create", "read")
+}
+
+// On a hosted yard, Calendar, Drive, Docs and Sheets offer gws first and yardr
+// second with gws as the default and the hosted card line; Gmail offers gws
+// alone, takes it with no --sign-in and refuses --sign-in yardr; non-Google
+// connectors offer no sign-in; a hosted yard with no edge address still offers
+// gws; and --account keep still leaves the source's mint as it stands.
+func carrySetupSignInHosted(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	st, bead, edge, c, srv := signInYard(t)
+	if err := st.SetSetting(ctx, store.HostedSetting, "true", "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		hostedFollows  = " You sign in to Google in your own browser with a client of your own, and paste back the address your browser could not open into a secret card the yardmaster asks for."
+		hostedGWSOfTwo = "the sign-in is gws, of gws or yardr." + hostedFollows
+		hostedGWSAlone = "the sign-in is gws." + hostedFollows
+		hostedYardr    = "the sign-in is yardr, of gws or yardr."
+		hostedKeep     = "the sign-in stays as it is (the account is kept); --sign-in gws or yardr changes it."
+	)
+
+	// Calendar, Drive, Docs and Sheets each offer gws first and yardr second,
+	// default to gws, carry with no edge probe, and keep their declared mint.
+	for _, pack := range []string{"google-calendar", "google-drive", "google-docs", "google-sheets"} {
+		seq := signInAsk(t, st, bead, pack, "")
+		if words := strings.Join(askedSetupCard(t, st, bead, seq).Does, "\n"); !strings.Contains(words, hostedGWSOfTwo) {
+			t.Fatalf("%s hosted card says\n%s\nwant %q", pack, words, hostedGWSOfTwo)
+		}
+		if did, err := c.carryNext(ctx); err != nil || !did {
+			t.Fatalf("%s carryNext = %v, %v", pack, did, err)
+		}
+		if rec := carryState(t, st, bead, seq); rec.State != store.CarryDone {
+			t.Fatalf("%s carry record = %+v, want done", pack, rec)
+		}
+		if src, err := st.GetSource(ctx, pack); err != nil || src.MintCommand != "" {
+			t.Fatalf("%s source = %+v, %v, want the connector's own mint", pack, src, err)
+		}
+	}
+	if mints := edge.State().Mints; len(mints) != 0 {
+		t.Fatalf("hosted default gws setups made %d edge probes, want 0", len(mints))
+	}
+
+	// Gmail on a hosted yard offers gws alone, takes it with no --sign-in,
+	// carries cleanly, and refuses --sign-in yardr naming the single choice.
+	mailAccount := plantAccountOf(t, st, "google-mail", "ops@example.com")
+	if _, err := st.AddAsk(ctx, bead, store.Ask{Question: "Set up Gmail?", To: "mckean",
+		Context: []string{"test"}, Run: &store.AskRun{Argv: strings.Fields("pack setup google-mail --crew yardmaster --preset read --sign-in yardr --account " + mailAccount)}}, "yardmaster"); err == nil || !strings.Contains(err.Error(), "the card offers the sign-in gws: --sign-in takes one of them") {
+		t.Fatalf("hosted google-mail --sign-in yardr = %v, want single-choice refusal", err)
+	}
+	mailSeq := signInAskAccount(t, st, bead, "google-mail", "", mailAccount)
+	if words := strings.Join(askedSetupCard(t, st, bead, mailSeq).Does, "\n"); !strings.Contains(words, hostedGWSAlone) {
+		t.Fatalf("hosted google-mail card says\n%s\nwant %q", words, hostedGWSAlone)
+	}
+	if did, err := c.carryNext(ctx); err != nil || !did {
+		t.Fatalf("google-mail carryNext = %v, %v", did, err)
+	}
+	if rec := carryState(t, st, bead, mailSeq); rec.State != store.CarryDone {
+		t.Fatalf("google-mail carry record = %+v, want done", rec)
+	}
+	if src, err := st.GetSource(ctx, "google-mail"); err != nil || src.MintCommand != "" {
+		t.Fatalf("google-mail source = %+v, %v, want the connector's own mint", src, err)
+	}
+
+	// A non-Google connector (github, minted without gws) offers no sign-in on
+	// a hosted yard.
+	ghSeq := askSetupApprove(t, st, bead, "pack setup github --crew yardmaster --preset pr-review --account new")
+	if words := strings.Join(askedSetupCard(t, st, bead, ghSeq).Does, "\n"); strings.Contains(words, "the sign-in") {
+		t.Fatalf("hosted github card says\n%s\nwant no sign-in line", words)
+	}
+	if did, err := c.carryNext(ctx); err != nil || !did {
+		t.Fatalf("github carryNext = %v, %v", did, err)
+	}
+
+	// Naming --sign-in yardr on a hosted yard still probes and sets the hosted
+	// mint, without the gws browser-paste sentence.
+	yardrSeq := signInAskAccount(t, st, bead, "google-calendar", "yardr", store.AccountKeep)
+	if words := strings.Join(askedSetupCard(t, st, bead, yardrSeq).Does, "\n"); !strings.Contains(words, hostedYardr) || strings.Contains(words, "your own browser") {
+		t.Fatalf("hosted --sign-in yardr card says\n%s\nwant %q without gws words", words, hostedYardr)
+	}
+	if did, err := c.carryNext(ctx); err != nil || !did {
+		t.Fatalf("hosted yardr carryNext = %v, %v", did, err)
+	}
+	if src, err := st.GetSource(ctx, "google-calendar"); err != nil || strings.Join(src.Mint, " ") != "yardr edge mint-google "+srv.URL+" google-calendar" {
+		t.Fatalf("hosted --sign-in yardr source = %+v, %v, want hosted mint", src, err)
+	}
+
+	// --account keep with no --sign-in leaves that standing hosted mint as it is
+	// and does not overwrite it with gws or probe the edge again.
+	keepSeq := askSetupApprove(t, st, bead, "pack setup google-calendar --crew yardmaster --preset create --account keep")
+	if words := strings.Join(askedSetupCard(t, st, bead, keepSeq).Does, "\n"); !strings.Contains(words, hostedKeep) {
+		t.Fatalf("hosted keep card says\n%s\nwant %q", words, hostedKeep)
+	}
+	if did, err := c.carryNext(ctx); err != nil || !did {
+		t.Fatalf("hosted keep carryNext = %v, %v", did, err)
+	}
+	if src, err := st.GetSource(ctx, "google-calendar"); err != nil || strings.Join(src.Mint, " ") != "yardr edge mint-google "+srv.URL+" google-calendar" {
+		t.Fatalf("hosted keep source = %+v, %v, want hosted mint left intact", src, err)
+	}
+	if mints := edge.State().Mints; len(mints) != 1 {
+		t.Fatalf("hosted keep made %d total edge probes, want only the earlier yardr one", len(mints))
+	}
+
+	// A hosted yard with no edge address still offers gws alone for both
+	// Calendar and Gmail.
+	if err := st.SetSetting(ctx, store.EdgeSetting, "", "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	for _, pack := range []string{"google-calendar", "google-mail"} {
+		seq := signInAsk(t, st, bead, pack, "")
+		if words := strings.Join(askedSetupCard(t, st, bead, seq).Does, "\n"); !strings.Contains(words, hostedGWSAlone) {
+			t.Fatalf("%s hosted without edge card says\n%s\nwant %q", pack, words, hostedGWSAlone)
+		}
+		if did, err := c.carryNext(ctx); err != nil || !did {
+			t.Fatalf("%s hosted without edge carryNext = %v, %v", pack, did, err)
+		}
 	}
 }

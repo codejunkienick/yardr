@@ -83,6 +83,9 @@ func TestSocketRefusesABeadsPaneWhatIsNotAnAgents(t *testing.T) {
 	if kind, err := st.CallerOf(store.WithCaller(ctx, os.Getpid())); err != nil || kind != store.CallerBead {
 		t.Fatalf("this process is %v, %v: want a bead's pane", kind, err)
 	}
+	if kind, err := c.CallerKind(ctx); err != nil || kind != store.CallerBead {
+		t.Errorf("CallerKind from a bead's pane = %v, %v", kind, err)
+	}
 
 	backups := filepath.Join(home, "backups")
 	must(os.MkdirAll(backups, 0o700))
@@ -108,6 +111,10 @@ func TestSocketRefusesABeadsPaneWhatIsNotAnAgents(t *testing.T) {
 		}},
 		{"CopyRepoFlows", func() error {
 			_, err := c.CopyRepoFlows(ctx, "yard", "jo", true)
+			return err
+		}},
+		{"DevicePairAskOwn", func() error {
+			_, err := c.DevicePairAskOwn(ctx, "jo", "tablet")
 			return err
 		}},
 		{"SetFlowPointer", func() error { return c.SetFlowPointer(ctx, "", "", "trains", "jo") }},
@@ -210,6 +217,10 @@ func TestSocketServesACrewPaneTheYardsRouting(t *testing.T) {
 	if kind, err := st.CallerOf(store.WithCaller(ctx, os.Getpid())); err != nil || kind != store.CallerCrew {
 		t.Fatalf("this process is %v, %v: want a crew member's pane", kind, err)
 	}
+	if _, err := c.DevicePairAskOwn(ctx, "jo", "tablet"); err == nil ||
+		!strings.Contains(err.Error(), "DevicePairAskOwn is the operator's alone") {
+		t.Errorf("DevicePairAskOwn from a crew pane = %v, want it the operator's alone", err)
+	}
 
 	if err := c.PutGroup(ctx, store.Group{Name: "builders", Runner: "herdr", Limit: 2}, "yardmaster"); err != nil {
 		t.Errorf("PutGroup from a crew pane: %v", err)
@@ -274,6 +285,20 @@ func TestSocketServesACrewPaneTheYardsRouting(t *testing.T) {
 	if err := c.MarkStopped(ctx, "nope"); err == nil || err.Error() != "MarkStopped is the daemon's alone" {
 		t.Errorf("MarkStopped from a crew pane = %v, want it the daemon's alone", err)
 	}
+	// Nor may a crew pane clear another member's start in progress: the pane
+	// checks trust it until the session is recorded as started.
+	_, err = st.PutCrew(ctx, store.CrewMember{Name: "clerk", Runner: "herdr", Config: map[string]any{"kind": "claude"}}, "jo")
+	must(err)
+	must(st.CrewStartingFor(ctx, "clerk", "", map[string]any{"agent": "yard-clerk"}))
+	if err := c.CrewStartingFor(ctx, "clerk", "", nil); err == nil || !strings.HasPrefix(err.Error(), "CrewStartingFor is the operator's alone") {
+		t.Errorf("CrewStartingFor from a crew pane = %v, want it the operator's alone", err)
+	}
+	if err := c.CrewStarting(ctx, "clerk", nil); err == nil || !strings.HasPrefix(err.Error(), "CrewStarting is the operator's alone") {
+		t.Errorf("CrewStarting from a crew pane = %v, want it the operator's alone", err)
+	}
+	if got, err := st.GetCrew(ctx, "clerk"); err != nil || got.Starting == nil {
+		t.Errorf("crew member after the refused clears = %+v, %v: want its start still in progress", got, err)
+	}
 }
 
 // A runner can make a call before the daemon records its pane handle. Its
@@ -333,6 +358,9 @@ func TestSocketServesAnExecSessionAsTheOperatorsCommand(t *testing.T) {
 	must(st.MarkRunning(ctx, sess.ID, map[string]any{"pid": os.Getpid(), "start": me.Start}))
 	if kind, err := st.CallerOf(store.WithCaller(ctx, os.Getpid())); err != nil || kind != store.CallerScript {
 		t.Fatalf("this process is %v, %v: want an exec session's command", kind, err)
+	}
+	if kind, err := c.CallerKind(ctx); err != nil || kind != store.CallerScript {
+		t.Errorf("CallerKind from an exec session = %v, %v", kind, err)
 	}
 
 	backups := filepath.Join(home, "backups")
@@ -542,6 +570,9 @@ func TestSocketServesAPersonAndACrewPaneTakingAHoldOrAnEdgeAway(t *testing.T) {
 			if kind, err := st.CallerOf(store.WithCaller(ctx, os.Getpid())); err != nil || kind != want {
 				t.Fatalf("this process is %v, %v: want %v", kind, err, want)
 			}
+			if kind, err := c.CallerKind(ctx); err != nil || kind != want {
+				t.Errorf("CallerKind from %s = %v, %v: want %v", who, kind, err, want)
+			}
 
 			if _, err := c.SetHold(ctx, y.held.ID, false, store.Expect{}, "jo"); err != nil {
 				t.Errorf("SetHold(false) from %s: %v", who, err)
@@ -577,6 +608,9 @@ func TestSocketRefusesAStartingBeadSessionTakingAHoldOrABlocksEdgeAway(t *testin
 	}
 	c.Session = sess.ID
 
+	if kind, err := c.CallerKind(ctx); err != nil || kind != store.CallerBead {
+		t.Errorf("CallerKind from a starting session = %v, %v: want a bead's", kind, err)
+	}
 	if _, err := c.SetHold(ctx, y.held.ID, false, store.Expect{}, "jo"); err == nil || !strings.Contains(err.Error(), "may hold a bead but not lift a hold") {
 		t.Errorf("SetHold(false) from a starting session = %v, want it refused", err)
 	}

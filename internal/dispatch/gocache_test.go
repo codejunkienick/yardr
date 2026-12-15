@@ -402,10 +402,60 @@ func TestRunRemovesARotatedCacheWhenItsGraceEnds(t *testing.T) {
 	}
 }
 
+// While the disk is short the daemon keeps it (diskkeep.Keep, stubbed here): at
+// most every diskkeep.KeepEvery the pass looks, asking go which cache is live
+// only then, and runs a keeping where free space is under disk_keep_gb. A
+// threshold above any machine's free space reads as short, and one of 1 GB as
+// not.
+func TestPassKeepsAShortDiskEveryKeepEvery(t *testing.T) {
+	t.Parallel()
+	y := newGOCacheYard(t)
+	t0 := *y.clock.Load()
+	kept := y.keeps()
+	// at runs a pass at the clock's time and checks how often go has been asked
+	// for the live cache and how many keepings have run.
+	at := func(after time.Duration, asked, want int32) {
+		t.Helper()
+		y.set(t0.Add(after))
+		y.pass()
+		if got := [2]int32{y.asked.Load(), kept.Load()}; got != [2]int32{asked, want} {
+			t.Fatalf("at +%v: go asked %d times and %d keepings, want %d and %d", after, got[0], got[1], asked, want)
+		}
+	}
+	at(0, 1, 1)
+	at(time.Minute, 1, 1)
+	at(diskkeep.KeepEvery-time.Second, 1, 1)
+	at(diskkeep.KeepEvery, 2, 2)
+	// Over the threshold the pass still looks, once, and keeps nothing.
+	y.keepUnder("1")
+	at(2*diskkeep.KeepEvery, 3, 2)
+	at(2*diskkeep.KeepEvery+time.Minute, 3, 2)
+}
+
+// keeps gives the yard a keeping of its own that counts its runs, and a
+// threshold above any machine's free space, so that the disk reads as short.
+func (y *gocacheYard) keeps() *atomic.Int32 {
+	y.t.Helper()
+	kept := new(atomic.Int32)
+	dispatch.SetKeepOf(y.d, func(context.Context, store.API, map[string]string) (*diskkeep.Report, error) {
+		kept.Add(1)
+		return &diskkeep.Report{}, nil
+	})
+	y.keepUnder("999999999")
+	return kept
+}
+
+// keepUnder sets disk_keep_gb.
+func (y *gocacheYard) keepUnder(gb string) {
+	y.t.Helper()
+	must(y.t, y.s.SetSetting(context.Background(), store.DiskKeepGBSetting, gb, "test"))
+}
+
 // A removal that does not end holds up neither the pass nor a stop: the pass
 // that starts the sweep returns at once, the next finds it in flight and
 // starts no other, a daemon told to stop while it is stuck stops, and the sweep
-// goes on beside them and removes the cache when it is let go.
+// goes on beside them and removes the cache when it is let go. A keeping, which
+// removes caches as a sweep does, waits for it.
 func TestAStuckSweepHoldsUpNeitherThePassNorTheStop(t *testing.T) {
 	t.Parallel()
 	y := newGOCacheYard(t)
@@ -413,6 +463,7 @@ func TestAStuckSweepHoldsUpNeitherThePassNorTheStop(t *testing.T) {
 	t0 := *y.clock.Load()
 	old := y.cache("go-build-7")
 	y.record(old, t0)
+	kept := y.keeps()
 	y.set(t0.Add(diskkeep.OldGrace))
 	stuck := make(chan struct{})
 	y.hold.Store(&stuck)
@@ -447,10 +498,18 @@ func TestAStuckSweepHoldsUpNeitherThePassNorTheStop(t *testing.T) {
 		t.Fatal("the daemon does not stop while a sweep is stuck")
 	}
 
+	if got := kept.Load(); got != 0 {
+		t.Fatalf("%d keepings while a sweep was in flight, want none", got)
+	}
+
 	close(stuck)
 	dispatch.WaitGOCACHE(y.d)
 	if y.exists(old) || len(y.recorded()) != 0 {
 		t.Fatalf("the sweep let go: cache standing %v, recorded %v", y.exists(old), y.recorded())
+	}
+	y.pass()
+	if got := kept.Load(); got != 1 {
+		t.Fatalf("%d keepings once the sweep was over, want 1", got)
 	}
 }
 

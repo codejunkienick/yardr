@@ -1,12 +1,16 @@
 # Cloudflare as a declared source: what wrangler reads of the user's
 # own account, through the Cloudflare API v4: the token verified, the
 # token's own scopes, the accounts, the zones, the Workers scripts of
-# an account, and a zone's Email Routing rules with an account's
-# destination addresses; and what wrangler writes there: a Worker
+# an account, a zone's Email Routing rules with an account's
+# destination addresses, a zone's DNS records, an account's tunnels
+# and one tunnel's configuration (its published application routes),
+# and a zone's cache rules; and what wrangler writes there: a Worker
 # script uploaded from a file, a Worker secret whose value the yard
-# reads from a secret file at call time, and an Email Routing rule
-# made or edited to send one address to a Worker. Each write is its
-# own update call, proposed and approved on its own card.
+# reads from a secret file at call time, an Email Routing rule made or
+# edited to send one address to a Worker, a DNS record made or edited,
+# a tunnel's whole configuration set, and a zone's whole set of cache
+# rules set. Each write is its own update call, proposed and approved
+# on its own card.
 #
 # Checked against developers.cloudflare.com/api on 29 October 2026:
 # the base is https://api.cloudflare.com/client/v4 and a token goes
@@ -19,6 +23,30 @@
 # GET /accounts/{account_id}/email/routing/addresses the account's
 # destination addresses, in the same envelope. An account's and a
 # zone's id are 32 hex characters, as the API returns them.
+#
+# Checked against developers.cloudflare.com/api on 13 December 2026:
+# GET /zones/{zone_id}/dns_records (with per_page=1000) answers a
+# zone's DNS records in {success, result, result_info};
+# GET /accounts/{account_id}/cfd_tunnel (with is_deleted=false and
+# per_page=100) answers the account's active Cloudflare Tunnels in the
+# same envelope; GET /accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations
+# (tunnel_id is a 36-character UUID) answers {success, result} with
+# result.config.ingress listing its published application routes; and
+# GET /zones/{zone_id}/rulesets/phases/http_request_cache_settings/entrypoint
+# answers {success, result} with result.rules listing the zone's cache
+# rules (a zone with no cache rule may answer not found).
+#
+# And for the writes, on 13 December 2026: POST
+# /zones/{zone_id}/dns_records makes a record and PATCH
+# /zones/{zone_id}/dns_records/{dns_record_id} edits one (an id of 32
+# hex characters), each taking {type, name, content, proxied, ttl,
+# comment} with proxied a JSON boolean and ttl 1 for automatic; PUT
+# /accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations takes
+# {"config":{"ingress":[...]}} and replaces the tunnel's whole
+# configuration; PUT
+# /zones/{zone_id}/rulesets/phases/http_request_cache_settings/entrypoint
+# takes {"rules":[...]} and replaces every rule of the phase. Each
+# answers {success, result}.
 #
 # GET /accounts is the one call whose reference page names no
 # API-token security and no permission group: that page is
@@ -42,7 +70,7 @@
 # with / is a file beside this one, which `yardr source add` copies
 # into the yard.
 name: cloudflare
-about: Cloudflare accounts, zones, Workers scripts and Email Routing rules and addresses, read as wrangler reads them; and Workers uploaded, their secrets put, and Email Routing rules made or edited, as wrangler writes them.
+about: Cloudflare accounts, zones, Workers scripts, Email Routing rules and addresses, DNS records, tunnels and their routes, and cache rules; and Workers uploaded, their secrets put, Email Routing rules and DNS records made or edited, and a tunnel's routes and a zone's cache rules set.
 
 # The name of the variable, never the value. A command gets it in its
 # environment under this name, and gets no other variable of the yard.
@@ -109,6 +137,45 @@ calls:
       method: GET
       path: /accounts/{account}/email/routing/addresses
     answer: { select: [success, result, result_info], max: 262144 }
+  dns_records:
+    kind: read
+    about: List a zone's DNS records
+    params:
+      zone: { type: string, pattern: "^[0-9a-f]{32}$", max: 32, log: true }
+    request:
+      method: GET
+      path: /zones/{zone}/dns_records
+      query: { per_page: "1000" }
+    answer: { select: [success, result, result_info], max: 1048576 } # a zone's records with comments can pass 256 KiB
+  tunnels:
+    kind: read
+    about: List an account's Cloudflare Tunnels
+    params:
+      account: { type: string, pattern: "^[0-9a-f]{32}$", max: 32, log: true }
+    request:
+      method: GET
+      path: /accounts/{account}/cfd_tunnel
+      query: { is_deleted: "false", per_page: "100" }
+    answer: { select: [success, result, result_info], max: 262144 }
+  tunnel_config:
+    kind: read
+    about: Read one tunnel's configuration and published application routes
+    params:
+      account: { type: string, pattern: "^[0-9a-f]{32}$", max: 32, log: true }
+      tunnel: { type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", max: 36, log: true }
+    request:
+      method: GET
+      path: /accounts/{account}/cfd_tunnel/{tunnel}/configurations
+    answer: { select: [success, result], max: 262144 }
+  cache_rules:
+    kind: read
+    about: Read a zone's cache rules
+    params:
+      zone: { type: string, pattern: "^[0-9a-f]{32}$", max: 32, log: true }
+    request:
+      method: GET
+      path: /zones/{zone}/rulesets/phases/http_request_cache_settings/entrypoint
+    answer: { select: [success, result], max: 262144 }
   worker_upload:
     kind: update
     about: Upload a Worker script from a file, as one module
@@ -158,5 +225,66 @@ calls:
       method: PUT
       path: /zones/{zone}/email/routing/rules/{rule}
       body: { name: "{address} to {worker}", enabled: true, matchers: [{ type: "literal", field: "to", value: "{address}" }], actions: [{ type: "worker", value: ["{worker}"] }] }
+    answer: { select: [success, result], max: 262144 }
+  dns_record:
+    kind: update
+    about: Make one DNS record in a zone
+    params:
+      zone: { type: string, pattern: "^[0-9a-f]{32}$", max: 32, log: true }
+      type: { type: enum, values: [A, AAAA, CNAME, TXT], log: true }
+      name: { type: string, pattern: "^[A-Za-z0-9*_.-]{1,253}$", max: 253, log: true }
+      content: { type: string, max: 2048 }
+      proxied: { type: bool, log: true }
+      comment: { type: string, max: 100 }
+    request:
+      method: POST
+      path: /zones/{zone}/dns_records
+      body: { type: "{type}", name: "{name}", content: "{content}", proxied: "{proxied}", ttl: 1, comment: "{comment}" }
+    answer: { select: [success, result], max: 262144 }
+  dns_record_edit:
+    kind: update
+    about: Edit one standing DNS record of a zone
+    params:
+      zone: { type: string, pattern: "^[0-9a-f]{32}$", max: 32, log: true }
+      record: { type: string, pattern: "^[0-9a-f]{32}$", max: 32, log: true }
+      type: { type: enum, values: [A, AAAA, CNAME, TXT], log: true }
+      name: { type: string, pattern: "^[A-Za-z0-9*_.-]{1,253}$", max: 253, log: true }
+      content: { type: string, max: 2048 }
+      proxied: { type: bool, log: true }
+      comment: { type: string, max: 100 }
+    request:
+      method: PATCH
+      path: /zones/{zone}/dns_records/{record}
+      body: { type: "{type}", name: "{name}", content: "{content}", proxied: "{proxied}", ttl: 1, comment: "{comment}" }
+    answer: { select: [success, result], max: 262144 }
+  # The two writes below replace a whole document: a tunnel's
+  # configuration is every ingress rule it has, and a phase's entrypoint
+  # every rule of the phase, so what the call does not name is deleted.
+  # A body built from a few parameters would wipe the routes and rules it
+  # leaves out, so each sends a JSON file written whole from what the
+  # matching read (tunnel_config, cache_rules) answered, and its card
+  # shows the file's digest.
+  tunnel_config_set:
+    kind: update
+    about: Set a tunnel's whole configuration, every published application route, from a JSON file
+    params:
+      account: { type: string, pattern: "^[0-9a-f]{32}$", max: 32, log: true }
+      tunnel: { type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", max: 36, log: true }
+      config: { type: file, json: true, max: 65536 }
+    request:
+      method: PUT
+      path: /accounts/{account}/cfd_tunnel/{tunnel}/configurations
+      body: "{config}"
+    answer: { select: [success, result], max: 262144 }
+  cache_rules_set:
+    kind: update
+    about: Set a zone's whole set of cache rules from a JSON file
+    params:
+      zone: { type: string, pattern: "^[0-9a-f]{32}$", max: 32, log: true }
+      rules: { type: file, json: true, max: 262144 } # as much as cache_rules reads, so a whole ruleset goes back
+    request:
+      method: PUT
+      path: /zones/{zone}/rulesets/phases/http_request_cache_settings/entrypoint
+      body: "{rules}"
     answer: { select: [success, result], max: 262144 }
 check: verify

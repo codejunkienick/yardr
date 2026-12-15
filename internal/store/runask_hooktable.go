@@ -495,7 +495,7 @@ func (w *wtx) hookTableCard(run AskRun, asking bool) (AskRun, error) {
 			return hookTableSized(run, name, sourceName, does, runCommandLine([]string{"hook", "rm", name}), "only the operator", seenMap, slices.Clone(d.Hook.Register.Ask))
 		}
 		does = []string{
-			fmt.Sprintf("it adds the hook %s: POST /hooks/%s takes deliveries from the source %s (%s).", name, name, sourceName, sourceHost(d)),
+			fmt.Sprintf("it adds the hook %s: POST /hooks/%s takes deliveries from the source %s (%s).", name, name, sourceName, hostSays(sourceHost(d))),
 		}
 		if identityHearing {
 			does = append(does, hookUnknownSays(effectiveUnknown))
@@ -508,7 +508,7 @@ func (w *wtx) hookTableCard(run AskRun, asking bool) (AskRun, error) {
 		return hookTableSized(run, name, sourceName, does, runCommandLine([]string{"hook", "rm", name}), "only the operator", seenMap, nil)
 	}
 	seenMap["hook "+name] = seen(standing.Source, standing.SecretFile, standing.Unknown, standing.As, standing.Map, standing.Says, standing.Makes)
-	first := fmt.Sprintf("it replaces the hook %s: POST /hooks/%s takes deliveries from the source %s (%s).", name, name, sourceName, sourceHost(d))
+	first := fmt.Sprintf("it replaces the hook %s: POST /hooks/%s takes deliveries from the source %s (%s).", name, name, sourceName, hostSays(sourceHost(d)))
 	if standing.Source != sourceName {
 		first += fmt.Sprintf(" It serves the source %s now.", standing.Source)
 	}

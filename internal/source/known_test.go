@@ -69,13 +69,13 @@ func TestKnownAiquokka(t *testing.T) {
 	if d.Limits == nil || len(d.Calls) != 0 || d.Credential != nil {
 		t.Fatalf("declaration = %+v, want the limits command alone", d)
 	}
-	wantKinds := map[string]string{"agy": "agy", "claude": "claude", "codex": "codex", "grok": "grok", "kimi": "kimi", "muse": "muse"}
+	wantKinds := map[string]string{"agy": "agy", "claude": "claude", "codex": "codex", "copilot": "copilot", "grok": "grok", "kimi": "kimi", "muse": "muse"}
 	if !reflect.DeepEqual(d.Limits.Kinds, wantKinds) {
 		t.Errorf("kinds = %v, want %v", d.Limits.Kinds, wantKinds)
 	}
 	if cs := d.Commands(); len(cs) != 1 || cs[0].Key != "limits.command" ||
-		strings.Join(cs[0].Argv, " ") != "aiquokka {provider} --json" {
-		t.Errorf("commands = %+v, want limits.command aiquokka {provider} --json", cs)
+		strings.Join(cs[0].Argv, " ") != "aiquokka {provider} --no-refresh --json" {
+		t.Errorf("commands = %+v, want limits.command aiquokka {provider} --no-refresh --json", cs)
 	}
 	shim, err := fs.ReadFile(files, "aiquokka")
 	if err != nil {

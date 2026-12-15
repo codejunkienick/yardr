@@ -236,6 +236,9 @@ func (w *wtx) queueFootNoteAside(row *beadRow, notes []Note, askSeq uint64, asid
 // time, and its telling is the delayed row's. Later notes queue nothing:
 // the ask opened once.
 func (w *wtx) queueAsideReturns(row *beadRow, n Note) error {
+	if isUse(n) {
+		return nil
+	}
 	notes, err := beadNotes(w.Tx, row.UUID)
 	if err != nil {
 		return err
@@ -291,7 +294,7 @@ func (w *wtx) queueAsideReturns(row *beadRow, n Note) error {
 		}
 		first := true
 		for _, m := range notes {
-			if m.Author == n.Author && m.Seq > aside.Seq && m.Seq < n.Seq {
+			if m.Author == n.Author && m.Seq > aside.Seq && m.Seq < n.Seq && !isUse(m) {
 				first = false
 				break
 			}
@@ -464,7 +467,7 @@ func (f *FootItem) askFresh(tx *bolt.Tx, cat Catalogue, at time.Time) (bool, err
 			}
 		}
 		for _, n := range notes {
-			if n.Author == r.Note.Author && n.Seq > f.AsideSeq && n.At.Before(f.Due) {
+			if n.Author == r.Note.Author && n.Seq > f.AsideSeq && n.At.Before(f.Due) && !isUse(n) {
 				return false, nil
 			}
 		}

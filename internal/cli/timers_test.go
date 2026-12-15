@@ -83,6 +83,38 @@ func TestTimerCommands(t *testing.T) {
 	if out := mustAs(t, st, "yardmaster", "timer", "list"); !strings.Contains(out, "REASON") || !strings.Contains(out, "the assembly is red") {
 		t.Fatalf("list:\n%s", out)
 	}
+	// The count is of one's own, against timer_limit, and only in the table.
+	if out := mustAs(t, st, "jo", "timer", "list"); !strings.HasSuffix(out, "\n0 of 5 live timers set by you (timer_limit)\n") {
+		t.Fatalf("jo's list:\n%s", out)
+	}
+	if out := mustAs(t, st, "jo", "timer", "list", "--all"); strings.Contains(out, "live timers set by you") {
+		t.Fatalf("list --all counts:\n%s", out)
+	}
+
+	// timer set changes the time or the reason of one's own timer, keeping
+	// its id, whom it tells and what is left out.
+	if out := mustAs(t, st, "yardmaster", "timer", "set", "t2", "--in", "3h"); !strings.Contains(out, "timer t2 set: tells jo ") || !strings.Contains(out, "(in 3h): the assembly is red") {
+		t.Fatalf("set --in: %q", out)
+	}
+	if out := mustAs(t, st, "yardmaster", "timer", "set", "t2", "the assembly is green"); !strings.Contains(out, "(in 3h): the assembly is green") {
+		t.Fatalf("set reason: %q", out)
+	}
+	if out := mustAs(t, st, "yardmaster", "timer", "list"); !strings.Contains(out, "\n2 of 5 live timers set by you (timer_limit)\n") {
+		t.Fatalf("list after set:\n%s", out)
+	}
+	refusedAs(t, st, "jo", "timer t2: yardmaster set it, and only they change it", "timer", "set", "t2", "x")
+	refusedAs(t, st, "yardmaster", "give a new time (--in, --at or --every), a new reason, or both", "timer", "set", "t2")
+	refusedAs(t, st, "yardmaster", "one of --in <duration>, --at <time> or --every <duration>", "timer", "set", "t2", "--in", "1h", "--at", "09:00")
+	// A new --every without --for keeps the 2d the timer was set to run, a
+	// reason changed in between included.
+	mustAs(t, st, "ada", "timer", "set", "t3", "stand-up at ten")
+	if err := json.Unmarshal([]byte(mustAs(t, st, "ada", "timer", "set", "t3", "--every", "2h", "--json")), &set); err != nil ||
+		set.Every != "2h" || set.Ends == nil || set.Ends.Sub(set.SetAt) != 48*time.Hour {
+		t.Fatalf("set --every = %+v, %v", set, err)
+	}
+	if _, err := as(t, st, "yardmaster", "timer", "set", "t9", "x"); exitCode(err) != 3 {
+		t.Fatalf("set of none: %v", err)
+	}
 
 	refusedAs(t, st, "clerk", "only the operator (jo) may remove the timer t1, which yardmaster set for yardmaster; this is clerk", "timer", "rm", "t1")
 	refusedAs(t, st, "ada", "which yardmaster set for jo; this is ada", "timer", "rm", "t2")
@@ -130,6 +162,8 @@ func TestTimerSettings(t *testing.T) {
 	mustAs(t, st, "jo", "settings", "set", "timer_min_every", "2s")
 	mustAs(t, st, "yardmaster", "timer", "add", "--every", "2s", "--for", "1m", "x")
 	refusedAs(t, st, "yardmaster", "yardmaster has 1 live timers, the most the yard allows one setter (timer_limit)", "timer", "add", "--in", "1h", "x")
+	// A change is no new timer, so one at the limit is still changed.
+	mustAs(t, st, "yardmaster", "timer", "set", "t1", "--in", "1h")
 	if out := mustAs(t, st, "jo", "settings", "get"); !strings.Contains(out, "timer_limit") || !strings.Contains(out, "timer_min_every") {
 		t.Fatalf("settings get:\n%s", out)
 	}

@@ -397,7 +397,7 @@ func TestStageCardInTheQueue(t *testing.T) {
 			return err
 		}
 		stage = row.Stage
-		card := tmpl.framed(row, notes, "", "", "", false).stageAsk("mckean", row.Stage, entry)
+		card := tmpl.framed(row, notes, "", "", "", "", false).stageAsk("mckean", row.Stage, entry)
 		n, err := w.storeStageAsk(row, card)
 		if err != nil {
 			return err
@@ -536,13 +536,13 @@ func TestStageCardQuestionQuote(t *testing.T) {
 			[]Note{note("builder", handover), note("reviewer", question)}, "",
 			with("Done. No new commits this session.")},
 	} {
-		if got := tmpl.framed(row, c.notes, c.by, "", "", false).Context; !slices.Equal(got, c.want) {
+		if got := tmpl.framed(row, c.notes, c.by, "", "", "", false).Context; !slices.Equal(got, c.want) {
 			t.Errorf("%s: context = %q, want %q", c.name, got, c.want)
 		}
 		// A dir depot's bead has no branch: the same card with the header's
 		// bracket left out, and nothing else of it changed.
 		dir := append([]string{strings.TrimSuffix(c.want[0], " (branch yard/yd-test)")}, c.want[1:]...)
-		if got := tmpl.framed(row, c.notes, c.by, "", "", true).Context; !slices.Equal(got, dir) || dir[0] != "Bead: yd-test — the work" {
+		if got := tmpl.framed(row, c.notes, c.by, "", "", "", true).Context; !slices.Equal(got, dir) || dir[0] != "Bead: yd-test — the work" {
 			t.Errorf("%s, dir depot: context = %q, want %q", c.name, got, dir)
 		}
 	}
@@ -576,7 +576,7 @@ func TestStageCardQuestionQuote(t *testing.T) {
 			[]Note{note("builder", handover), note("reviewer", "\n  \n")}, "",
 			[]string{"Asked at review by reviewer. The change is built and its tests passed.", "Done. No new commits this session.", "Your call."}},
 	} {
-		card := tmpl.framed(row, c.notes, "reviewer", c.group, "review", false)
+		card := tmpl.framed(row, c.notes, "reviewer", c.group, "review", "", false)
 		if want := append([]string{head}, c.want...); !slices.Equal(card.Context, want) {
 			t.Errorf("%s: context = %q, want %q", c.name, card.Context, want)
 		}

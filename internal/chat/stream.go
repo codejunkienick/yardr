@@ -50,11 +50,21 @@ func (m *Model) tail() tea.Cmd {
 }
 
 func (m *Model) event(e store.Event) tea.Cmd {
+	var asks tea.Cmd
+	if e.Kind == "noted" || e.Kind == "closed" || e.Kind == "reopened" {
+		// A note may be an ask or an answer, and the asks shown are those
+		// of open beads, which a close or a reopen changes without a note:
+		// each is read for, a notification for the user or not.
+		asks = m.loadAsks()
+	}
 	if store.Notified(e, m.opt.Me) != "" {
 		// The event says that it became a notification for the user, and
 		// not the text yardr made of it: that is read from the store. No
 		// event is both that and one of those below.
-		return m.readNotes()
+		return tea.Batch(asks, m.readNotes())
+	}
+	if asks != nil {
+		return asks
 	}
 	switch {
 	case e.Kind == "mail":
@@ -62,8 +72,6 @@ func (m *Model) event(e store.Event) tea.Cmd {
 	case e.Kind == "reaction":
 		m.react(e)
 		return nil
-	case e.Kind == "noted":
-		return m.loadAsks()
 	case e.Kind == "mail_read":
 		reader, _ := e.Data["reader"].(string)
 		// A receipt names one letter read (seq) or a position read through

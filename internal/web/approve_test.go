@@ -535,13 +535,21 @@ func webPairingApprovalAnswersInItsResponse(t *testing.T) {
 	if _, err := y.own.DevicePairState(ctx); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("the approval code could be read again by an operator: %v", err)
 	}
-	// Gone on the next visit: the bead shows only the stored sentence.
+	// Gone on the next visit: a member's page holds back the printed result
+	// as their device does, and the operator's shows only the stored sentence.
 	page = y.surfaceBody("/beads/"+b.ID, y.token("sam@example.net"))
 	if strings.Contains(page, code) {
 		t.Fatal("the bead page holds the code after the approval")
 	}
-	if !strings.Contains(page, "shown to the approver alone") {
-		t.Fatalf("the bead page lacks the safe sentence: %s", page)
+	if strings.Contains(page, "shown to the approver alone") {
+		t.Fatalf("the member's bead page leaks the approval result: %s", page)
+	}
+	opPage := y.surfaceBody("/beads/"+b.ID, y.token("jo@example.net"))
+	if strings.Contains(opPage, code) {
+		t.Fatal("the operator's bead page holds the code after the approval")
+	}
+	if !strings.Contains(opPage, "shown to the approver alone") {
+		t.Fatalf("the operator's bead page lacks the safe sentence: %s", opPage)
 	}
 	if _, err := y.own.DevicePairRedeem(ctx, code); err != nil {
 		t.Fatalf("the answered code %q does not pair: %v", code, err)
@@ -1137,6 +1145,21 @@ func TestWebMappingPickUnderAFreshSignIn(t *testing.T) {
 	}
 	if got := y.askedState(b4, seq4, "jo"); got != "put aside" {
 		t.Fatalf("the ask is %s after later, want put aside", got)
+	}
+	// The card put aside is still the operator's to pick before it comes back:
+	// its pick takes the sign-in an open card's does, and the return finds the
+	// card and picks.
+	r = y.post("/beads/"+b4, tok, y.pickForm(b4, seq4, y.pickOf(b4, seq4, store.MappingLetIn), ""))
+	loc, err = url.Parse(r.header.Get("Location"))
+	if r.status != http.StatusSeeOther || err != nil || loc.Path != "/edge/reauth" {
+		t.Fatalf("POST the pick of the card put aside: %d %q, want the gateway re-authentication: %s", r.status, r.header.Get("Location"), r.body)
+	}
+	r = y.getNoFollow(loc.Query().Get("return_to"), y.token("jo@example.net", authAt(time.Now().Add(5*time.Second))))
+	if r.status != http.StatusSeeOther || r.header.Get("Location") != "/beads/"+b4 {
+		t.Fatalf("GET the return of the card put aside: %d %q: %s", r.status, r.header.Get("Location"), r.body)
+	}
+	if got := y.askedState(b4, seq4, "jo"); got != "answered" {
+		t.Fatalf("the card put aside is %s after its pick's return, want answered", got)
 	}
 	b5, seq5 := y.mappingCard("U1001")
 	r = y.post("/beads/"+b5, tok, url.Values{

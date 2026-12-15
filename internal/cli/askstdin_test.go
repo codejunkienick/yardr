@@ -39,6 +39,9 @@ func TestParseAskStdin(t *testing.T) {
 				flowLines: []string{"in -> work", "work -> done", "done terminal"}}},
 		{"general words in order", "Q: Run it?\nC: why.\nG: bead\nG: create\nG: hello there\n",
 			askStdin{question: "Run it?", context: []string{"why."}, general: []string{"bead", "create", "hello there"}}},
+		{"shell line and directory", "Q: Set aside stray edits?\nC: The builder says its harness refused git stash.\nD: /home/ada/.yardr/worktrees/webapp/yardr-ab12\nX: git stash push --include-untracked -m 'yardr-ab12: stray edits'\n",
+			askStdin{question: "Set aside stray edits?", context: []string{"The builder says its harness refused git stash."},
+				runDir: "/home/ada/.yardr/worktrees/webapp/yardr-ab12", runShell: "git stash push --include-untracked -m 'yardr-ab12: stray edits'"}},
 	} {
 		got, err := parseAskStdin(tc.in)
 		if err != nil || !reflect.DeepEqual(got, tc.want) {
@@ -70,7 +73,7 @@ func TestParseAskStdin(t *testing.T) {
 		{"a line with no label after a labeled one", "Q: Go?\nC: why.\nand some more of it", "stdin line 3 has no label", true},
 		{"a wrapped field", "Q: Go?\n  and on\nC: why.", "stdin line 2 has no label", true},
 		{"a labeled line after an unlabeled one", "Go?\nwhy.\nC: and why", "stdin line 3 starts with the label C:", true},
-		{"an unknown label", "Q: Go?\nX: why.", "stdin line 2 has the label X:, which is none of them", true},
+		{"an unknown label", "Q: Go?\nZ: why.", "stdin line 2 has the label Z:, which is none of them", true},
 		{"a lower case label", "q: Go?", "stdin line 1 has the label q:", true},
 		{"a label with no words", "Q: Go?\nC:", "stdin line 2 is C: with no words after it", true},
 		{"a question with no words", "Q:\nC: why.", "stdin line 1 is Q: with no words after it", true},
@@ -83,8 +86,19 @@ func TestParseAskStdin(t *testing.T) {
 		{"a says line with no command", "Q: Go?\nC: why.\nS: action=opened event=issues -> done\n", "S: with no R: after it", false},
 		{"a makes line with no command", "Q: Go?\nC: why.\nM: action=opened event=issues -> task:new\n", "M: with no R: after it", false},
 		{"a flow line with no command", "Q: Go?\nC: why.\nF: in -> work\n", "F: with no R: after it", false},
-		{"an E: line", "Q: Go?\nC: why.\nE: spares\n", "has the label E:", true},
+		{"a cmd with no command", "Q: Go?\nC: why.\nE: a b\n", "E: with no R: after it", false},
 		{"a command and its words", "Q: Go?\nR: up\nG: bead\n", "R: and G:", false},
+		{"two shell lines", "Q: Go?\nC: why.\nD: /yard\nX: pwd\nX: ls\n", "the label X: on lines 4 and 5", false},
+		{"two shell directories", "Q: Go?\nC: why.\nD: /yard\nD: /other\nX: pwd\n", "the label D: on lines 3 and 4", false},
+		{"shell line without directory", "Q: Go?\nC: why.\nX: git stash\n", "X: with no D:", false},
+		{"shell directory without line", "Q: Go?\nC: why.\nD: /yard/work\n", "D: with no X:", false},
+		{"shell line with R:", "Q: Go?\nC: why.\nR: up\nX: git stash\n", "R: and X:", false},
+		{"shell directory with R:", "Q: Go?\nC: why.\nR: up\nD: /yard/work\n", "R: and D:", false},
+		{"shell pair with R:", "Q: Go?\nC: why.\nR: up\nD: /yard/work\nX: git stash\n", "R: and X: and D:", false},
+		{"shell line with G:", "Q: Go?\nC: why.\nG: bead\nX: git stash\n", "G: and X:", false},
+		{"shell directory with G:", "Q: Go?\nC: why.\nG: bead\nD: /yard/work\n", "G: and D:", false},
+		{"shell line with T:", "Q: Go?\nC: why.\nT: go test ./...\nX: git stash\n", "T: and X:", false},
+		{"shell directory with T:", "Q: Go?\nC: why.\nT: go test ./...\nD: /yard/work\n", "T: and D:", false},
 	} {
 		_, err := parseAskStdin(tc.in)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -147,6 +161,17 @@ func testBeadAskStdin(t *testing.T) {
 	}
 	if got[1].Text == got[0].Text || !strings.Contains(got[1].Text, `"question":"Move the links now?"`) || strings.Contains(got[1].Text, `"options"`) {
 		t.Fatalf("the unlabeled ask = %s", got[1].Text)
+	}
+	out, err = ask("Q: When is dinner?\nC: The table is ready.\nO: 19:00: dinner at 19:30\n", id, "-")
+	if err != nil {
+		t.Fatalf("a colon in an option label: %v", err)
+	}
+	if !strings.Contains(out, "1. 19:00 - dinner at 19:30") {
+		t.Errorf("the colon option printed:\n%s", out)
+	}
+	if _, err := ask("Q: When is dinner?\nC: The table is ready.\nO: Dinner without a separator\n", id, "-"); err == nil ||
+		!strings.Contains(err.Error(), "option \"Dinner without a separator\": want <label>: <consequence>, a colon and a space after the label") {
+		t.Errorf("an option without \": \": %v", err)
 	}
 
 	oldFlow, err := store.ParseFlow("in -> done\ndone terminal\n")
@@ -234,7 +259,7 @@ func testBeadAskStdin(t *testing.T) {
 	// With -, no text is a flag's: each is refused, in words, and nothing is
 	// stored.
 	before := len(notes())
-	for _, flag := range [][]string{{"--context", "why."}, {"--option", "Go: it goes"}, {"--why", "because"}, {"--run", "settings set max_sessions 20"}, {"--run-word", "bead"}, {"--run-test", "go test ./..."}, {"--run-says", "action=opened event=issues -> done"}, {"--run-makes", "action=opened event=issues -> task:new"}} {
+	for _, flag := range [][]string{{"--context", "why."}, {"--option", "Go: it goes"}, {"--why", "because"}, {"--run", "settings set max_sessions 20"}, {"--run-word", "bead"}, {"--run-shell", "git stash"}, {"--run-dir", "/yard/work"}, {"--run-test", "go test ./..."}, {"--run-cmd", "a b"}, {"--run-says", "action=opened event=issues -> done"}, {"--run-makes", "action=opened event=issues -> task:new"}} {
 		if _, err := ask("Go?\nwhy.\n", append([]string{id, "-"}, flag...)...); err == nil ||
 			!strings.Contains(err.Error(), "with -, put every text on stdin: "+flag[0]+" is given beside it") {
 			t.Errorf("- with %s = %v", flag[0], err)
@@ -246,6 +271,7 @@ func testBeadAskStdin(t *testing.T) {
 		{"an unknown label", "Q: Go?\nC: why.\nZ: more.\n", "stdin line 3 has the label Z:"},
 		{"a label with no words", "Q: Go?\nC: why.\nW:\n", "stdin line 3 is W: with no words after it"},
 		{"a test with no command", "Q: Go?\nC: why.\nT: go test ./...\n", "T: with no R:"},
+		{"a cmd with no command", "Q: Go?\nC: why.\nE: a b\n", "E: with no R:"},
 		{"no context", "Go?\n", "an ask needs context"},
 	} {
 		if _, err := ask(tc.in, id, "-"); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -279,10 +305,8 @@ func testBeadAskStdin(t *testing.T) {
 		t.Errorf("the general ask on stdin stores %v, want the words in order with the last whole", got)
 	}
 
-	// The example docs/groups.md gives for a cmd of several words, which no
-	// card carries since its line is split at spaces: filed as a general ask,
-	// it is not read as the group set card, and its last word is the whole of
-	// the cmd.
+	// A cmd of several words filed as a general ask is not read as the group
+	// set card, and its last word is the whole of the cmd.
 	out, err = ask("Q: May the assembly run its stage with --squash?\nC: Its command takes a flag, and no group set card carries two words.\nG: group\nG: set\nG: assembly\nG: cmd=scripts/assemble --squash\n", id, "-")
 	if err != nil {
 		t.Fatalf("a general ask for a cmd of several words: %v\n%s", err, out)
@@ -293,6 +317,60 @@ func testBeadAskStdin(t *testing.T) {
 	}
 	if got := stored.General; len(got) != 4 || got[3] != "cmd=scripts/assemble --squash" {
 		t.Errorf("the general ask for a cmd of several words stores %v, want its last word whole", got)
+	}
+	// The group set card carries it beside the command instead, whole, from
+	// E: on stdin or --run-cmd.
+	if err := st.PutGroup(ctx, store.Group{Name: "assembly", Runner: "exec", Limit: 1, Config: map[string]any{"cmd": "scripts/assemble"}}, "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-"}, {"May the assembly squash?", "--context", "why.", "--run", "group set assembly", "--run-cmd", "scripts/assemble --squash"}} {
+		if out, err = ask("Q: May the assembly squash?\nC: why.\nR: group set assembly\nE: scripts/assemble --squash\n", append([]string{id}, args...)...); err != nil {
+			t.Fatalf("a group set ask with its cmd beside it (%s): %v\n%s", args[0], err, out)
+		}
+		all = notes()
+		if stored, err = askedRun(ctx, st, id, all[len(all)-1].Seq); err != nil || stored.Cmd != "scripts/assemble --squash" || stored.Command() != "yardr group set assembly 'cmd=scripts/assemble --squash'" {
+			t.Errorf("the group set ask with its cmd beside it (%s) stores %+v, %v", args[0], stored, err)
+		}
+	}
+	if _, err := ask("", id, "Go?", "--context", "why.", "--run", "group rm assembly", "--run-cmd", "a b"); err == nil || !strings.Contains(err.Error(), "--run-cmd is the cmd the run ask group set <name> or group add <name> ... carries") {
+		t.Errorf("--run-cmd beside another command = %v", err)
+	}
+
+	// A shell card files the same AskRun through --run-shell/--run-dir and
+	// through X:/D: on stdin, once shell_cards stands true.
+	if err := st.SetSetting(ctx, store.ShellCardsSetting, "true", "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	const shellDir = "/home/ada/.yardr/worktrees/webapp/yardr-ab12"
+	const shellLine = "git stash push --include-untracked -m 'yardr-ab12: stray edits'"
+	out, err = run(t, a.beadCmd(), "ask", id, "Set aside the uncommitted files?",
+		"--context", "The builder says its harness refused git stash here.",
+		"--run-dir", shellDir, "--run-shell", shellLine)
+	if err != nil {
+		t.Fatalf("a shell card by flags: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "cd "+shellDir+" && "+shellLine) {
+		t.Errorf("shell card by flags printed:\n%s", out)
+	}
+	all = notes()
+	byFlags, err := askedRun(ctx, st, id, all[len(all)-1].Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !byFlags.Shell || !reflect.DeepEqual(byFlags.General, []string{shellDir, shellLine}) {
+		t.Errorf("shell card by flags stored %+v, want Shell=true and General=[%q %q]", byFlags, shellDir, shellLine)
+	}
+	out, err = ask("Q: Set aside the uncommitted files?\nC: The builder says its harness refused git stash here.\nD: "+shellDir+"\nX: "+shellLine+"\n", id, "-")
+	if err != nil {
+		t.Fatalf("a shell card on stdin: %v\n%s", err, out)
+	}
+	all = notes()
+	byStdin, err := askedRun(ctx, st, id, all[len(all)-1].Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !byStdin.Shell || !reflect.DeepEqual(byStdin.General, byFlags.General) {
+		t.Errorf("shell card on stdin stored %+v, want same as flags %+v", byStdin, byFlags)
 	}
 
 	const unread = "a question\nand a line of context\n"
@@ -310,8 +388,8 @@ func testBeadAskStdin(t *testing.T) {
 
 }
 
-// --run-word keeps its words in order as a general ask, is refused
-// beside the --run family, and is named in the help with G:.
+// Run ask flags keep their forms distinct, refuse clashes, and are named in
+// the help with their stdin labels and settings.
 func TestBeadAskRunWord(t *testing.T) {
 	t.Parallel()
 	got, err := askRunCarried("", []string{"group", "set", "builders", "args=--do it"}, "", false, "", false, nil, nil, "", false, nil)
@@ -327,7 +405,7 @@ func TestBeadAskRunWord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"--run-word", "G: one verbatim word", "general_cards"} {
+	for _, want := range []string{"--run-word", "G: one verbatim word", "general_cards", "--run-shell", "--run-dir", "X:", "D:", "shell_cards"} {
 		if !strings.Contains(help.Long, want) {
 			t.Errorf("yardr bead ask --help does not name %q", want)
 		}
@@ -342,6 +420,50 @@ func TestBeadAskRunWord(t *testing.T) {
 	} {
 		if _, err := run(t, a.beadCmd(), tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("bead ask %v = %v, want %q", tc.args, err, tc.want)
+		}
+	}
+	base := []string{"ask", "yardr-x", "Run it?", "--context", "c"}
+	for _, tc := range []struct {
+		name string
+		more []string
+		want string
+	}{
+		{"--run-shell alone", []string{"--run-shell", "git stash"}, "--run-shell needs --run-dir"},
+		{"--run-dir alone", []string{"--run-dir", "/yard/work"}, "--run-dir names the directory"},
+	} {
+		if _, err := run(t, a.beadCmd(), append(append([]string(nil), base...), tc.more...)...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	otherFlags := []struct {
+		flag []string
+		want string
+	}{
+		{[]string{"--run", "up"}, "one of the two"},
+		{[]string{"--run-word", "up"}, "one of the two"},
+		{[]string{"--run-test", "go test ./..."}, "go beside --run"},
+		{[]string{"--run-role", "/tmp/role.md"}, "go beside --run"},
+		{[]string{"--run-says", "a -> b"}, "go beside --run"},
+		{[]string{"--run-makes", "a -> task:new"}, "go beside --run"},
+		{[]string{"--run-flow", "/tmp/a.flow"}, "go beside --run"},
+		{[]string{"--run-flow-line", "in -> done"}, "go beside --run"},
+		{[]string{"--depot-push", "webapp"}, "one of the two"},
+		{[]string{"--depot-push-off", "webapp"}, "one of the two"},
+		{[]string{"--secret", "crm"}, "one of the two"},
+		{[]string{"--secret-login", "claude-1"}, "one of the two"},
+		{[]string{"--secret-hook", "gh", "--source", "gh"}, "one of the two"},
+	}
+	shellForms := [][]string{
+		{"--run-shell", "git stash"},
+		{"--run-dir", "/yard/work"},
+		{"--run-shell", "git stash", "--run-dir", "/yard/work"},
+	}
+	for _, sf := range shellForms {
+		for _, of := range otherFlags {
+			args := append(append(append([]string(nil), base...), sf...), of.flag...)
+			if _, err := run(t, a.beadCmd(), args...); err == nil || !strings.Contains(err.Error(), of.want) {
+				t.Errorf("bead ask %v %v = %v, want %q", sf, of.flag, err, of.want)
+			}
 		}
 	}
 }

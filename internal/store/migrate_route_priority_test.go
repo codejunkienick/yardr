@@ -150,8 +150,8 @@ func TestSchema34StoreDropsRoutePriorities(t *testing.T) {
 		if err := s.Close(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if got := schemaOf(t, path); got != 37 {
-			t.Fatalf("%s: schema = %d; want 37", pass, got)
+		if got := schemaOf(t, path); got != 38 {
+			t.Fatalf("%s: schema = %d; want 38", pass, got)
 		}
 		if headAfter != head+2 {
 			t.Errorf("%s logged %d events, want the two removals", pass, headAfter-head)

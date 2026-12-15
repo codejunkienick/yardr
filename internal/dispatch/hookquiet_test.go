@@ -45,7 +45,7 @@ func TestQuietHookLogsHookQuietOnce(t *testing.T) {
 	t.Parallel()
 	s, own := storetest.NewOwned(t)
 	ctx := context.Background()
-	f := &crewRunner{status: map[string]string{}}
+	f := &crewRunner{status: map[string]string{}, yard: s}
 	d := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"fake": f}, PromptSettle: -1, PromptWait: -1}
 	if _, err := s.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "fake", On: []string{store.KindAttention}}, "me"); err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func TestQuietHooksTellEachOnce(t *testing.T) {
 	t.Parallel()
 	s, own := storetest.NewOwned(t)
 	ctx := context.Background()
-	f := &crewRunner{status: map[string]string{}}
+	f := &crewRunner{status: map[string]string{}, yard: s}
 	d := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"fake": f}, PromptSettle: -1, PromptWait: -1}
 	for _, name := range []string{"linear", "gh"} {
 		if _, err := s.PutHook(ctx, store.Hook{Name: name, Source: "token", SecretFile: "/x"}, "me"); err != nil {

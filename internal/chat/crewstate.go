@@ -18,9 +18,9 @@ const (
 	Idle       = "idle"
 	Blocked    = "blocked"
 	Failed     = "failed to start"
-	// NotLoggedIn is a session at its harness's login screen: the daemon
-	// saw it there and Crew says so (LoginScreen), whatever the runtime
-	// says the agent does.
+	// NotLoggedIn is a session whose harness is not logged in, at its login
+	// screen or answering a nudge with the not-logged-in error: Crew says so
+	// (LoginScreen), whatever the runtime says the agent does.
 	NotLoggedIn = "not logged in"
 	// Running is a session of which the daemon has not said more yet, or
 	// whose runtime cannot tell.
@@ -64,9 +64,9 @@ func loginExe(r store.CrewMember) (kind, exe string) {
 	return kind, agents.Executable(kind)
 }
 
-// YardLeadsLogin is what is said of a crew member at its login screen
-// whose login the yard leads (LoginLed): the operator answers it at asks,
-// with no terminal.
+// YardLeadsLogin is what is said of a crew member not logged in whose login
+// the yard leads (LoginLed): the operator answers it at asks, with no
+// terminal.
 const YardLeadsLogin = "the yard leads its login, and waits for the operator at its asks (yardr bead list --asked-by yard)"
 
 // PaneKey is the key that goes to the selected crew member's pane, as the

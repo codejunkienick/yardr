@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -622,6 +623,9 @@ type downReport struct {
 	// Login are the login services, with --login: what was removed, what
 	// was not there, what was left. Empty while nothing was stopped.
 	Login []loginUnit `json:"login,omitempty"`
+	// unread is set where the server answered nothing and did not stop, so
+	// the agents, none of them listed, were never read.
+	unread bool
 }
 
 // handoffWait is how long down waits by default for the crew to write
@@ -658,6 +662,14 @@ After yardr up the daemon dispatches it again, into the same worktree.
 A crew member is asked to write its handoff first (yardr crew handoff) and
 is stopped once it has, or after --handoff-wait (default 2m; 0 asks for
 none). Its next session, after yardr up, starts from the handoff.
+
+Stopping the yard is the operator's: run from the pane of an agent, a
+bead's or a crew member's, down is refused and stops nothing.
+
+A server that runs and answers nothing cannot say what the yard started, so
+down stops the daemon and that server by their pids and reads the yard through
+a new server. If the server does not stop, down says which kill -KILL ends it,
+and stops nothing else.
 
 Before it stops anything, down says what it will stop: the agents in the
 middle of something first, each by its bead or crew name (working; blocked,
@@ -725,29 +737,6 @@ that could not be stopped).`,
 	return cmd
 }
 
-// errDownRefused ends a down that stopped nothing because nobody could be
-// asked about the agents at work.
-type errDownRefused struct {
-	busy  int
-	yardr string
-	// cmd is the command that stops them with --yes: down, unless another
-	// that stops the yard by it says its own.
-	cmd string
-}
-
-func (e errDownRefused) Error() string {
-	return fmt.Sprintf("%s in the middle of something and nobody to ask (no terminal): nothing was stopped. To stop them all the same: %s %s --yes",
-		isAre1(e.busy, "agent"), e.yardr, or(e.cmd, "down"))
-}
-
-// isAre1 is "1 agent is", "3 agents are".
-func isAre1(n int, one string) string {
-	if n == 1 {
-		return "1 " + one + " is"
-	}
-	return fmt.Sprintf("%d %ss are", n, one)
-}
-
 // loginScope is which of the yard's login services down removes once the
 // yard is stopped.
 type loginScope int
@@ -763,9 +752,10 @@ const (
 
 // down stops the yard and reports each part and agent. An error is one
 // that kept it from stopping anything. first, when given, runs once the
-// yard's store answers and before anything is asked or stopped: an error
-// of it ends down with the yard as it was found.
-func (a *app) down(w, warn io.Writer, ctx context.Context, cfg *config.Config, yes bool, wait time.Duration, login loginScope, first func(store.API) error) (*downReport, error) {
+// yard's store answers and before anything is asked or stopped, after the
+// caller is found to be no agent (beforeDown): an error of either ends down
+// with the yard as it was found.
+func (a *app) down(w, warn io.Writer, ctx context.Context, cfg *config.Config, yes bool, wait time.Duration, login loginScope, first func(downFound) error) (*downReport, error) {
 	if a.st == nil {
 		if _, err := os.Stat(cfg.DBPath()); errors.Is(err, os.ErrNotExist) {
 			return nil, notInitialized{cfg.Home}
@@ -781,13 +771,11 @@ func (a *app) down(w, warn io.Writer, ctx context.Context, cfg *config.Config, y
 	}
 	rep := &downReport{Home: cfg.Home, Agents: []yardAgent{}}
 	yardr := yardrAt(cfg.Home)
-	serverWas := serverRunning(ctx, cfg)
-	// The agents are in the store, so a server that was stopped is started
-	// to ask it: agents can outlive it, and one that runs starts it again.
-	st, err := a.store(ctx)
-	if err != nil {
-		return nil, err
+	found, unread, err := a.readForDown(ctx, warn, cfg)
+	if err != nil || unread != nil {
+		return unread, err
 	}
+	st, serverWas := found.st, found.serverWas
 	if set, err := a.initialized(ctx, cfg); err != nil {
 		return nil, err
 	} else if !set {
@@ -799,13 +787,11 @@ func (a *app) down(w, warn io.Writer, ctx context.Context, cfg *config.Config, y
 		}
 		return stopServer(cfg)
 	}
-	if first != nil {
-		if err := first(st); err != nil {
-			if cleanupErr := restoreInspectionServer(); cleanupErr != nil {
-				return nil, fmt.Errorf("%w; the yard server, started to read the yard, could not be stopped: %v", err, cleanupErr)
-			}
-			return nil, err
+	if err := beforeDown(ctx, warn, found, first); err != nil {
+		if cleanupErr := restoreInspectionServer(); cleanupErr != nil {
+			return nil, fmt.Errorf("%w; the yard server, started to read the yard, could not be stopped: %v", err, cleanupErr)
 		}
+		return nil, err
 	}
 	// Where herdr is, for the runners that ask it: found as up finds it.
 	herdrBin, _ := herdrProgram(ctx)
@@ -826,7 +812,7 @@ func (a *app) down(w, warn io.Writer, ctx context.Context, cfg *config.Config, y
 		return nil, err
 	}
 	rep.count(agents)
-	daemon := yardPart{Part: svcDaemon, Running: config.DaemonRunning(cfg.DaemonLock()), PID: config.DaemonPID(cfg.DaemonLock())}
+	daemon := found.daemonPart(cfg)
 	// asFound is the answer of a down that stopped no agent: the parts as
 	// they are.
 	asFound := func(srv yardPart) []yardPart {
@@ -854,7 +840,7 @@ func (a *app) down(w, warn io.Writer, ctx context.Context, cfg *config.Config, y
 			rep.Parts = asFound(srv)
 			return rep, nil
 		case rep.Working > 0 && !interactive():
-			refused := errDownRefused{busy: rep.Working, yardr: yardr}
+			refused := errDownRefused{busy: rep.Working, yardr: yardr, stopped: found.stoppedSoFar()}
 			if err := restoreInspectionServer(); err != nil {
 				return nil, fmt.Errorf("%w; the yard server, started to read its agents, could not be stopped: %v", refused, err)
 			}
@@ -873,7 +859,7 @@ func (a *app) down(w, warn io.Writer, ctx context.Context, cfg *config.Config, y
 				if err := restoreInspectionServer(); err != nil {
 					return nil, fmt.Errorf("nothing was stopped; the yard server, started to read its agents, could not be stopped: %w", err)
 				}
-				return nil, errors.New("nothing was stopped")
+				return nil, errors.New(found.stoppedSoFar())
 			}
 		default:
 			// Idle agents alone do not ask; the warning above is enough.
@@ -884,11 +870,12 @@ func (a *app) down(w, warn io.Writer, ctx context.Context, cfg *config.Config, y
 	// stopped, and starts a crew member that was, within the pass.
 	pid, err := stopDaemon(cfg, stopWait)
 	if err != nil {
-		daemon.Error, daemon.Do = err.Error(), fmt.Sprintf("%s daemon stop --wait 2m, then: %s down", yardr, yardr)
+		daemon.Error, daemon.Do = err.Error(), daemonStopDo(yardr)
 		rep.Agents = agents
 		rep.Parts = asFound(yardPart{Part: partServer, Running: true})
 		return rep, nil
 	}
+	pid = cmp.Or(pid, found.daemon)
 	daemon.Running, daemon.Stopped, daemon.PID = false, pid != 0, pid
 	// down stands in for the daemon while it ends the agents' sessions:
 	// those writes are the daemon's alone (store daemonOnly), and holding
@@ -896,7 +883,7 @@ func (a *app) down(w, warn io.Writer, ctx context.Context, cfg *config.Config, y
 	// into the yard meanwhile.
 	unlock, err := lockDaemon(cfg.DaemonLock(), daemonLockWait)
 	if err != nil {
-		daemon.Error, daemon.Do = err.Error(), fmt.Sprintf("%s daemon stop --wait 2m, then: %s down", yardr, yardr)
+		daemon.Error, daemon.Do = err.Error(), daemonStopDo(yardr)
 		rep.Agents = agents
 		rep.Parts = asFound(yardPart{Part: partServer, Running: true})
 		return rep, nil
@@ -961,20 +948,6 @@ func (a *app) down(w, warn io.Writer, ctx context.Context, cfg *config.Config, y
 		!slices.ContainsFunc(agents, func(g yardAgent) bool { return !g.Stopped }) &&
 		!slices.ContainsFunc(stopped, func(p yardPart) bool { return p.Error != "" })
 	return rep, nil
-}
-
-// others are the long-running parts after the daemon (the first of
-// longRunnings) as they are now.
-func others(cfg *config.Config) []yardPart {
-	var out []yardPart
-	for _, k := range longRunnings[1:] {
-		p := yardPart{Part: k.Name}
-		if run := k.running(cfg); len(run) > 0 {
-			p.Running, p.PID = true, run[0].PID
-		}
-		out = append(out, p)
-	}
-	return out
 }
 
 // count sets how many of agents are in the middle of something and how
@@ -1284,7 +1257,7 @@ func (r *downReport) lines(w io.Writer) {
 					line += fmt.Sprintf("%s %s (%s)", map[bool]string{true: ";", false: ":"}[beads > 0], plural(crew, "crew session"), wrote)
 				}
 				fmt.Fprintf(w, "%-15s %s\n", "agents", line)
-			} else if p.Error == "" && !slices.ContainsFunc(r.Agents, func(g yardAgent) bool { return g.Error != "" }) {
+			} else if p.Error == "" && !r.unread && !slices.ContainsFunc(r.Agents, func(g yardAgent) bool { return g.Error != "" }) {
 				fmt.Fprintf(w, "%-15s none was running\n", "agents")
 			}
 		case p.Part == partHerdr:

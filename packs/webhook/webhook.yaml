@@ -71,3 +71,8 @@ calls:
     request:
       method: POST
     build: [webhook/build-send]
+
+# webhook/normalize and webhook/build-send run jq, with no install named: the
+# machine's package manager has it.
+needs:
+  - { program: jq }

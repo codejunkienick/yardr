@@ -30,7 +30,7 @@ func TestGooglePresetsMatchDeclarations(t *testing.T) {
 		"google-sheets":   "append",
 	}
 	middleExcludes := map[string][]string{
-		"google-drive": {"copy"},
+		"google-drive": {"copy", "rename", "move"},
 	}
 	// everythingExcludes names update calls no preset grants:
 	// google-docs' edit, which the operator grants singly, by its name

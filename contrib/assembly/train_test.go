@@ -177,6 +177,11 @@ func TestTrainEndToEnd(t *testing.T) {
 	if got := y.git(y.repo, "rev-parse", "main"); got != train {
 		t.Fatalf("main at %s, want the train branch %s", got, train)
 	}
+	// A train is held to its tip as a bead is: the reports on the way here
+	// recorded one.
+	if e.Metadata["tip"] != train {
+		t.Errorf("train's tip is %v, want the commit it landed, %s", e.Metadata["tip"], train)
+	}
 	for _, f := range []string{"child1.txt", "child2.txt", "c.txt"} {
 		if _, err := os.Stat(filepath.Join(y.repo, f)); err != nil {
 			t.Fatalf("checkout of main lacks %s: %v", f, err)
@@ -298,11 +303,13 @@ func TestMergeLocalTellsTheTestCommandItsBeads(t *testing.T) {
 			record := filepath.Join(t.TempDir(), "run")
 			w := newWatcherRun(t, `echo "$YARDR_BEAD ${YARDR_TEST_BEADS-unset}" >`+shellQuote(record), "1783", 0)
 			t.Cleanup(func() { killWatcherSleepers(t, w.record, "1783") })
-			// bead show --json is how merge-local reads the children;
-			// everything else is the report it ends with, whose note is its
-			// input.
+			// bead show --json is how merge-local reads the tip, which
+			// comes first and is answered with a bead that has none, and then
+			// the children; everything else is the report it ends with, whose
+			// note is its input.
 			stub := filepath.Join(filepath.Dir(w.tmp), "yardr-stub")
-			text := "#!/bin/sh\ncase \"$*\" in\n\"bead show r-1 --json\") [ -n \"$FAKE_TRAIN\" ] || exit 1; printf '%s\\n' \"$FAKE_TRAIN\" ;;\n*) cat >/dev/null 2>&1 ;;\nesac\n"
+			read := shellQuote(filepath.Join(filepath.Dir(w.tmp), "tip-read"))
+			text := "#!/bin/sh\ncase \"$*\" in\n\"bead show r-1 --json\") [ -e " + read + " ] || { : >" + read + "; echo '{}'; exit 0; }\n  [ -n \"$FAKE_TRAIN\" ] || exit 1; printf '%s\\n' \"$FAKE_TRAIN\" ;;\n*) cat >/dev/null 2>&1 ;;\nesac\n"
 			scripttest.Write(t, stub, text)
 			w.env = append(w.env, "YARDR_BIN="+stub, "FAKE_TRAIN="+c.train, "YARDR_TYPE="+c.typ)
 			if c.leak != "" {

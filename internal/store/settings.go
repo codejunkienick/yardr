@@ -459,7 +459,7 @@ var KnownSettings = append([]Setting{
 			}
 			return nil
 		}},
-	{Key: DiskKeepGBSetting, Help: "the gigabytes of free space on GOCACHE's volume below which a landing keeps the disk before its tests run: it rotates GOCACHE at a fresh sibling directory, removes a rotated directory once it has stood aside for 30 minutes, and clears go-build directories in GOTMPDIR older than 3 hours; 0 turns the keeping off; the assembly reads it on every landing",
+	{Key: DiskKeepGBSetting, Help: "the gigabytes of free space on GOCACHE's volume below which a landing keeps the disk before its tests run, and the daemon at most every 10 minutes: it trims entries unused for 90 minutes, rotates GOCACHE at a fresh sibling directory, removes a rotated directory once it has stood aside for 30 minutes, and clears go-build directories in GOTMPDIR older than 3 hours; 0 turns the keeping off; the assembly reads it on every landing and the daemon on every look",
 		Default: strconv.Itoa(DefaultDiskKeepGB), Check: func(v string) error {
 			if n, err := strconv.Atoi(v); err != nil || n < 0 {
 				return fmt.Errorf("%s %q: a whole number of gigabytes, 0 (off) or more", DiskKeepGBSetting, v)
@@ -479,7 +479,7 @@ var KnownSettings = append([]Setting{
 			}
 			return nil
 		}},
-}, append(upgradeSettings, webJWTPrivilegedSessionMaxAge, yardmasterDelegation, preNudgeGate)...)
+}, append(upgradeSettings, webJWTPrivilegedSessionMaxAge, yardmasterDelegation, Setting{Key: ShellCardsSetting, Help: "whether the yardmaster may file a shell card (true), one line for /bin/sh in a named directory, shown whole and unchecked for the operator to approve and run on the yard's machine as the user the yard runs as, or not (false, the default); it never rides a card", Default: "false", Check: checkGeneralCards}, preNudgeGate)...)
 
 // SettingOf is the setting key names.
 func SettingOf(key string) (Setting, bool) {
@@ -497,8 +497,9 @@ func SettingOf(key string) (Setting, bool) {
 // web view acts as and what it trusts, where backups go, the addresses
 // the servers bind, the edge it is connected to (the key it pins is one
 // the operator was shown), whether it is hosted (which secrets cross the
-// edge's link), and the herdr session, whose check turns on
-// which panes run now: the operator types those. hook_public_url is
+// edge's link), the herdr session, whose check turns on which panes run
+// now, and ask_defaults and ask_default_min, whose values a card may still
+// set (settingSetAsk): the operator types those. hook_public_url is
 // Askable: it binds nothing and serves nothing, only says where the yard is
 // reached from outside, and its card shows the whole URL each hook is
 // registered at. A new setting defaults to Alone until it is marked

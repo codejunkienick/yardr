@@ -14,7 +14,9 @@ import (
 	"io"
 
 	"yardr.dev/yardr/internal/preview"
+	"yardr.dev/yardr/internal/server"
 	"yardr.dev/yardr/internal/store"
+	"yardr.dev/yardr/internal/web"
 )
 
 // A preview is a program the yard's crew built, run in the yard under
@@ -47,10 +49,18 @@ A watch is a preview of another kind, for a site being built: the yard
 itself serves the files of a directory of a bead's worktree, read-only,
 and the page reloads when a file changes. It runs no command, so there
 is nothing to approve. It is plain files only: a site that needs a build
-step is an app, proposed as above.`}
+step is an app, proposed as above.
+
+A kept page (yardr page publish) has a preview of kind page, which the
+yard makes itself: it gives the page an address of its own at the edge,
+runs nothing and goes when the page is erased (yardr page delete).`}
 	cmd.AddCommand(a.previewProposeCmd(), a.previewWatchCmd(), a.previewListCmd(), a.previewStopCmd(), a.previewLogsCmd(), a.previewForgetCmd())
 	return cmd
 }
+
+// keptPages is what the server is given to answer a kept page's address: the
+// web view's handler, which internal/server cannot import.
+func keptPages() server.Option { return server.KeptPages(web.KeptPageHandler) }
 
 func (a *app) previewProposeCmd() *cobra.Command {
 	var do, in string
@@ -241,10 +251,11 @@ func (a *app) previewListCmd() *cobra.Command {
 					if p.LastRequestAt != nil {
 						last = p.LastRequestAt.Format(time.RFC3339)
 					}
-					// A watch holds no commit or port: it serves a worktree as it is.
-					// One that lives past its start names the stage it lives into.
+					// A watch and a page hold no commit or port: one serves a
+					// worktree as it is, the other a page's versions. A watch that
+					// lives past its start names the stage it lives into.
 					kind, port := "app", strconv.Itoa(p.Port)
-					if p.Kind == store.PreviewKindWatch {
+					if p.Kind != "" {
 						kind, port = p.Kind, "-"
 						if p.Through != "" {
 							kind += "→" + p.Through

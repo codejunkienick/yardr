@@ -1812,11 +1812,21 @@ func TestShotStopsItsWatchdogAfterChromeExits(t *testing.T) {
 	realChrome := strings.TrimPrefix(env[0], "SHOT_CHROME=")
 	dir := t.TempDir()
 	chrome := filepath.Join(dir, "chrome")
-	script := "#!/bin/sh\n\"$SHOT_REAL_SLEEP\" 0.2\nexec \"$SHOT_REAL_CHROME\" \"$@\"\n"
+	// Wait for the watchdog's sleep to record its PID before Chrome exits:
+	// a fixed sleep can lose the race under load and let USR1 stop the
+	// watchdog before sleep ever writes sleep-pids.
+	script := "#!/bin/sh\n" +
+		"i=0\n" +
+		"while [ ! -s \"$SHOT_SLEEP_PIDS\" ] && [ \"$i\" -lt " + strconv.Itoa(readyLooks()) + " ]; do \"$SHOT_REAL_SLEEP\" 0.1; i=$((i+1)); done\n" +
+		"exec \"$SHOT_REAL_CHROME\" \"$@\"\n"
 	scripttest.Write(t, chrome, script)
 	traceDir := t.TempDir()
 	sleepPIDs := filepath.Join(t.TempDir(), "sleep-pids")
-	sleepScript := "#!/bin/sh\necho $$ >>\"$SHOT_SLEEP_PIDS\"\nexec \"$SHOT_REAL_SLEEP\" \"$@\"\n"
+	t.Cleanup(func() { reap(sleepPIDs) })
+	sleepScript := "#!/bin/sh\n" +
+		"echo $$ >\"$SHOT_SLEEP_PIDS.tmp\"\n" +
+		"mv \"$SHOT_SLEEP_PIDS.tmp\" \"$SHOT_SLEEP_PIDS\"\n" +
+		"exec \"$SHOT_REAL_SLEEP\" \"$@\"\n"
 	scripttest.Write(t, filepath.Join(traceDir, "sleep"), sleepScript)
 	env = append(env,
 		"SHOT_CHROME="+chrome,

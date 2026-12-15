@@ -589,6 +589,7 @@ func TestConnectDeniedFailsAtOnce(t *testing.T) {
 // written: that reads as no server, and Connect starts a second one
 // (yardr-ep5y).
 func TestPIDFileIsNeverSeenHalfWritten(t *testing.T) {
+	t.Parallel()
 	c := home(t)
 	if err := writePID(c); err != nil {
 		t.Fatal(err)
@@ -1164,6 +1165,13 @@ func TestConnectFailsWhenALiveServerStaysSilent(t *testing.T) {
 	}
 	if want := "did not answer within 0.3s; see " + c.LogFile(); !strings.Contains(err.Error(), want) {
 		t.Errorf("Connect: %q, want it to say %q", err, want)
+	}
+	// yardr down matches the error, and names the server it cannot ask.
+	if !errors.Is(err, ErrNoAnswer) {
+		t.Errorf("Connect: %v, want ErrNoAnswer", err)
+	}
+	if pid, err := PID(c); err != nil || pid != os.Getpid() {
+		t.Errorf("PID: %d, %v, want the stand-in %d", pid, err, os.Getpid())
 	}
 	if b, _ := os.ReadFile(c.PIDFile()); strings.TrimSpace(string(b)) != strconv.Itoa(os.Getpid()) {
 		t.Errorf("pidfile names %q, want the stand-in %d: Connect started a server", b, os.Getpid())

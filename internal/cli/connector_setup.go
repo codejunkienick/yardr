@@ -80,7 +80,7 @@ bead's, whatever --actor says.`,
 	cmd.Flags().StringArrayVar(&crew, "crew", nil, "grant the preset's calls to this crew member (repeatable; at least one of --crew and --group)")
 	cmd.Flags().StringArrayVar(&groups, "group", nil, "grant the preset's calls to this group's sessions (repeatable; at least one of --crew and --group)")
 	cmd.Flags().StringVar(&preset, "preset", "", "the connector's preset whose calls are granted (yardr connector show <connector> prints them)")
-	cmd.Flags().StringVar(&signIn, "sign-in", "", "the sign-in, where the connector offers a choice of one: yardr (the default) or gws")
+	cmd.Flags().StringVar(&signIn, "sign-in", "", "the sign-in, where the connector offers one: yardr or gws (yardr by default, gws by default on a hosted yard); with --account keep and none named, each source's mint is left as it is")
 	cmd.Flags().StringVar(&base, "source-base", "", "the region base the connector's calls go to, for a connector whose sources declare bases")
 	cmd.Flags().StringVar(&account, "account", "", "where the account comes from: a source the yard has, keep, or new")
 	return cmd

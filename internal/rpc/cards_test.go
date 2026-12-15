@@ -100,6 +100,18 @@ func actCard(c *Client, req cards.CardAction, actor string) (*cards.CardActionRe
 func TestCardsReadsAsksMovesAndPreviews(t *testing.T) {
 	y := newCardYard(t)
 	ask0, ask1 := fmt.Sprintf("ask:%s:%d", y.bead, y.asks[0]), fmt.Sprintf("ask:%s:%d", y.bead, y.asks[1])
+	// A kept page has a preview row, which is its address and no card.
+	ref, err := y.st.PutBlob(context.Background(), []byte("<!DOCTYPE html><p>kept</p>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := y.st.PublishPage(context.Background(), store.NewPage{Title: "kept", Files: []store.BlobFile{{Hash: ref.Hash, Name: "p.html"}}}, "jo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := getCard(y.c, "preview:"+store.WatchApp(kept.Bead.ID), "jo"); err == nil {
+		t.Errorf("the card of a page's row = %+v, want none", c)
+	}
 	list, err := getCards(y.c, "jo", "", nil, 0)
 	if err != nil {
 		t.Fatal(err)

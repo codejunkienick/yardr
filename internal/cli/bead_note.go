@@ -61,6 +61,9 @@ you write one. --title is required with --page and refused without it.
 and takes no text, no --file and no --page. A note told to a session that has
 ended may be acked by the bead's live session, and bead show then says that
 session read it; a note told to a session still live is that session's to ack.
+A note written by the bead's session lists the notes for that session it has
+not acked, each by seq, writer and time and never its words, which bead show
+has (--json: "unread", their seqs).
 
 --replace <seq> replaces the page of note <seq> in place and takes no text:
 the new page is given as --page dresses one or as one --file page, held to
@@ -240,6 +243,23 @@ the new bytes, and one note_replaced event is the record of the swap.`,
 			if err != nil {
 				return err
 			}
+			// The daemon tells a note only when the agent is idle, which may be
+			// long after one was written for a turn that is still running, so a
+			// session's own note says what waits for it: the notes checkUnread
+			// would hold its done for. The note is written by now, so a read
+			// that fails only warns.
+			var unread []store.Note
+			if session := a.identity().session; session != "" {
+				notes, err := st.Notes(c.Context(), id)
+				if err != nil {
+					fmt.Fprintf(c.ErrOrStderr(), "warning: unread notes: %v\n", err)
+				}
+				for _, u := range notes {
+					if u.Notify == session && !u.Acked && u.Seq != n.Seq {
+						unread = append(unread, u)
+					}
+				}
+			}
 			out := map[string]any{"bead": id, "noted": "ok"}
 			if n.Notify != "" {
 				out["notify"] = n.Notify
@@ -247,12 +267,25 @@ the new bytes, and one note_replaced event is the record of the swap.`,
 			if len(refs) > 0 {
 				out["files"] = refs
 			}
+			if len(unread) > 0 {
+				seqs := make([]uint64, len(unread))
+				for i, u := range unread {
+					seqs[i] = u.Seq
+				}
+				out["unread"] = seqs
+			}
 			return a.out(c.OutOrStdout(), out, func(w io.Writer) {
 				said := fmt.Sprintf("note %d on %s", n.Seq, id)
 				if n.Notify != "" {
 					said += fmt.Sprintf(" (session %s will be told)", n.Notify)
 				}
 				fmt.Fprintln(w, store.WithFiles(said, a.mailHome(), refs))
+				if len(unread) > 0 {
+					fmt.Fprintf(w, "not read by this session yet; read with yardr bead show %s, ack each with yardr bead note %s --ack <seq>:\n", id, id)
+					for _, u := range unread {
+						fmt.Fprintf(w, "  note %d by %s, %s\n", u.Seq, store.OneLine(u.Author), u.At.Local().Format("2006-01-02 15:04:05"))
+					}
+				}
 			})
 		},
 	}

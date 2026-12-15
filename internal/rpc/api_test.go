@@ -191,7 +191,7 @@ func secretAsked(prefix string) []field {
 		{prefix + "secret.source", "string", "the declared source the secret is the credential of; with `user`, `crew` or `as`, the source the address or credential is in; empty on a login or harness-key ask"},
 		{prefix + "secret.env", "array of string", "the names to ask the person a value for; with a harness-key ask, variables in that harness kind's `login_env`"},
 		{prefix + "secret.user", "string?", "the user whose own address in the source is asked for; absent on an ask for the source's credential"},
-		{prefix + "secret.crew", "string?", "the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member at whose login screen it is asked (the key goes to the operator's key file of the kind, which every session on the operator's login reads); absent on any other secret ask"},
+		{prefix + "secret.crew", "string?", "the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member whose harness, not logged in, it is asked for (the key goes to the operator's key file of the kind, which every session on the operator's login reads); absent on any other secret ask"},
 		{prefix + "secret.as", "string?", "with `login`, the user whose login that is; otherwise the user whose own credential in the source is asked for; absent on any other secret ask"},
 		{prefix + "secret.login", "string?", "the waiting login the value goes to; with `as`, the login is that user's own; absent on any other secret ask"},
 		{prefix + "secret.harness", "string?", "the harness kind whose API key is asked for; absent on any other secret ask"},
@@ -271,8 +271,8 @@ func crewMember(prefix string) []field {
 		{prefix + "started_at", "time?", "when the running session started"},
 		{prefix + "model", "string?", "the model its config names; absent when it names none, and the harness's own is then used"},
 		{prefix + "kind", "string?", "the harness kind its config names (`claude`, `codex`, ...); absent when it names none, and the yard's `default_kind` is then used"},
-		{prefix + "login_screen", "bool?", "`true` while the running session sits at its harness's login screen, where it reads no mail until the harness is logged in; `status` may read `idle` or `blocked` there, and a client says \"not logged in\" instead, as `yardr chat` does. Absent while it does not, and while no session runs"},
-		{prefix + "login_led", "bool?", "`true` while the yard leads a login for the session: it asked the operator how to log in, and the operator answers at their asks ([`UserAsks`](#userasks)) until the login is made and the session starts again. Absent otherwise. Only the session the yard asked for says it: another session of the same harness at its screen is logged in by the same login, and says only `login_screen`"},
+		{prefix + "login_screen", "bool?", "`true` while the running session's harness is not logged in, whether its pane shows the harness's login screen or the harness answered a nudge that it is not logged in; it reads no mail until the harness is logged in; `status` may read `idle` or `blocked` there, and a client says \"not logged in\" instead, as `yardr chat` does. Absent while it does not, and while no session runs"},
+		{prefix + "login_led", "bool?", "`true` while the yard leads a login for the session: it asked the operator how to log in, and the operator answers at their asks ([`UserAsks`](#userasks)) until the login is made and the session starts again. Absent otherwise. Only the session the yard asked for says it: another session of the same harness that is not logged in is logged in by the same login, and says only `login_screen`"},
 	}
 }
 
@@ -305,18 +305,20 @@ var apiCalls = []apiCall{
 	},
 	{
 		method:   "Settings",
-		says:     "The yard's operator setting, when set, its description in the operator's words, and its caps on a file; to the devices of an operator, also the operator's words to their agents and whether the yard is a hosted one. `yardr chat` reads the operator only to name them when the current name is not a user of the yard; a client can omit this call when it already knows who it is for and sends no file.",
+		says:     "The yard's operator setting, when set, its description in the operator's words, and its caps on a file; to the devices of an operator, also the operator's words to their agents whether the yard is a hosted one and whether shell cards may be filed. `yardr chat` reads the operator only to name them when the current name is not a user of the yard; a client can omit this call when it already knows who it is for and sends no file.",
 		requests: []string{`{}`},
 		fields: []field{
 			{"operator", "string?", "the user name of the operator an ask with no `--to` goes to (one of the users whose role is `operator`); absent when the yard has not set one"},
 			{"operator_style", "string?", "how the operator asked agents to work with them: `guide`, `show`, `work` or `report`; absent when the operator has not set one, and to a device of any user who is not an operator"},
 			{"operator_note", "string?", "the one line the operator asked agents to know about them; absent as `operator_style` is"},
 			{"hosted", "string?", "`true` where the yard is a hosted one, which the hosting service made and runs (its provisioner writes it when it makes the yard, [configuration.md](configuration.md#settings)); `false` or absent where its operator runs the yard. Absent too to a device of any user who is not an operator, whatever the yard is. Only `true` says the yard is hosted"},
+			{"shell_cards", "string?", "`true` where the yardmaster may file a shell card, which a device of the operator turns on and off with [`SetSwitch`](#setswitch); `false` or absent where it may not. Absent too to a device of any user who is not an operator"},
 			{"yard_description", "string?", "the yard's description in the operator's words, two or three sentences; absent when the operator has not set one"},
+			{"yardmaster", "string?", "the name of the yard's yardmaster, the crew member that `ask_the_yardmaster` writes to; absent when the yard has not set one"},
 			{"blob_max_bytes", "string?", "the most bytes `PutBlob` takes, and the most a file may be that is put with `PutBlobPart`, a whole number in a string; absent when the yard has not set one, and the cap is then 8388608 (8 MiB)"},
 			{"files_max", "string", "how many files one mail or note may carry, a whole number in a string; the yard's own count, so a client needs no copy of the number"},
 		},
-		after: "The operator's words are what every session of an agent reads when it starts (`yardr prime`), so the socket tells them to whoever calls, and every other setting with them. Over the network a device is told these keys alone: the words and `hosted` to a device of an operator and to no other, and to none in a yard with no operator; `yard_description` to every device. A `setting_changed` in a device's stream has its `value` only for a key the device is told; for any other it has the `key` and no `value`.\n\n" +
+		after: "The operator's words are what every session of an agent reads when it starts (`yardr prime`), so the socket tells them to whoever calls, and every other setting with them. Over the network a device is told these keys alone: the words, `hosted` and `shell_cards` to a device of an operator and to no other, and to none in a yard with no operator; `yard_description` and `yardmaster` to every device. A `setting_changed` in a device's stream has its `value` only for a key the device is told; for any other it has the `key` and no `value`.\n\n" +
 			"`hosted` is how a client down the link from the edge learns which yard it has reached: a hosted yard takes `GiveSecret` there from the operator's device for every secret, and any other yard for every secret when the call came sealed and for a harness login's code alone when it came plain; either takes a member's own sign-in code from their sealed device ([TLS is yours](#tls-is-yours-and-the-clients-rule)).",
 	},
 	{
@@ -351,7 +353,7 @@ var apiCalls = []apiCall{
 		says:     "The crew, running or not, by name.",
 		requests: []string{`{}`},
 		fields:   crewMember("[]."),
-		after: "Mail to a crew member that is not running is kept, and read when it next starts. A session at its harness's login screen reads none either: " +
+		after: "Mail to a crew member that is not running is kept, and read when it next starts. A session whose harness is not logged in reads none either: " +
 			"`login_screen` says it, and `login_led` that the yard leads the login. Both change with no change to the crew member's definition: read `Crew` again on a `crew_login` event, as on any other whose kind begins `crew_`.\n\n" +
 			"The reply carries each crew member whole, as `curl` shows it, but only the table above is promised. `model` and `kind` are what a client reads of the config. The rest is yardr's own, and a client ignores what it does not know. " +
 			"Over the network a device is sent the records without the operator's configuration: `dir`, the directory the crew member runs in; every key of `config` but `kind`, `model`, `provider`, `trust`, `greet`, `for`, `open_threads`, `set_state` and `mail_peers`, which leaves out the files and commands it names; " +
@@ -692,7 +694,7 @@ var apiCalls = []apiCall{
 		method:   "Bead",
 		says:     "One bead whole: body, stage, status, labels, notes, its asks with their options, recommendation and state, its stage moves, who works it now, and for each about-bead its id, title and stage. On a `bead@peer` ref, a question another yard asked, the view is synthesized from what that yard carried: its title, stage, topic and labels, its body under one first line saying the bead lives in the other yard and at which stage, no notes, the asks whole with their state as this yard knows it, and the about-beads as carried.",
 		args:     []field{{"bead", "string", "the bead: a handle, or `bead@peer` for a question another yard asked"}, {"viewer", "string", "who reads it: what they may not see reads as missing; left out, the yard itself, which sees every bead"}},
-		requests: []string{`{"bead":"yd-links","viewer":"jo"}`, `{"bead":"yd-ledger@north"}`, `{"bead":"yd-crm"}`, `{"bead":"%s","viewer":"jo"}`},
+		requests: []string{`{"bead":"yd-links","viewer":"jo"}`, `{"bead":"yd-ledger@north"}`, `{"bead":"yd-crm"}`, `{"bead":"%s","viewer":"jo"}`, `{"bead":"%s","viewer":"jo"}`},
 		fields: []field{
 			{"id", "string", "the bead's handle, or `bead@peer` for a question another yard asked"},
 			{"title", "string", "the bead's title"},
@@ -719,6 +721,7 @@ var apiCalls = []apiCall{
 			{"now.activity", "object?", "the bead's latest recorded activity: its newest event still in the log, with its bare kind and time and no content. Absent when no event remains"},
 			{"now.activity.kind", "string", "the kind of the bead's newest event"},
 			{"now.activity.at", "time", "when the bead's newest event was written"},
+			{"page_from", "string?", "on a published page bead, the bead that published it; absent otherwise"},
 			{"notes[].seq", "number", "the note's seq"},
 			{"notes[].kind", "string", "the note's kind: `note`, `journal` or `handoff`"},
 			{"notes[].author", "string", "who wrote it"},
@@ -730,6 +733,7 @@ var apiCalls = []apiCall{
 			{"notes[].files[].type", "string", "what the bytes say: `image/png` or `image/jpeg` for an image, `text/html; charset=utf-8` for a page"},
 			{"notes[].files[].name", "string?", "the file's base name as the sender gave it; absent on a paste and on a letter from before names"},
 			{"notes[].files[].bytes", "number", "how many bytes it is"},
+			{"notes[].ref", "string?", "the bead this note points at: the publishing bead on a page version, or the page bead on a publish or comment pointer note; absent otherwise"},
 			{"asks[].ask", "number", "the ask note's seq: what an answer names"},
 			{"asks[].to", "string", "who must answer"},
 			{"asks[].asker", "string", "who asked: a name, or `name@peer` for a question another yard asked"},
@@ -738,7 +742,9 @@ var apiCalls = []apiCall{
 			{"asks[].context", "array of string", "what the question is about, two to five lines"},
 			{"asks[].options", "array", "the options in order, `you decide` last, except on a card the yard puts for a stage, which offers its own options alone (one put before still ends in it); none wants words"},
 			{"asks[].options[].label", "string", "the option's label"},
-			{"asks[].options[].consequence", "string", "what picking it does, in a line"},
+			{"asks[].options[].consequence", "string", "what picking it does, in a line; an option with a limit ends in it, as `(good once)`"},
+			{"asks[].options[].uses", "number?", "how many acts a pick of the option is good for (`yardr bead ask --uses`); absent on an option with no count. The yard records no use of it"},
+			{"asks[].options[].until", "time?", "when a pick of the option stops being good (`yardr bead ask --until`): from then a pick of it is refused. Absent on an option with no end"},
 			{"asks[].options[].file", "object?", "the picture or text the option carries (`yardr bead ask --option-file`), as the yard holds it: `hash`, `type`, `bytes` and `name`, as `notes[].files[]` has them. `GET /blobs/<hash>` answers the bytes, and `GET /blobs/<hash>/<name>` under its name. Draw it by `type`: `image/png` and `image/jpeg` a picture, `text/plain; charset=utf-8` a text to show, any other type, `text/html` included, a link to open. Read a text's first 64 KiB, as the web card does. A client that does not know the field draws the label and the line alone, which stay the option's own words; absent on an option with none, and on `you decide`"},
 			{"asks[].files", "array?", "the ask's context files, a before and an after (`yardr bead ask --file`), each as `asks[].options[].file`; absent on an ask with none. Files stay in the yard that asks: a question another yard asked carries none"},
 			{"asks[].recommend", "number?", "the recommended option's number; absent when nothing is recommended"},
@@ -767,7 +773,7 @@ var apiCalls = []apiCall{
 			{"asks[].secret.source", "string", "the declared source the secret is the credential of; with `user`, `crew` or `as`, the source the address or credential is in; empty on a login or harness-key ask"},
 			{"asks[].secret.env", "array of string", "the names to ask the person a value for, each a variable of the source's credential; with `user`, the one variable the source reads of a user's file; with `crew`, variables of the source's credential; with `as`, the names a call as that user mints or uses; on a login ask, the one name the input is asked for; on a harness-key ask, variables of the kind's `login_env`"},
 			{"asks[].secret.user", "string?", "the user whose own address in the source is asked for (`yardr bead ask --secret <source> --for-user <user>`): the value goes to a file of that user's, and is theirs to give or the operator's. Absent on an ask for the source's credential. A client needs nothing new for it: the field, the call and `line` are the same"},
-			{"asks[].secret.crew", "string?", "the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member at whose login screen it is asked; the value is the operator's to give. A source credential goes to a file of that crew member's and takes effect when the crew member next starts; a harness key goes to the operator's key file of the kind, which every session on the operator's login reads, and restarts the sessions of that kind on that login waiting at the login screen when given. Absent on any other secret ask"},
+			{"asks[].secret.crew", "string?", "the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member whose harness, not logged in, it is asked for; the value is the operator's to give. A source credential goes to a file of that crew member's and takes effect when the crew member next starts; a harness key goes to the operator's key file of the kind, which every session on the operator's login reads, and restarts the sessions of that kind on that login whose harness is not logged in (at its login screen, or answering a nudge that it is not) when given. Absent on any other secret ask"},
 			{"asks[].secret.as", "string?", "with `login`, the user whose login that is; otherwise the user whose own credential in the source is asked for (`yardr bead ask --secret <source> --as <user>`): the value goes to a file of that user's, and is theirs to give or the operator's. Absent on any other secret ask. A client needs nothing new for it: the field, the call and `line` are the same"},
 			{"asks[].secret.login", "string?", "the waiting login the value goes to (`yardr bead ask --secret-login <login>`): the reference the login's leader printed in its input need, handed the value and kept nowhere; with `as`, the login is that user's own and theirs to give. Absent on any other secret ask. A client needs nothing new for it: the field, the call and `line` are the same"},
 			{"asks[].secret.harness", "string?", "the harness kind whose API key is asked for; absent on any other secret ask"},
@@ -1176,7 +1182,8 @@ var apiCalls = []apiCall{
 		},
 		requests: []string{`{"user":"jo","seq":%d,"actor":"jo"}`},
 		fields: append(exchangeLetter("letters[]."),
-			field{"letters[].answered", "number?", "the number of the letter this answers; absent on one that answers none"},
+			field{"letters[].answered", "number?", "the seq of the mail this answers; absent on mail that starts a conversation"},
+			field{"letters[].answered_preview", "string?", "the answered mail's first-line preview, at most 60 runes plus `…` when cut; absent on old replies and replies written without one"},
 			field{"truncated", "bool", "`true` when an ancestor was pruned from the log, so earlier mail of the thread is no longer in the yard"},
 		),
 		after: "Over the network `user` and `actor` are the device's user: left out they are filled in, and one naming anyone else is refused with no call made; on the socket `actor` is the caller's word, as for [`UserInbox`](#userinbox). A letter from a name a linked yard trusts as the user, or one written through a device, carries `as` and `via`, and `on` where its client said what its window showed, as a letter of [`Conversation`](#conversation) does.",
@@ -1197,6 +1204,23 @@ var apiCalls = []apiCall{
 			{"turn", "number", "the card's turn read after the write"},
 		},
 		after: "The write's own answer rides beside, where it has one: `approved` (`ApproveAsk`'s), `keyed` (`GiveSecret`'s), `moved` ([`MoveBead`](#movebead)'s) and `preview`, the preview's row. A retry is safe: the request names the guard its card was read at, the ask's `turn`, the parked bead's `revision` or the preview's `revision`, and once the write is made the card stands at another, so the same request again is refused with `conflict` and writes nothing, a moved bead's included. When the call ends without a reply, read the card again to learn whether the write ran.",
+	},
+	{
+		// After ActCard, so publishing its fixture page perturbs no earlier listing.
+		method:   "Pages",
+		says:     "Published pages the viewer holds a boundary leg to, newest publication first: pages whose originator is the viewer (empty originator reads as the yard's operator), any page for an operator, or pages shared with `page:shared` for any named user of the yard. An empty viewer gets no rows.",
+		args:     []field{{"viewer", "string", "who reads the list; over the network this is filled in with the device's own user and naming anyone else is refused"}},
+		requests: []string{`{"viewer":"jo"}`},
+		fields: []field{
+			{"[].id", "string", "the page bead's handle"},
+			{"[].title", "string", "the page's title"},
+			{"[].originator", "string?", "who the page is for; absent when empty (reads as the yard's operator)"},
+			{"[].version", "number", "the current version number, derived from file-carrying notes"},
+			{"[].published_at", "time", "when the current version was published (or when the page was created if it has no version yet)"},
+			{"[].author", "string?", "who published the current version"},
+			{"[].shared", "bool?", "`true` when the page carries `page:shared`; absent when private"},
+		},
+		after: "Published pages are stored as beads of type `kept-page` in stage `page` (a `created` event logged before schema 38 keeps the old `page` type word as written). Over the network, `Pages` is served for the device's own user (naming another user is refused as for `UserAsks`). Over the edge link or through the hosted router, a device is served as on the yard's own machine: `Pages`, `Bead`, the blob routes and `/user/events` answer by the same reading leg. Page scripts never run on a device. Open one row through [`Bead`](#bead) and read its files through `/user/blobs/<hash>` or `/user/blobs/note/<seq>/<n>`.",
 	},
 }
 
@@ -1233,7 +1257,7 @@ var apiOperatorCalls = []apiCall{
 	},
 	{
 		method: "GiveSecret",
-		says:   "Answers a secret ask (an ask of `Bead` with `secret`): the values go into the file the source's credential is read from, and the answer on the bead holds the names and never a value. A value is kept in that file and nowhere else: not in the store, an event, a note or the log, and no call reads one back. It is what `yardr bead answer --secret` does. It is the operator's to give: on the socket it is refused for anyone else and for a call that comes from the pane of an agent, whatever `actor` says, and on the listener it is there for a device of the operator and for no other caller. An ask with `secret.user` asks for that user's own address in the source instead: the value goes into the user's `env_file`, or with none set into `users/<user>.env` in the yard's home, which is then set; it is that user's to give or the operator's, on the socket and from a device of either, and it does not set the user's `notify`. An ask with `secret.crew` asks for that crew member's own credential in the source instead: the value goes into the crew member's `env_file`, or with none set into `crew/<name>.env` in the yard's home, which is then set; it is the operator's to give, on the socket and from a device of the operator, restarts nothing, and takes effect when the crew member next starts. An ask with `secret.harness` asks for that harness kind's API key instead: the names come from the kind's `login_env`; the values go into the operator's key file of the kind, `harness/<kind>/<operator>.env` in the yard's home, which every session of the kind on the operator's login reads as it starts (the crew, groups without `login_for`, the operator's conversations), and no crew member's `env_file` is set. It is the operator's to give, on the socket and from a device of the operator; it is kept in that file and not in the store, an event, a note or the log. Giving it restarts the sessions of that kind on the operator's login waiting at the login screen, and new sessions use the key. An ask with `secret.as` asks for that user's own credential in the source instead: the value goes into the user's `env_file`, or with none set into `users/<user>.env` in the yard's home, which is then set; it is that user's to give or the operator's, on the socket and from a device of either, and the source needs no `notify` key. An ask with `secret.login` asks for the input of the harness login that waits under that reference instead: the value is handed to the waiting login and kept nowhere — not in a file, the store, an event, a note or the log — and the answer holds the names as any giving does; it is the operator's to give, on the socket and from a device of the operator, and is refused when no login waits under the reference. With `secret.as` beside it the login is that user's own (the sign-in `yardr user add --login` leads for them): the code its sign-in page shows is theirs to give, or the operator's for them, on the socket and from a device of either. A wait is the login of one user, recorded when its leader registers it (the user whose login the group it is led for carries, the operator's for a login led with no group), so a giving is refused, and the login left waiting, when the ask is for another user's login: `secret.as`, else the user it is asked of. Refused too: an ask that is declined or taken back, names that are not exactly `asks[].secret.env`, an empty value, and one with a line break or white space at either end; a refusal never repeats a value. Giving again replaces what was given. Every secret ask is weighty ([weighty cards](#weighty-cards)): the call is refused unless it says `weighed`, before anything is written, and the ask stays open. The answer is then a `noted` event in the stream.",
+		says:   "Answers a secret ask (an ask of `Bead` with `secret`): the values go into the file the source's credential is read from, and the answer on the bead holds the names and never a value. A value is kept in that file and nowhere else: not in the store, an event, a note or the log, and no call reads one back. It is what `yardr bead answer --secret` does. It is the operator's to give: on the socket it is refused for anyone else and for a call that comes from the pane of an agent, whatever `actor` says, and on the listener it is there for a device of the operator and for no other caller. An ask with `secret.user` asks for that user's own address in the source instead: the value goes into the user's `env_file`, or with none set into `users/<user>.env` in the yard's home, which is then set; it is that user's to give or the operator's, on the socket and from a device of either, and it does not set the user's `notify`. An ask with `secret.crew` asks for that crew member's own credential in the source instead: the value goes into the crew member's `env_file`, or with none set into `crew/<name>.env` in the yard's home, which is then set; it is the operator's to give, on the socket and from a device of the operator, restarts nothing, and takes effect when the crew member next starts. An ask with `secret.harness` asks for that harness kind's API key instead: the names come from the kind's `login_env`; the values go into the operator's key file of the kind, `harness/<kind>/<operator>.env` in the yard's home, which every session of the kind on the operator's login reads as it starts (the crew, groups without `login_for`, the operator's conversations), and no crew member's `env_file` is set. It is the operator's to give, on the socket and from a device of the operator; it is kept in that file and not in the store, an event, a note or the log. Giving it restarts the sessions of that kind on the operator's login whose harness is not logged in (at its login screen, or answering a nudge that it is not), and new sessions use the key. An ask with `secret.as` asks for that user's own credential in the source instead: the value goes into the user's `env_file`, or with none set into `users/<user>.env` in the yard's home, which is then set; it is that user's to give or the operator's, on the socket and from a device of either, and the source needs no `notify` key. An ask with `secret.login` asks for the input of the harness login that waits under that reference instead: the value is handed to the waiting login and kept nowhere — not in a file, the store, an event, a note or the log — and the answer holds the names as any giving does; it is the operator's to give, on the socket and from a device of the operator, and is refused when no login waits under the reference. With `secret.as` beside it the login is that user's own (the sign-in `yardr user add --login` leads for them): the code its sign-in page shows is theirs to give, or the operator's for them, on the socket and from a device of either. A wait is the login of one user, recorded when its leader registers it (the user whose login the group it is led for carries, the operator's for a login led with no group), so a giving is refused, and the login left waiting, when the ask is for another user's login: `secret.as`, else the user it is asked of. Refused too: an ask that is declined or taken back, names that are not exactly `asks[].secret.env`, an empty value, and one with a line break or white space at either end; a refusal never repeats a value. Giving again replaces what was given. Every secret ask is weighty ([weighty cards](#weighty-cards)): the call is refused unless it says `weighed`, before anything is written, and the ask stays open. The answer is then a `noted` event in the stream.",
 		args: []field{
 			{"bead", "string", "the bead"},
 			{"ask", "number", "the ask note's seq"},
@@ -1413,11 +1437,11 @@ var apiOperatorCalls = []apiCall{
 			{"paused[].paused_limit", "number?", "the limit `provider off` paused the group from, which `provider on` gives it back; absent where nothing is remembered, and on gives 1 ([groups.md](groups.md#a-provider-turned-off-and-on))"},
 			{"signed_out", "array", "each harness kind whose sign-in was lost, by kind"},
 			{"signed_out[].kind", "string", "the harness kind"},
-			{"signed_out[].at", "time", "when its harness last stopped at its login screen"},
+			{"signed_out[].at", "time", "when a session of it last stopped because its harness is not logged in"},
 			{"signed_out[].crew", "string", "the crew member whose session it was; empty for a bead's session"},
 			{"signed_out[].group", "string", "the group whose session it was; empty for a crew member's"},
 		},
-		after: "`limits` is what the daemon told, not what it reads now. The daemon asks a provider for its windows when a harness has stopped on a usage limit, at the reset it waited for and for a route that gates on them, and keeps each answer for a minute or five. It tells the store, as a `limits_read` event, only when what it read differs from what it last told: the first answer after it starts, the plan, which windows there are, a window used up or no longer, a window's reset, a window's used share moving into another step of five points (41% after 42% tells nothing, 46% does), and a failure beginning, ending or changing its words. A failed read has no plan and no windows, and its `unknown` says why. The latest 500 `limits_read` events are read, so a provider none of them names is not in `limits`. A login the daemon did not carry when it last started is left out unless it was told after that start, since one it no longer reads is told no more: the daemon says at each start which logins it carries, `ambient` and the login of each group of agents whose env file sets one, and a daemon from before it said so leaves every login in. What a source says of itself, the machine's load among it, is told by the same rule as a `source_read` event instead, in steps of ten points and not five, so that a load moving every few minutes does not push providers out of those 500: it has no row in `limits`, and [`Routes`](#routes) reads it.\n\n" +
+		after: "`limits` is what the daemon told, not what it reads now. The daemon asks a provider for its windows when it starts and when a source comes to answer for other kinds (for every group of agents and crew member), when a harness has stopped on a usage limit, at the reset it waited for and for a route that gates on them, and keeps each answer for a minute or five. It tells the store, as a `limits_read` event, only when what it read differs from what it last told: the first answer after it starts, the plan, which windows there are, a window used up or no longer, a window's reset moving by more than 10 seconds, a window's used share moving into another step of five points (41% after 42% tells nothing, 46% does), and a failure beginning, ending or changing its words. A failed read has no plan and no windows, and its `unknown` says why. The latest 500 `limits_read` events are read, so a provider none of them names is not in `limits`. A login the daemon did not carry when it last started is left out unless it was told after that start, since one it no longer reads is told no more: the daemon says at each start which logins it carries, `ambient` and the login of each group of agents whose env file sets one, and a daemon from before it said so leaves every login in. What a source says of itself, the machine's load among it, is told by the same rule as a `source_read` event instead, in steps of ten points and not five, so that a load moving every few minutes does not push providers out of those 500: it has no row in `limits`, and [`Routes`](#routes) reads it.\n\n" +
 			"`kinds` says which source and provider answer for a kind by what the yard's sources declare, as the daemon resolves one, and asks nothing: the row of `limits` with that `source` and `provider` under the login `ambient` is the kind's answer. A group whose own `provider` setting or env file reads another login is not mapped here. A kind no source declares has no source and no provider, and `unknown` says so.\n\n" +
 			"`signed_out` reads the latest 500 `session_harness_error` and the latest 500 `login_led` events: a kind is listed while its latest `session_harness_error` of the reason `not_logged_in` is later than its latest `login_led` of the step `logged_in` or `logged_in_elsewhere`. The yard logs the first when a login it led is made. The daemon logs the second the first time a session of the kind is seen working after the error, so a login the operator makes by hand in another terminal, followed by `yardr bead release` or `yardr crew restart`, ends it too. A daemon that starts again takes up the kinds the events still list, so a session of the kind seen working ends the listing after a restart too.",
 	},
@@ -1449,7 +1473,7 @@ var apiOperatorCalls = []apiCall{
 			"The yard is the asker of a card, never the calling operator. `requested_by` records the calling user and the filing carries the device as its audit. " +
 			"For `install` and a `sign_in` that files a card, the same open kind-and-step card is returned on replay and for another operator; only the first operator receives it. For those steps, dedupe precedes refusals about their current state; `off`, `on` and `remove` read no journal. " +
 			"`install` files a weighty card to install the harness pinned for this machine. Approval downloads the pinned file over https, checks its size and sha256, extracts its named archive member when specified, and runs any pinned installer arguments directly without a shell; the resulting executable must answer `--version`. It runs on the yard's machine, whichever operator device approved it, and is refused when the harness is already installed or has no pin for this system and architecture. " +
-			"`sign_in` files the yard's own ask `How should <label> sign in?`, one option per way of the kind (its login recipe's methods, then `API key` where it names a `login_env`), marks it on the journal's metadata as `harness_login_ask:<kind>`, and logs `login_led` `asked` there; the daemon takes the mark up and leads the login on the journal as it leads a crew member's ([crew.md](crew.md#the-yard-leads-a-harnesss-login)): the page and code asks or the `secret.harness` key ask, then the check. While a login of the kind is led, from Providers or for a crew session at its login screen, `sign_in` answers that lead's ask (on the crew member's journal for a seat's) and files nothing. " +
+			"`sign_in` files the yard's own ask `How should <label> sign in?`, one option per way of the kind (its login recipe's methods, then `API key` where it names a `login_env`), marks it on the journal's metadata as `harness_login_ask:<kind>`, and logs `login_led` `asked` there; the daemon takes the mark up and leads the login on the journal as it leads a crew member's ([crew.md](crew.md#the-yard-leads-a-harnesss-login)): the page and code asks or the `secret.harness` key ask, then the check. While a login of the kind is led, from Providers or for a crew session whose harness is not logged in, `sign_in` answers that lead's ask (on the crew member's journal for a seat's) and files nothing. " +
 			"`off` pauses every herdr group whose own kind, or the yard's default kind, is the kind, each remembering the limit it had (`paused_limit`), and sets each limit to 0. `on` gives each paused group of the kind its remembered limit back and clears it, and 1 to a group with nothing remembered. Neither takes `weighed`: each changes only group limits, as a save of a group's limit alone does ([`PutGroupSettings`](#putgroupsettings)), and each is the undo of the other, which the yard keeps no record of. `remove` deletes the operator's API key file of the kind and runs the harness's own logout (`logout` in its harness file) where it is installed; its groups stay paused and the harness stays installed. It cannot be undone, so it is refused without `weighed`, before it reads or deletes anything of the kind, in the words of a weighty card of the class outside. `off` and `on` are written as the operator, as a save of a group is, and each `group_set` they write says the device it came by (`via`). A call from the pane of a crew member or of a bead's agent on the socket is made as that member or session, whatever `actor` names: `off` and `on` are written as them, as a group's limit set there is, and `remove` is refused, as it is to anyone but the operator. A card the yard filed for one of them before it did them at once stays open and is approved as before, and a terminal files one with `yardr ask --run provider off <kind>` and `yardr ask --run harness logout <kind>`. " +
 			"The operator's device token goes with the request. A plain call down the link may expose it to the edge; if the edge says it came in plain HTTP, the listener refuses and warns that the token may have crossed in the clear, so remove and pair the device again. " +
 			"The listener otherwise takes the call only over https or from the yard's own machine, and down the edge link from a paired operator device.",
@@ -1616,7 +1640,7 @@ var apiOperatorCalls = []apiCall{
 	},
 	{
 		method:   "Teammates",
-		says:     "The yard's teammates: one row per address of the standing `web_jwt_users` mapping, each with its yard user name, role, email, who invited them and when, and their devices with last use. A row with devices is paired; a row without is waiting. Whether anyone signed in over the edge's web door is not told: nothing at the yard records it. It is the operator's to read: on the socket it is an operator-class call, refused from a bead agent's or crew member's pane, and on the listener it is there for a device of the operator and for no other caller, since the mapping is theirs. It changes nothing, but the operator's device token goes with the request, so the listener takes it only over https or from the yard's own machine, like the other calls of this list, and down the link from the edge from a paired device of the operator, as an approval ([edge.md](edge.md#footplate-through-the-link)).",
+		says:     "The yard's teammates: one row per address of the standing `web_jwt_users` mapping, each with its yard user name, role, email, who invited them and when, their devices with last use, and where they stand. A row with devices is `paired`; a row without is `invited` or `accepted` as the edge says, which is the only record of an accept, or `unknown` where the edge gives no word. The yard asks the edge at most once a minute, whoever reads, and keeps its answer or its failure for the minute; an edge that is down, from before the read, or that holds no row for the address leaves the row `unknown`, and the call answers all the same. It is the operator's to read: on the socket it is an operator-class call, refused from a bead agent's or crew member's pane, and on the listener it is there for a device of the operator and for no other caller, since the mapping is theirs. It changes nothing, but the operator's device token goes with the request, so the listener takes it only over https or from the yard's own machine, like the other calls of this list, and down the link from the edge from a paired device of the operator, as an approval ([edge.md](edge.md#footplate-through-the-link)).",
 		requests: []string{`{}`},
 		fields: []field{
 			{"[].name", "string", "the teammate's yard user name"},
@@ -1627,6 +1651,9 @@ var apiOperatorCalls = []apiCall{
 			{"[].devices", "array", "their devices, by name; empty while none is paired"},
 			{"[].devices[].name", "string", "the device's name"},
 			{"[].devices[].last_used", "time?", "when it last made a call, sealed or plain; absent on a device never used"},
+			{"[].state", "string", "where they stand, decided by the yard alone: `paired` where a device of theirs stands, else `invited` or `accepted` as the edge says (its `active` reads `accepted`), else `unknown`; a client works nothing out from the devices or the edge"},
+			{"[].mailed", "time?", "when the edge last mailed them; absent where the edge says it has not, or says nothing of the address"},
+			{"[].says", "string", "where they stand in the words every client shows, decided by the yard from `state` and `mailed`"},
 		},
 		after: "A mapped address with no user record stands in no row.",
 	},
@@ -1643,6 +1670,25 @@ var apiOperatorCalls = []apiCall{
 			{"ask", "number", "the ask's seq on its bead"},
 		},
 		after: "The bead and the ask are one write: the removal is filed on a new bead, or neither. When the call ends without a reply (the server went away), a client cannot know which: say \"the yard did not answer; read the queue again\", never \"filed\", and read `UserAsks` again.",
+	},
+	{
+		method: "InviteTeammate",
+		says:   "Files the invite of a teammate: the run ask `user invite <name> --email <email> --role <role>`, with `--crew-talk yes` where `crew_talk` is true, on a new bead addressed to the yard's operator, in the card's one stored form, as `UninviteTeammate` files a removal. It files the ask and no more: approval is the card's, `ApproveAsk` or `ActCard` `approve`, and the server carries the approved invite out as it carries any. With `preview` it files nothing and answers the card's sentences, which the card will show, or the card's refusal: a name a user or crew member holds, an address the mapping maps already, a yard connected to no edge. The card is read again at filing and at approval, so a stale preview admits no one. A name, an address or a role that is not one word, or that starts with `-`, is refused. On the socket it files as its actor, as `AskNew` does: a crew member proposes it, as `bead ask` does, and a bead's agent is refused. On the listener it is there for a device of the operator and for no other caller, and the actor is the device's user or left out. The operator's device token goes with the request and the card admits a person, so the listener takes it as it takes an approval: over https or from the yard's own machine, never from the router's peer, and down the link from the edge from a paired device of the operator ([edge.md](edge.md#footplate-through-the-link)).",
+		args: []field{
+			{"name", "string", "the user the invite makes"},
+			{"email", "string", "the address they sign in with at the edge; stored in lower case"},
+			{"role", "string", "`member` or `operator`; left out, `member`"},
+			{"crew_talk", "bool", "whether a member may write to the crew on the operator's subscription; left out, no for a member, and an operator always may"},
+			{"preview", "bool", "true files nothing and answers the card's sentences"},
+			{"actor", "string", "who files: a user's or crew member's name on the socket; a device calls as its user"},
+		},
+		requests: []string{`{"name":"eve","email":"eve@example.net","preview":true,"actor":"jo"}`, `{"name":"eve","email":"eve@example.net","actor":"jo"}`},
+		fields: []field{
+			{"bead", "string?", "the new bead the ask stands on; absent from a preview"},
+			{"ask", "number?", "the ask's seq on its bead; absent from a preview"},
+			{"does", "array?", "a preview's: the card's sentences, as the card will show them; absent from a filing"},
+		},
+		after: "A filing's bead and ask are one write, as `UninviteTeammate`'s are, and its reply has `bead` and `ask` alone. When the call ends without a reply, a client cannot know whether it filed: read `UserAsks` again before filing again.",
 	},
 	{
 		method: "DevicePairOpen",
@@ -1736,6 +1782,22 @@ var apiOperatorCalls = []apiCall{
 			{"endpoint", "string", "where the daemon posts the daily batch"},
 		},
 		after: "Deleting `<home>/telemetry.json` forgets the install id, a separate deliberate act; the next on mints a new one. To have the yard's data deleted, the operator sends the project the install id.",
+	},
+	{
+		method: "SetSwitch",
+		says:   "Turns a switch of the yard on or off, as `yardr settings set` does on the yard's machine; the one switch is `shell_cards`, whether the yardmaster may file a shell card, and any other key is refused. On lets a line the card shows run as typed on the yard's machine, so it is weighty code ([weighty cards](#weighty-cards)): without `weighed` it is refused before anything is written. Off takes no `weighed`. It is the operator's to change: on the socket its Operator class refuses agent and crew panes, and the store's ActChangeSetting gate refuses anyone but the operator, whatever `actor` says; on the listener it is there for a device of the operator and for no other caller, and taken as `PutStageFile` is ([TLS is yours](#tls-is-yours-and-the-clients-rule)). It is recorded as `setting_changed`, with `via` when a device made it, and that event tells the switch to a device of the operator alone, as `Settings` does.",
+		args: []field{
+			{"key", "string", "the switch: `shell_cards`"},
+			{"on", "bool", "`true` turns on, `false` turns off; left out reads as `false`, so only an explicit `true` turns on"},
+			{"actor", "string", "who changes: the operator's name; a device calls as its user, and the field may be left out"},
+			{"weighed", "bool", "`true` once the person has seen that turning it on is weighty and has passed the client's gate; left out, `false`, and on is refused before anything is written"},
+		},
+		requests: []string{`{"key":"shell_cards","on":true,"actor":"jo","weighed":true}`, `{"key":"shell_cards","on":false,"actor":"jo"}`},
+		fields: []field{
+			{"key", "string", "the switch"},
+			{"was", "bool", "whether it was on before the call"},
+			{"is", "bool", "whether it is on now"},
+		},
 	},
 	{
 		method: "PutStageFile",
@@ -2050,6 +2112,8 @@ var apiEvents = []apiEvent{
 			{"data.files[].bytes", "number", "how many bytes it is"},
 			{"data.via", "string?", "the [device](#over-the-network) the sender wrote through; absent on mail written on the yard's own machine. Every event a device's call writes as its user carries it, a `noted` and a `mail_read` too"},
 			{"data.on", "string?", "the sender's client's word on what its window showed when the mail was written, as [`Mail`](#mail) folds it; absent when it said nothing. Shown as stored, never checked"},
+			{"data.answered", "number?", "the seq of the mail this answers; absent on mail that starts a conversation"},
+			{"data.answered_preview", "string?", "the answered mail's first-line preview, at most 60 runes plus `…` when cut; absent on old replies and replies written without one"},
 		},
 	},
 	{
@@ -2140,7 +2204,7 @@ var apiEvents = []apiEvent{
 	},
 	{
 		title: "A crew member's login: `crew_login`",
-		says: "A crew member's session sat down at its harness's login screen or left it, or the yard began or stopped leading that login: `data.login_screen` and `data.login_led` are the two facts as they stand now, as `Crew` says them. " +
+		says: "A crew member's session's harness was found not logged in (its login screen, or a nudge answered that it is not logged in) or logged in again, or the yard began or stopped leading that login: `data.login_screen` and `data.login_led` are the two facts as they stand now, as `Crew` says them. " +
 			"It is raised once for the change, not for every write the yard makes of the session's record. A session that starts or stops has the event of that, `crew_started` or `crew_stopped`, and this one is not raised besides. " +
 			"Like the others whose kind begins `crew_` it carries less than what changed: read `Crew` again on it. " +
 			"An event with `data.user` is of that user's conversation session, which `Crew` does not list: a client that shows the crew member's own session passes it over.",
@@ -2149,7 +2213,7 @@ var apiEvents = []apiEvent{
 			{"seq", "number", "the event's seq"},
 			{"kind", "string", "`crew_login`"},
 			{"data.crew", "string", "the crew member"},
-			{"data.login_screen", "bool", "whether the session now sits at its harness's login screen, as `login_screen` of `Crew`"},
+			{"data.login_screen", "bool", "whether the session's harness is now not logged in, as `login_screen` of `Crew`"},
 			{"data.login_led", "bool", "whether the yard now leads a login for it, as `login_led` of `Crew`"},
 		},
 	},
@@ -2453,7 +2517,7 @@ func apiStore(t *testing.T) (*store.Store, string) {
 		Recommend: 1, Why: "the test passed", About: []string{train.ID}})
 	apiAsks["order"] = ask(links.ID, store.Ask{Question: "This design before that one?", To: "jo",
 		Context: []string{"both designs are shaped."},
-		Options: []store.AskOption{{Label: "This first", Consequence: "that one waits a day"}}})
+		Options: []store.AskOption{{Label: "This first", Consequence: "that one waits a day", Uses: 1, Until: time.Now().Add(48 * time.Hour)}}})
 	apiAsks["tone"] = ask(greet.ID, store.Ask{Question: "What should the tone of the greeting be?", To: "jo",
 		Context: []string{"the greeting."}})
 	picked := ask(links.ID, store.Ask{Question: "Send yardr-3msx and yardr-vgjp to build?", To: "jo",
@@ -2938,6 +3002,12 @@ calls:
 	_, err = st.AddUser(ctx, "hal", "jo")
 	must(err)
 	must(st.SetSetting(ctx, store.WebJWTUsersSetting, "hal@example.net=hal, sam@example.net=sam", "jo"))
+	// The edge's word on hal, as the server gives it to the store: invited,
+	// and mailed. sam's device is the word for sam.
+	mailed := time.Date(2026, 10, 8, 9, 30, 0, 0, time.UTC)
+	st.SetMemberStates(func(context.Context) (map[string]store.Teammate, error) {
+		return map[string]store.Teammate{"hal@example.net": {State: store.TeammateInvited, Mailed: &mailed}}, nil
+	})
 	tablet, err := st.AddDevice(ctx, "sam", "tablet", "jo")
 	must(err)
 	_, err = st.ResolveDevice(ctx, tablet.Token, "203.0.113.9")
@@ -2970,6 +3040,7 @@ calls:
 	// no daily snapshot, which the telemetry preview shows. Last again, for
 	// the seqs above.
 	must(st.SetSetting(ctx, store.HostedSetting, "false", "jo"))
+	must(st.SetSetting(ctx, store.ShellCardsSetting, "false", "jo"))
 
 	// A bead parked for jo: it stands in proof, past the first stage of the
 	// flow it pins, which elders (jo alone) work, with nothing asked of jo
@@ -3023,6 +3094,8 @@ calls:
 	// The yard's description, so that Settings shows the key to a
 	// device. Last, for the seqs above.
 	must(st.SetSetting(ctx, store.YardDescriptionSetting, "The yard where the south team keeps its work.", "jo"))
+	// The yardmaster's name, so that Settings shows that key to a device too.
+	must(st.SetSetting(ctx, store.YardmasterSetting, "yardmaster", "jo"))
 	// A thread held by its flap guard, for the stream's flap_held. Last
 	// again, for the seqs above.
 	must(st.LogDispatch(ctx, "", "flap_held", "yard", map[string]any{"hook": "gh", "event": "issues", "seq": 41, "made": 3}))
@@ -3309,6 +3382,36 @@ func apiTakeFixture(t *testing.T, st *store.Store) {
 	// answers that take again.
 	_, err = st.TakeBead(store.WithConnection(ctx, "laptop"), "yd-header", "jo")
 	must(err)
+}
+
+// apiPagesFixture publishes one shared page from a closed source bead so both
+// Bead (page_from, notes[].ref) and Pages (shared) show every field.
+func apiPagesFixture(t *testing.T, st *store.Store) string {
+	t.Helper()
+	ctx := context.Background()
+	ref, err := st.PutBlob(ctx, []byte("<!doctype html><title>Weekly summary</title><h1>Weekly summary</h1>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateBead(ctx, store.NewBead{
+		ID: "yd-page-src", Title: "Weekly summary source", Type: "task", Depot: "yard", Priority: store.DefaultPriority, For: "jo",
+	}, "yardmaster"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CloseBead(ctx, "yd-page-src", "done", store.Expect{}, "yardmaster"); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := st.PublishPage(ctx, store.NewPage{
+		Title: "Weekly summary", For: "jo", FromBead: "yd-page-src", Note: "first draft",
+		Files: []store.BlobFile{{Hash: ref.Hash, Name: "summary.html"}},
+	}, "yardmaster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SharePage(ctx, pub.Bead.ID, true, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	return pub.Bead.ID
 }
 
 // apiOwnWorkFixtures files jo's requests for the RewordBead and WithdrawBead
@@ -3684,6 +3787,7 @@ type apiRun struct {
 	// IdentityHeldPayloads reads it, by its handle and its ask. Their handles are
 	// minted, so the doc shows fixed ones (exampleCards).
 	letIn    string
+	pageID   string
 	released []uint64
 	held     string
 	heldAsk  uint64
@@ -3817,6 +3921,9 @@ func runAPI(t *testing.T, network bool) *apiRun {
 				// these calls, and a pairing is opened by one alone.
 				post(t, hc, "ApproveAsk", fmt.Sprintf(`{"bead":"yd-crm","ask":%d,"actor":"jo","weighed":true}`, apiCloseAsk))
 			}
+			if c.method == "Bead" && i == 4 {
+				run.pageID = apiPagesFixture(t, st)
+			}
 			if c.method == "GiveSecret" {
 				body = fmt.Sprintf(body, apiSecretAsks[i])
 			} else if c.method == "LoginCode" {
@@ -3837,8 +3944,10 @@ func runAPI(t *testing.T, network bool) *apiRun {
 				body = fmt.Sprintf(body, seq)
 			} else if c.method == "DeliveryFiles" {
 				body = fmt.Sprintf(body, apiDelivery)
-			} else if c.method == "Bead" && strings.Contains(body, "%s") {
+			} else if c.method == "Bead" && i == 3 {
 				body = fmt.Sprintf(body, run.letIn)
+			} else if c.method == "Bead" && i == 4 {
+				body = fmt.Sprintf(body, run.pageID)
 			} else if c.method == "IdentityHeldPayloads" {
 				body = fmt.Sprintf(body, run.held, run.heldAsk)
 			} else if c.method == "HookPayload" {
@@ -4439,6 +4548,10 @@ var keyStart = regexp.MustCompile(`key [A-Za-z0-9_-]{8}…`)
 // doc: a handle is random on every run.
 const exampleBead = "yd-uninvite"
 
+// exampleInviteBead stands for the minted bead of InviteTeammate's filing
+// in the doc.
+const exampleInviteBead = "yd-invite"
+
 // exampleCards stand for the minted handles of the two mapping cards of the
 // doc, the one let in and the one still held, in everything the doc shows.
 var exampleCards = []string{"yd-letin", "yd-held"}
@@ -4469,9 +4582,9 @@ func filedDocBead(reply object, handle string) object {
 	return out
 }
 
-// uninviteDocBead is the reply as the doc shows it: the minted bead reads
-// as a fixed handle.
-func uninviteDocBead(reply object) object {
+// uninviteDocBead is the reply of a filing call (UninviteTeammate,
+// InviteTeammate) as the doc shows it: the minted bead reads as handle.
+func uninviteDocBead(reply object, handle string) object {
 	out := make(object, len(reply))
 	for i, m := range reply {
 		if m.key == "result" {
@@ -4479,7 +4592,7 @@ func uninviteDocBead(reply object) object {
 				fixed := make(object, len(res))
 				for j, f := range res {
 					if f.key == "bead" {
-						f.val = exampleBead
+						f.val = handle
 					}
 					fixed[j] = f
 				}
@@ -4521,6 +4634,8 @@ var (
 	pairQREnd = regexp.MustCompile(`#[A-Z0-9]{4}-[A-Z0-9]{4}"`)
 	// The expiry a pairing approval's recorded sentence names.
 	pairingUntil = regexp.MustCompile(`good until [0-9]{2}:[0-9]{2}:[0-9]{2}`)
+	// The end a limit writes into an option's consequence, a date of the run.
+	limitEnd = regexp.MustCompile(`until [A-Z][a-z]{2} [0-9]{1,2} [A-Z][a-z]{2} [0-9]{2}:[0-9]{2}\)`)
 )
 
 // exampleRevision stands for a bead's revision in the doc: a revision is
@@ -4622,7 +4737,7 @@ func scrubUUIDs(s string) string {
 }
 
 func callsDoc(run *apiRun, calls []apiCall) []string {
-	cards := strings.NewReplacer(run.letIn, exampleCards[0], run.held, exampleCards[1])
+	cards := strings.NewReplacer(run.letIn, exampleCards[0], run.held, exampleCards[1], run.pageID, "yd-report")
 	out := []string{""}
 	for _, c := range calls {
 		out = append(out, "### `"+c.method+"`", "", c.says, "")
@@ -4637,7 +4752,10 @@ func callsDoc(run *apiRun, calls []apiCall) []string {
 				reply = object{{"result", prune(r, "", c.fields)}}
 			}
 			if c.method == "UninviteTeammate" {
-				reply = uninviteDocBead(reply)
+				reply = uninviteDocBead(reply, exampleBead)
+			}
+			if c.method == "InviteTeammate" {
+				reply = uninviteDocBead(reply, exampleInviteBead)
 			}
 			if c.method == "FileBead" && i < len(exampleFiledBeads) {
 				reply = filedDocBead(reply, exampleFiledBeads[i])
@@ -4658,6 +4776,7 @@ func callsDoc(run *apiRun, calls []apiCall) []string {
 			shown = pairQRCode.ReplaceAllString(shown, `#`+examplePairCode+`#`)
 			shown = pairQREnd.ReplaceAllString(shown, `#`+examplePairCode+`"`)
 			shown = pairingUntil.ReplaceAllString(shown, "good until 09:30:00")
+			shown = limitEnd.ReplaceAllString(shown, "until Thu 8 Oct 09:30)")
 			shown = beadRevision.ReplaceAllString(shown, `"revision": "`+exampleRevision+`"`)
 			shown = scrubUUIDs(shown)
 			if c.method == "Line" {

@@ -1,0 +1,82 @@
+{{- /* /people, a table, the fourth stage kind: every user of the yard with
+       their role, the address mapped to them and where they stand at the edge,
+       in the yard's words, and, where the view holds the gate, the form that
+       invites one more. The operator's alone, which the handler holds. The page
+       is a snapshot.
+
+       The form is one POST, boosted by the shell: it files the invite card and
+       lands on the card's bead page, where the approval is. The card's own
+       sentences stand under it and are read again as it is typed: the wrapper
+       asks this page again with the draft in its query and takes #invite-says
+       out of the answer, and Preview does the same without script. Review
+       comes first in the form so that Enter in a field files, as the card's
+       forms do. A view that holds no gate draws no form and says where an invite
+       is filed. */}}
+{{define "content"}}
+{{- with .Data}}
+<article class="wv-page" data-kind="{{$.Kind}}">
+  <header class="wv-head">
+    <h1 class="wv-title">People</h1>
+    <p class="wv-meta">{{.Line}}</p>
+    {{- with .Error}}
+    <p class="wv-callout">{{.}}</p>
+    {{- end}}
+  </header>
+  {{- with .Invite}}
+  <section class="wv-block" aria-label="Invite a person">
+    <h2 class="wv-sh"><span>invite a person</span></h2>
+    <p class="wv-meta">Review files the invite as a card, and the card's page is where you approve it.</p>
+    <form method="post" action="{{at "/people"}}">
+      <div hx-get="{{at "/people"}}" hx-trigger="input delay:500ms, change" hx-include="closest form" hx-target="#invite-says" hx-select="#invite-says" hx-swap="outerHTML" hx-push-url="false" hx-select-oob="unset">
+        <div class="wv-ask__row">
+          <input class="wv-field" type="text" name="name" value="{{.Name}}" placeholder="eve" aria-label="Name" autocomplete="off" required>
+          <input class="wv-field" type="email" name="email" value="{{.Email}}" placeholder="eve@example.net" aria-label="Address" autocomplete="off" required>
+          <select class="wv-field" name="role" aria-label="Role">
+            <option value="member"{{if eq .Role "member"}} selected{{end}}>Member</option>
+            <option value="operator"{{if eq .Role "operator"}} selected{{end}}>Operator</option>
+          </select>
+        </div>
+        <div id="invite-says" aria-live="polite">
+          {{- if eq .Role "member"}}
+          <div class="wv-ask__row">
+            <select class="wv-field" name="crew_talk" aria-label="Crew talk">
+              <option value="no">Crew talk off</option>
+              <option value="yes"{{if .CrewTalk}} selected{{end}}>Crew talk on</option>
+            </select>
+          </div>
+          {{- end}}
+          {{- with .Refusal}}
+          <p class="wv-callout">{{.}}</p>
+          {{- end}}
+          {{- range .Does}}
+          <p class="wv-ask__text">{{.}}</p>
+          {{- end}}
+        </div>
+      </div>
+      <div class="wv-ask__row">
+        <button class="wv-btn wv-btn--primary" type="submit">Review</button>
+        <button class="wv-btn" type="submit" formmethod="get" formaction="{{at "/people"}}">Preview</button>
+      </div>
+    </form>
+  </section>
+  {{- else}}
+  <p class="wv-lede">{{.Refused}}</p>
+  {{- end}}
+  <div class="wv-scrollx{{if .Invite}} wv-block{{end}}">
+    <table class="wv-table">
+      <thead><tr><th>person</th><th>address</th><th>where they stand</th><th>devices</th></tr></thead>
+      <tbody>
+        {{- range .People}}
+        <tr>
+          <td class="wv-name">{{.Name}}<small>{{.Role}}</small></td>
+          <td>{{with .Email}}{{.}}{{else}}<span class="wv-nil">no address</span>{{end}}</td>
+          <td>{{if .Says}}{{.Says}}{{else}}<span class="wv-nil">–</span>{{end}}{{with .Mailed}}<br><span class="wv-faint">mailed {{clock .}}</span>{{end}}</td>
+          <td>{{range $i, $d := .Devices}}{{if $i}}, {{end}}{{$d.Name}}{{with $d.LastUsed}} <span class="wv-faint">last used {{clock .}}</span>{{end}}{{else}}<span class="wv-nil">–</span>{{end}}</td>
+        </tr>
+        {{- end}}
+      </tbody>
+    </table>
+  </div>
+</article>
+{{- end}}
+{{end}}

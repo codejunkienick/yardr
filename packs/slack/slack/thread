@@ -1,8 +1,9 @@
 #!/bin/bash
-# thread: what the yard does in a Slack thread: reply, posted, read. One
-# JSON object on stdin, one on stdout, as the thread key of the declaration
-# says. SLACK_BOT_TOKEN and YARDR_SOURCE_BASE, the declaration's base, are
-# in the environment. Needs curl and jq.
+# thread: what the yard does in a Slack thread: reply, posted, read, and
+# file for the files a message carried. One JSON object on stdin, one on
+# stdout, as the thread key of the declaration says. SLACK_BOT_TOKEN and
+# YARDR_SOURCE_BASE, the declaration's base, are in the environment. Needs
+# curl, jq and the standard shell utilities it calls (head, wc, tr).
 #
 # The thread a delivery carries is <channel>:<parent ts>, and every
 # command reads the channel and the thread back from it: the one bot
@@ -21,11 +22,13 @@ arg() { jq -r --arg k "$1" '.[$k] // ""' <<<"$in"; }
 # api <method> <curl argument>...: the whole answer. The token goes to curl
 # as a config line on its stdin, written by the shell itself: an argument
 # can be read by every process on the machine while curl runs.
+# -q is first so a user's default curl config cannot add a transfer or turn
+# a credentialed request into a redirect.
 api() {
   local method=$1
   shift
   printf 'header = "Authorization: Bearer %s"\n' "$SLACK_BOT_TOKEN" \
-    | curl -sS --fail-with-body -K - "$YARDR_SOURCE_BASE/$method" "$@"
+    | curl -q -sS --fail-with-body -K - "$YARDR_SOURCE_BASE/$method" "$@"
 }
 
 # call <method> <body as JSON>: a write method, which Slack takes a JSON
@@ -112,5 +115,88 @@ read) # conversations.replies for the thread's parent, every page: each
     author: {id: (.user // .bot_id // "")},
     at: ((.ts // "0" | split(".")[0] | tonumber) | gmtime | strftime("%Y-%m-%dT%H:%M:%SZ")),
     body: (.text // "")}]}' --argjson all "$all" <<<null ;;
+file) # The file a kept delivery names, by files.info and then the address
+  # it gives for the file, into the directory the core made: in {ref, dir,
+  # max_bytes}, out {path, bytes}. Both calls take the files:read scope: an
+  # app installed before the manifest asked for it is answered
+  # missing_scope, which the yard keeps as the reason the file was not
+  # taken. Nothing but max_bytes bounds the file: one over it is refused
+  # before the download, or while it downloads, with nothing left behind.
+  id=$(jq -r '.ref.id // ""' <<<"$in")
+  name=$(jq -r '.ref.name // ""' <<<"$in")
+  dir=$(arg dir)
+  max=$(jq -r '(.max_bytes // 0) | if type == "number" then floor else 0 end' <<<"$in")
+  [ -n "$id" ] || { echo "thread.file was handed no ref.id" >&2; exit 1; }
+  [[ $id =~ ^[A-Za-z0-9]+$ ]] || { echo "thread.file was handed a ref.id that is no file id" >&2; exit 1; }
+  [ -d "$dir" ] || { echo "thread.file was handed no directory" >&2; exit 1; }
+  [[ $max =~ ^[0-9]+$ ]] && [ "$max" -gt 0 ] || { echo "thread.file was handed no max_bytes" >&2; exit 1; }
+  # The file is called by its id and the extension of the name the sender
+  # gave it, and by nothing else of that name: a stranger's text is no part
+  # of a path.
+  ext=""
+  case "$name" in *.*) ext=${name##*.} ;; esac
+  if [[ $ext =~ ^[A-Za-z0-9]{1,16}$ ]]; then ext=.$ext; else ext=""; fi
+  info=$(callform files.info "file=$id") || {
+    code=$?
+    err=$(jq -r '.error // empty' <<<"$info" 2>/dev/null)
+    echo "files.info for file $id failed${err:+: slack $err} (curl exit $code)" >&2
+    exit 1
+  }
+  ok <<<"$info" || exit 1
+  url=$(jq -r '.file.url_private_download // ""' <<<"$info")
+  size=$(jq -r '(.file.size // 0) | if type == "number" then floor else 0 end' <<<"$info")
+  # The token goes to Slack's file host alone: the address is the service's
+  # answer, and a file an app added from a link elsewhere has that link for
+  # its address, so one on a host of any other name is refused whole. No
+  # redirect is followed from this one.
+  case "$url" in
+  https://files.slack.com/*) ;;
+  *) echo "files.info answered no download address on files.slack.com" >&2; exit 1 ;;
+  esac
+  if [ "$size" -gt "$max" ]; then
+    echo "$size bytes, over the limit of $max" >&2
+    exit 1
+  fi
+  # The response is arbitrary file content, so keep the copy owner-only
+  # even if the server was started with a permissive umask. The bearer
+  # header goes to curl on its stdin as api's does. head stops a body that
+  # outgrows max_bytes whatever size was said, or none was. A redirect is
+  # not a file: curl does not follow it, but --fail alone treats its body as
+  # a successful response, so keep the response headers long enough to
+  # require HTTP 200 and then remove them. -q is the first curl option here
+  # too, so its default config cannot add a transfer or enable redirects.
+  umask 077
+  file="$dir/$id$ext"
+  headers="$file.headers"
+  printf 'header = "Authorization: Bearer %s"\n' "$SLACK_BOT_TOKEN" \
+    | curl -q -sS --fail -g -K - --dump-header "$headers" --max-filesize "$max" "$url" 2>/dev/null \
+    | head -c "$((max + 1))" >"$file" || {
+    code=$?
+    n=$(wc -c <"$file" | tr -d ' ')
+    rm -f "$file" "$headers"
+    if [ "$code" -eq 63 ] || [ "$n" -gt "$max" ]; then
+      echo "over the limit of $max bytes" >&2
+    else
+      echo "the file did not download (curl exit $code)" >&2
+    fi
+    exit 1
+  }
+  status=""
+  while IFS=' ' read -r protocol code rest; do
+    case "$protocol" in HTTP/*) status=$code ;; esac
+  done <"$headers"
+  rm -f "$headers"
+  if [ "$status" != 200 ]; then
+    rm -f "$file"
+    echo "the file host answered HTTP ${status:-no status}" >&2
+    exit 1
+  fi
+  n=$(wc -c <"$file" | tr -d ' ')
+  if [ "$n" -gt "$max" ]; then
+    rm -f "$file"
+    echo "$n bytes, over the limit of $max" >&2
+    exit 1
+  fi
+  jq -n -c --arg p "$file" --argjson n "$n" '{path: $p, bytes: $n}' ;;
 *) echo "unknown: $1" >&2; exit 2 ;;
 esac

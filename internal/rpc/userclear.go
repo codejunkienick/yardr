@@ -98,6 +98,8 @@ func inTheClear(r *http.Request, name, router string, crosses, member bool) stri
 		return teammatesInTheClear(r, router, "the teammates list", "read it on the yard's machine.")
 	case "UninviteTeammate":
 		return teammatesInTheClear(r, router, "filing a teammate's removal", "file it on the yard's machine.")
+	case "InviteTeammate":
+		return teammatesInTheClear(r, "", "filing a teammate's invite", "file it on the yard's machine.")
 	case "ProviderStep":
 		return teammatesInTheClear(r, router, "a provider step", "file it on the yard's machine.")
 	case "IdentityHeldPayloads":
@@ -337,21 +339,23 @@ func teammatesInTheClear(r *http.Request, router, what, readHere string) string 
 // operatorInTheClear is inTheClear for a call of OperatorCalls that the
 // listener judges before it reads the body, which is every one but a giving
 // and a setup approval down the link. A save of a stage file, a prompt or a
-// group's settings, a change of a route and a copy of a depot's repository
-// flows have a rule of their own (stageWriteInTheClear), which asks whether
+// group's settings, a change of a route or a switch and a copy of a depot's
+// repository flows have a rule of their own (stageWriteInTheClear), which asks whether
 // the yard is hosted only down the link, and only when the answer decides. Any
 // other call is judged by inTheClear as it always was and reads of the yard's
 // settings the router's address alone, so a call that has no use for the
 // hosted setting costs no read of it.
 func (u *UserServer) operatorInTheClear(r *http.Request, name string) string {
-	if name == "PutStageFile" || name == "CopyRepoFlows" || name == "PutPrompt" || name == "PutGroupSettings" || name == "PutRoute" {
+	if name == "PutStageFile" || name == "CopyRepoFlows" || name == "PutPrompt" || name == "PutGroupSettings" || name == "PutRoute" || name == "SetSwitch" {
 		return stageWriteInTheClear(r, name, func() bool { return u.hosted(r.Context()) })
 	}
 	return inTheClear(r, name, u.routerAddr(r.Context()), false, false)
 }
 
+// bodyInTheClear is inTheClear for what is judged once the body is read; a pick that runs commands is judged as an approval is, and refused in its own words.
 func (u *UserServer) bodyInTheClear(r *http.Request, c *Caller, name string, body []byte, own, overLink bool) string {
-	if judgedAsApproval(name, body) {
+	approve, pick := judgedAsApproval(name, body)
+	if approve || pick {
 		name, own = "ApproveAsk", c.device && !u.operatorCall(r.Context(), c, "ApproveAsk")
 	} else if !own && !overLink {
 		return ""
@@ -360,37 +364,40 @@ func (u *UserServer) bodyInTheClear(r *http.Request, c *Caller, name string, bod
 	// own sign-in (memberLoginCode); an approval, as one.
 	crosses := overLink && (u.hosted(r.Context()) || u.crossesConnected(r.Context(), name, body, c.User)) ||
 		own && name == "GiveSecret" && u.memberLoginCode(r.Context(), body, c.User)
-	return inTheClear(r, name, u.routerAddr(r.Context()), crosses, own)
+	why := inTheClear(r, name, u.routerAddr(r.Context()), crosses, own)
+	if pick {
+		why = strings.NewReplacer("an approval", "a pick that runs commands", "--approve", "<option>").Replace(why)
+	}
+	return why
 }
 
-// judgedAsApproval marks an ActCard approve or a pick naming follow-ons for the approval transport rule.
-func judgedAsApproval(name string, body []byte) bool {
+// judgedAsApproval says which of the two the approval transport rule holds a call as: an ActCard approve, or a pick naming follow-ons.
+func judgedAsApproval(name string, body []byte) (approve, pick bool) {
 	if name == "ActCard" {
 		args, err := named(name, body)
-		if err != nil {
-			return false
-		}
 		req, actor := cards.CardAction{}, ""
-		return json.Unmarshal(args[0], &req) == nil && json.Unmarshal(args[1], &actor) == nil &&
-			(req.Action == "approve" || req.Action == "pick" && req.Shown > 0 && (req.Option != 0 || len(req.Picks) > 0))
+		if err != nil || json.Unmarshal(args[0], &req) != nil || json.Unmarshal(args[1], &actor) != nil {
+			return false, false
+		}
+		return req.Action == "approve", req.Action == "pick" && req.Shown > 0 && (req.Option != 0 || len(req.Picks) > 0)
 	}
 	var a struct {
 		Option, Shown int
 		Picks         []int
 	}
 	if name != "AnswerAsk" && name != "AnswerAskExpected" || json.Unmarshal(body, &a) != nil {
-		return false
+		return false, false
 	}
-	return a.Shown > 0 && (a.Option != 0 || len(a.Picks) > 0)
+	return false, a.Shown > 0 && (a.Option != 0 || len(a.Picks) > 0)
 }
 
 // stageWriteInTheClear says why a save of a stage file, a prompt or a group's
-// settings, a change of a route, or a copy of a depot's repository flows
-// (PutStageFile, PutPrompt, PutGroupSettings, PutRoute, CopyRepoFlows), is not
-// taken from the request r, "" when it is. Their writes become instructions
-// the yard's agents see or run: stage files for beads, prompts for sessions,
-// the model and login a group's sessions start with, the group a stage's beads
-// go to, and flows copied from a repository. The operator's device token
+// settings, a change of a route or a switch, or a copy of a depot's flows
+// (PutStageFile, PutPrompt, PutGroupSettings, PutRoute, SetSwitch,
+// CopyRepoFlows), is not taken from the request r, "" when it is. Their writes
+// become instructions the yard's agents see or run: stage files for beads,
+// prompts for sessions, the model and login a group's sessions start with, the
+// group a stage's beads go to, a shell line's card, and copied flows. The operator's device token
 // goes with the request, so they are held to an approval's rule, which
 // teammatesInTheClear holds whatever the call: over https or from the yard's
 // own machine, never from a request whose proxy says it came in plain, and
@@ -417,6 +424,8 @@ func stageWriteInTheClear(r *http.Request, name string, hosted func() bool) stri
 		what, here = "changing a group", "change it on the yard's machine (`yardr group set <group> model=<model>`)."
 	case "PutRoute":
 		what, here = "changing a route", "change it on the yard's machine (`yardr route set <id> --group <group>`)."
+	case "SetSwitch":
+		what, here = "changing a switch", "change it on the yard's machine (`yardr settings set shell_cards true`)."
 	}
 	if r.RemoteAddr == linkRemoteAddr {
 		// Only serveInner sets the session, so nothing a client sends claims

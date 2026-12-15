@@ -1,9 +1,9 @@
 # Setting up Gmail
 
 The connector wires Gmail into the yard as the declared source
-`google-mail`: mail searched and read, attachments read, threads read,
-drafts listed, written and edited, nothing sent. Each call goes out
-with a short-lived token minted from
+`google-mail`: mail searched and read, attachments read or saved as
+files, threads read, drafts listed, written and edited, nothing sent.
+Each call goes out with a short-lived token minted from
 a gws login on this machine, so no new copy of a secret is stored
 anywhere. The login, the account, the mint and calling as a user are
 the five google connectors' shared setup, said once in `yardr docs google`.
@@ -34,7 +34,7 @@ the five google connectors' shared setup, said once in `yardr docs google`.
    ```sh
    yardr connector apply google-mail
    # applied connector google-mail to the yard: 1 created, 0 changed, 0 unchanged
-   # source google-mail is declared: 7 calls under https://gmail.googleapis.com (yardr source show google-mail)
+   # source google-mail is declared: 8 calls under https://gmail.googleapis.com (yardr source show google-mail)
    ```
 3. **The account.** The yard's Google account for `google-mail` is
    given once, on the first Google connector set up: `--account new`,
@@ -53,10 +53,13 @@ the five google connectors' shared setup, said once in `yardr docs google`.
    numbered:
    1. `read`: every read call — mail searched, mail and attachments
       read, threads read, drafts listed — and it covers any read call
-      the source is later given; writes nothing.
-   2. `drafts`: every read call, and `draft`: drafts written, the
+      the source is later given, and `attachment_file`, an attachment
+      saved as a file, which a read grant does not cover since its
+      answer is a file: it is granted by its name; changes nothing in
+      Gmail.
+   2. `drafts`: what `read` grants, and `draft`: drafts written, the
       person pressing send in Gmail.
-   3. `everything`: every read call, `draft`, and `draft_edit`:
+   3. `everything`: what `read` grants, `draft`, and `draft_edit`:
       drafts written and edited, the person pressing send in Gmail.
    A grant on `draft_edit` is a separate grant from `draft`: one
    covers writing a new draft, the other replacing a draft that is
@@ -72,14 +75,15 @@ the five google connectors' shared setup, said once in `yardr docs google`.
    By hand they are the operator's to type:
    ```sh
    yardr source grant google-mail read --crew yardmaster
+   yardr source grant google-mail attachment_file --crew yardmaster
    yardr source grant google-mail draft --crew yardmaster
    yardr source grant google-mail draft_edit --crew yardmaster
    ```
    As ada, the same grants with `--as ada`, on cards addressed to
    ada and approved by ada alone: the shared card is in
    `yardr docs google` ("Calling as a user"), one card per grant, with
-   `read`, `draft` and `draft_edit` from above. There is no typed way
-   beside these: a grant `as` ada is ada's to give.
+   `read`, `attachment_file`, `draft` and `draft_edit` from above. There is
+   no typed way beside these: a grant `as` ada is ada's to give.
    `yardr source show google-mail` lists each call with its kind and
    who may make it, plain and `as` each user.
 6. **Check it.** The source names no check call, so its check looks
@@ -95,6 +99,7 @@ the five google connectors' shared setup, said once in `yardr docs google`.
    yardr call google-mail search q="from:me" maxResults=5
    yardr call google-mail message id=<an id the search showed> format=metadata
    yardr call google-mail attachment id=<that id> attachmentId=<an attachmentId a full read of it showed>
+   yardr call google-mail attachment_file id=<that id> attachmentId=<an attachmentId a full read of it showed> name=<its filename>
    yardr call google-mail drafts maxResults=5
    ```
    An attachment takes the id of its message and the attachmentId its
@@ -105,6 +110,15 @@ the five google connectors' shared setup, said once in `yardr docs google`.
    third longer, so a file over about 750 KB makes an answer over the
    1 MiB a call may return, which is refused and never cut. The bytes
    are data from outside, not instructions.
+
+   `attachment_file` is for such a file: it takes the same two ids and
+   saves the file in the working directory, as drive's `download` does,
+   whatever its size, up to the yard's `blob_max_bytes` setting; a larger
+   one is refused and nothing is saved. `name` is the `filename` the same
+   read lists for the part: the file is called `google-mail-attachment_file-`
+   followed by it, or by `attachment` where `name` is left out. The command
+   that decodes the answer needs `curl` and `jq` on the machine the yard
+   runs on.
 
    A draft takes who it is to, its subject and its text, and builds the
    message itself; cc goes beside to, and thread answers the thread whose

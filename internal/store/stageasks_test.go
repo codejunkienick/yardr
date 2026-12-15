@@ -542,6 +542,185 @@ func TestStageAskQuestionNamesTheGroupAndWhatTheMovesSkip(t *testing.T) {
 	}
 }
 
+// A card of moves put by a failed outcome says which stage failed and who
+// reported it, before the quote of the failing session's note, and offers the
+// way back to that stage first, as trying again, with nothing recommended: the
+// yard cannot tell whether the cause is fixed. The way back comes only where
+// the stage's own moves list it, and a failure past the limit of its outcome,
+// which goes to the outcome's then stage, is named as any other. Where a
+// stage's file has a summary: line the option that goes there ends with it,
+// whether the flow is a repository's or the yard's own, and one that has none
+// adds nothing. A stage whose card is a choice keeps its own question and
+// options, so does a card that is a hand question's own, and a bead moved there
+// by hand has the stage's own card.
+func TestStageAskFailedEntry(t *testing.T) {
+	t.Parallel()
+	const (
+		stageLine = "The bead waits for a person; the options are the moves of this stage."
+		summary   = "What has landed on the base is deployed from here, one bead at a time."
+		retry     = "Try again: the bead goes back to merged, which runs its step again"
+		failedAt  = "Failed at merged by deployers."
+	)
+	flow := func(decide string) string {
+		return "backlog -> new\nnew -> decide | merged\ndecide -> " + decide + "\nmerged -> live on done | decide on failed | decide on question\nlive terminal\n"
+	}
+	files := map[string]string{
+		"decide":  stageMovesFile,
+		"merged":  "summary: " + summary + "\n\nThe deploy runs here.\n",
+		"backlog": "A bead waits here to be shaped.\n",
+		"new":     "summary: A builder works the bead here.\n\nWork it.\n",
+	}
+	limited := strings.Replace(flow("backlog | new | merged"), "decide on failed", "new on failed max 1 then decide", 1)
+	choice := "A bead here waits for a person.\n\n## Ask\nkind: choice\nquestion: What now?\ncontext:\n- Your call.\n" +
+		"again: The bead goes back to new.\nreshape: The bead goes back to backlog.\n"
+	note := []string{"Await-live timed out.", "The release is not serving yet."}
+	failedQuestion := "merged failed before the bead went on — %s: the work"
+	for _, c := range []struct {
+		name  string
+		flow  string
+		files map[string]string
+		// entry is how the bead comes to decide: failed from merged, failed
+		// with the flow and its files in the yard's own, failed with a question
+		// of options standing on it, failed a second time where the outcome
+		// allows one round back to new, or moved by hand.
+		entry    string
+		question string   // %s is the bead's id
+		context  []string // after the header
+		moves    [][3]string
+	}{
+		{"the way back is listed and the stages have summaries", flow("backlog | new | merged"), files, "failed",
+			failedQuestion, append([]string{failedAt}, append(note, stageLine)...),
+			[][3]string{
+				{"merged", "->merged", retry + ": " + summary},
+				{"backlog", "->backlog", "The bead goes back to backlog, with your words as the note."},
+				{"new", "->new", "The bead goes back to new, with your words as the note: A builder works the bead here."}}},
+		{"the stage files of a flow of the yard's own say the same", flow("backlog | new | merged"), files, "stored",
+			failedQuestion, append([]string{failedAt}, append(note, stageLine)...),
+			[][3]string{
+				{"merged", "->merged", retry + ": " + summary},
+				{"backlog", "->backlog", "The bead goes back to backlog, with your words as the note."},
+				{"new", "->new", "The bead goes back to new, with your words as the note: A builder works the bead here."}}},
+		{"the failure past the limit of its outcome is named as any other", limited, files, "limited",
+			failedQuestion, append([]string{failedAt}, append(note, stageLine)...),
+			[][3]string{
+				{"merged", "->merged", retry + ": " + summary},
+				{"backlog", "->backlog", "The bead goes back to backlog, with your words as the note."},
+				{"new", "->new", "The bead goes back to new, with your words as the note: A builder works the bead here."}}},
+		{"no stage has a summary", flow("backlog | new | merged"), map[string]string{"decide": stageMovesFile}, "failed",
+			failedQuestion, append([]string{failedAt}, append(note, stageLine)...),
+			[][3]string{
+				{"merged", "->merged", retry + "."},
+				{"backlog", "->backlog", "The bead goes back to backlog, with your words as the note."},
+				{"new", "->new", "The bead goes back to new, with your words as the note."}}},
+		{"the way back is not listed", flow("backlog | new"), files, "failed",
+			failedQuestion, append([]string{failedAt}, append(note, stageLine)...),
+			[][3]string{
+				{"backlog", "->backlog", "The bead goes back to backlog, with your words as the note."},
+				{"new", "->new", "The bead goes back to new, with your words as the note: A builder works the bead here."}}},
+		{"a bead moved by hand has the stage's own card", flow("backlog | new | merged"), files, "hand",
+			"Where should this bead go next? — %s: the work", []string{stageLine},
+			[][3]string{
+				{"backlog", "->backlog", "The bead goes back to backlog, with your words as the note."},
+				{"new", "->new", "The bead goes back to new, with your words as the note: A builder works the bead here."},
+				{"merged", "->merged", "The bead moves to merged: " + summary}}},
+		{"a card that is a hand question's own says what its asker wrote", flow("backlog | new | merged"), files, "asked",
+			"Run it again, or reshape it? — %s: the work", []string{"The deploy timed out."},
+			[][3]string{
+				{"Run it again", "->merged", "the deploy runs again (the bead moves to merged)"},
+				{"Reshape it", "->backlog", "it is reshaped (the bead goes back to backlog, with your words as the note)"}}},
+		{"a choice card keeps its own question and options", flow("new on again | backlog on reshape"),
+			map[string]string{"decide": choice, "merged": files["merged"]}, "failed",
+			"What now? — %s: the work", append(slices.Clone(note), "Your call."),
+			[][3]string{
+				{"again", "again", "The bead goes back to new."},
+				{"reshape", "reshape", "The bead goes back to backlog."}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			repoFiles := c.files
+			if c.entry == "stored" {
+				repoFiles = nil
+			}
+			y := stageMovesYardOf(t, c.flow, repoFiles, map[string][]string{"decide": {"ada"}})
+			if c.entry == "stored" {
+				putNamed(t, y.api, "named", c.flow)
+				for stage, text := range c.files {
+					_, err := y.api.PutStageFile(y.ctx, "named", stage, text, "", "jo", true)
+					check(err)
+				}
+				check(y.api.SetFlowPointer(y.ctx, "web", "", "named", "jo"))
+			}
+			b, err := y.api.CreateBead(y.ctx, store.NewBead{Title: "the work", Depot: "web", Stage: "new"}, "me")
+			check(err)
+			// fail is the deploy's failure: the bead is in merged, its group's
+			// session notes what went wrong and reports failed.
+			fail := func() {
+				_, err := y.api.Advance(y.ctx, b.ID, "merged", store.Expect{}, "me")
+				check(err)
+				_, err = y.own.Claim(y.ctx, b.ID, "deployers", "merged", "yard")
+				check(err)
+				session := "yardr-" + b.ID + "-merged"
+				check(y.api.AddNote(y.ctx, b.ID, strings.Join(note, "\n"), session))
+				if c.entry == "asked" {
+					_, err = y.api.AddAsk(y.ctx, b.ID, store.Ask{Question: "Run it again, or reshape it?", To: "ada",
+						Context: []string{"The deploy timed out."},
+						Options: []store.AskOption{{Label: "Run it again", Consequence: "the deploy runs again"}, {Label: "Reshape it", Consequence: "it is reshaped"}},
+						Move:    []string{"merged", "backlog"}}, "the-agent")
+					check(err)
+				}
+				_, err = y.api.Done(y.ctx, b.ID, "failed", "", store.Expect{}, session)
+				check(err)
+			}
+			if c.entry == "hand" {
+				_, err = y.api.Advance(y.ctx, b.ID, "decide", store.Expect{}, "me")
+				check(err)
+			} else {
+				check(y.own.PutGroup(y.ctx, store.Group{Name: "deployers", Runner: "manual", Limit: 1}, "jo"))
+				fail()
+				if c.entry == "limited" {
+					// The first failure went back to new, the one round the flow
+					// allows; this one is past the limit and goes to decide.
+					if now := y.stage(t, b.ID); now != "new" {
+						t.Fatalf("after the first failure the bead is in %s, want new", now)
+					}
+					fail()
+				}
+			}
+			// The question a card took over is still on the bead, taken back.
+			got := slices.DeleteFunc(stageAsks(t, y.api, b.ID), func(r store.ResolvedAsk) bool { return r.State != store.AskOpen })
+			if len(got) != 1 || got[0].Ask.Stage != "decide" || got[0].Ask.To != "ada" {
+				t.Fatalf("asks = %+v, want ada's decide card", got)
+			}
+			card := got[0].Ask
+			if want := fmt.Sprintf(c.question, b.ID); card.Question != want {
+				t.Errorf("question = %q, want %q", card.Question, want)
+			}
+			if want := append([]string{"Bead: " + b.ID + " — the work (branch yard/" + b.ID + ")"}, c.context...); !slices.Equal(card.Context, want) {
+				t.Errorf("context = %q, want %q", card.Context, want)
+			}
+			if diff := cardOf(card); !slices.Equal(diff, c.moves) {
+				t.Errorf("offers\n%q\nwant\n%q", diff, c.moves)
+			}
+			if card.Recommend != 0 || card.Why != "" {
+				t.Errorf("recommends %d (%q), want nothing", card.Recommend, card.Why)
+			}
+			// Picking the way back runs the stage's step again: the bead is in it.
+			if c.moves[0][0] == "merged" {
+				check(y.api.AddAnswer(y.ctx, b.ID, store.Answer{Ask: got[0].Note.Seq, Option: 1, Words: "try again"}, "ada"))
+				if now := y.stage(t, b.ID); now != "merged" {
+					t.Errorf("after the pick of the way back the bead is in %s, want merged", now)
+				}
+			}
+		})
+	}
+}
+
 // Creating a bead directly in a templated stage puts its ask with the
 // created event as Entry.
 func TestStageAskCreateBeadEntry(t *testing.T) {
@@ -1695,6 +1874,19 @@ func TestStageAskMovesYieldToAHandAsk(t *testing.T) {
 	y.toDecide(t, id)
 	if got, want := states(id), []string{"Hidden or deleted?: open"}; !slices.Equal(got, want) {
 		t.Fatalf("a question with files on arrival: %q, want only %q", got, want)
+	}
+
+	// A question with a limit is not taken over: the card's pick would be none
+	// of this ask's, and the limit would be lost on it.
+	id = newBead("asked with a limit")
+	once := ask
+	once.Options = []store.AskOption{{Label: "Hidden", Consequence: "the docs say hidden", Uses: 1}, ask.Options[1]}
+	if _, err := y.api.AddAsk(y.ctx, id, once, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	y.toDecide(t, id)
+	if got, want := states(id), []string{"Hidden or deleted?: open"}; !slices.Equal(got, want) {
+		t.Fatalf("a question with a limit on arrival: %q, want only %q", got, want)
 	}
 
 	// The one question of options that stands on arrival is taken over by the

@@ -266,7 +266,8 @@ func hearSubscribeKeys(d *source.Declaration) error {
 // PutSource adds the source text declares, under the name the text gives
 // it, or replaces the one of that name, which keeps its settings. file is
 // how an error names the text. A declaration that source.Parse refuses,
-// or whose hear.subscribe names a key no subscription takes, is not kept.
+// whose hear.subscribe names a key no subscription takes, or that hears by
+// identity where one sender would name two speakers, is not kept.
 func (s *Store) PutSource(ctx context.Context, file, text, actor string) (*Source, error) {
 	d, err := source.Parse(file, []byte(text))
 	if err != nil {
@@ -321,6 +322,10 @@ func (w *wtx) putSource(d *source.Declaration, text, actor string, by *approvedO
 		}
 	}
 	if err := put(w.Tx, bSources, d.Name, src); err != nil {
+		return nil, err
+	}
+	// After the put, so that it reads this declaration; a refusal undoes it.
+	if err := foldClash(w.Tx, "", d.Name); err != nil {
 		return nil, err
 	}
 	calls := make([]string, len(d.Calls))

@@ -761,7 +761,7 @@ func TestLine(t *testing.T) {
 	if err := json.Unmarshal([]byte(f.get("/line", "Accept", "application/json").body), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := web.Line{Open: 5, Held: 1, Parked: []web.Waiting{}, Defaulting: []web.DefaultAsk{}, Defaulted: []web.DefaultAsk{}, Late: []web.LateRow{}, Depots: []web.LineDepot{{Name: "line", Open: 4}, {Name: "loose", Open: 1}},
+	want := web.Line{Open: 5, Held: 1, Parked: []web.Waiting{}, Defaulting: []web.DefaultAsk{}, Defaulted: []web.DefaultAsk{}, Aside: []web.AsideAsk{}, Late: []web.LateRow{}, Depots: []web.LineDepot{{Name: "line", Open: 4}, {Name: "loose", Open: 1}},
 		Stages: []web.StageCount{{Stage: "backlog", Open: 2}, {Stage: "new", Open: 1}, {Stage: "triage", Open: 1}, {Stage: "inbox", Open: 1}}}
 	// What waits has tests of its own (line_test.go).
 	if len(got.Waits) != 1 {
@@ -837,7 +837,7 @@ func TestRailPages(t *testing.T) {
 			t.Errorf("%s does not mark its own row in the list: %v", href, got)
 		}
 	}
-	for _, want := range []string{"/config", "/groups", "/routes", "/peers", "/limits", "/telemetry", "/flows", "/depots", "/beads", "/sessions", "/previews", "/deps"} {
+	for _, want := range []string{"/config", "/groups", "/routes", "/people", "/peers", "/limits", "/telemetry", "/flows", "/depots", "/beads", "/sessions", "/previews", "/deps"} {
 		if !seen[want] {
 			t.Errorf("no mode's list has a row for %s: %v", want, hrefs)
 		}
@@ -1198,12 +1198,12 @@ func TestNoOtherHost(t *testing.T) {
 	}
 	var runs int
 	seen := map[string]bool{}
-	// /telemetry and /peers stand alone: the hub links them for the
+	// /telemetry, /people and /peers stand alone: the hub links them for the
 	// operator alone, and the walk reads as no one. /line and /talk have
 	// no link in this yard (Decide opens /, and Crew's list has no row
 	// where there is no crew), and /flows?panel=1 is an address kept for
 	// the links that name it.
-	queue := []string{"/", "/nowhere", "/telemetry", "/peers", "/line", "/talk", "/flows?panel=1"}
+	queue := []string{"/", "/nowhere", "/telemetry", "/people", "/peers", "/line", "/talk", "/flows?panel=1"}
 	ref := regexp.MustCompile(`(?:href|src)="([^"]+)"`)
 	for len(queue) > 0 {
 		path := queue[0]
@@ -1267,7 +1267,7 @@ func TestNoOtherHost(t *testing.T) {
 	// lists, the error page.
 	for _, path := range []string{"/", "/talk", "/line", "/flows", "/flows?panel=1", "/beads", "/sessions", "/crew",
 		"/previews", "/config", "/depots", "/depots/line", "/depots/loose", "/depots/line/code", "/depots/line/bugs",
-		"/groups", "/routes", "/peers", "/deps", "/limits", "/telemetry", "/nowhere"} {
+		"/groups", "/routes", "/people", "/peers", "/deps", "/limits", "/telemetry", "/nowhere"} {
 		if !seen[path] {
 			t.Errorf("the walk did not reach %s: %v", path, seen)
 		}

@@ -17,6 +17,12 @@
 # event like anything unsubscribed, so neither is delivered as a phantom
 # message nor offers a mapping card. A mention edited after it was heard
 # stands as it was heard.
+#
+# A message that carries files names each in files, by Slack's file id with
+# its name, kind and size, and a message with no words of its own is still
+# noted as [file]. The yard fetches the files once the delivery is kept
+# (thread file), which takes the files:read scope: where the app lacks it
+# the delivery keeps its refs and that note alone.
 exec jq -c '
 def obj: if type == "object" then . else {} end;
 def str($v): if ($v | type) == "string" then $v elif $v == null then "" else "\($v)" end;
@@ -30,6 +36,25 @@ def ordered: reduce .[] as $x ([]; if index($x) then . else . + [$x] end);
 # channel (<#C…>) and link (<http…>) references mention nobody.
 def mentions($text):
   ([$text | scan("<@([A-Z][A-Z0-9]+)(\\|[^>]+)?>") | .[0]] | ordered);
+# fileref is a file the message carries as the envelope names it: Slack'"'"'s
+# file id, the name the sender gave, the kind its mimetype says, and the size
+# where Slack said. Fetched by thread file once the delivery is kept; this
+# is handed no credential and fetches nothing. The file'"'"'s own addresses stay
+# in the body: they open for the bot'"'"'s token alone, and thread file asks
+# files.info for the one it uses.
+def fileref:
+  obj
+  | select((.id | type) == "string" and .id != "")
+  | {id: .id,
+     type: ((.mimetype | if type == "string" then . else "" end)
+            | if startswith("image/") then "photo"
+              elif startswith("video/") then "video"
+              elif startswith("audio/") then "audio"
+              else "document" end)}
+    + (if (.name | type) == "string" and .name != "" then {name: .name} else {} end)
+    + (if (.size | type) == "number" then {size: .size} else {} end);
+def files($e):
+  [($e.files | if type == "array" then .[] else empty end) | fileref];
 
 (.body | if type == "object" then . else error("slack event is not an object") end) as $b
 | (($b.event | obj) | if (.type | type) == "string" then . else null end) as $e
@@ -49,6 +74,7 @@ def mentions($text):
        fields: {channel: [$channel], team: [str($b.team_id // $e.team)],
                 sender: [str($e.user // $e.bot_id)],
                 room: [(if $e.channel_type == "im" or ($channel | startswith("D")) then "dm" else "channel" end)]}}
+      + (files($e) | if length > 0 then {files: .} else {} end)
   else
     {source: "slack", type: "event", actor: {}, thread: {}, mentions: []}
     | if $e != null and (($e.user | type) == "string") then . + {fields: {sender: [$e.user]}} else . end

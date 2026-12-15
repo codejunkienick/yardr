@@ -1101,12 +1101,12 @@ type taking struct {
 	// every message for a directory depot, is in neither.
 	at    map[string]string
 	bases map[string]string
-	// flows are the repository flows of the beads that the notes and
-	// answers of the batch are for, by the bead's UUID (noteFlows).
+	// flows, homes and tips are the repository flows, the store flow's stage
+	// files and the branch tips of the beads that the notes and answers of
+	// the batch are for, by the bead's UUID (noteReads).
 	flows map[string]*RepoFlows
-	// homes are the store flow's stage files of those beads, by the bead's
-	// UUID (noteHomes).
 	homes map[string]*stageHome
+	tips  map[string]string
 }
 
 // PeerBases are the commits the open beads that came from peers start
@@ -1172,9 +1172,9 @@ func (tk *taking) keep(ctx context.Context, s *Store) {
 // the link's lock from here to its write (lockPeerBatch), so that the room
 // read here is the room the write finds.
 func (s *Store) taking(ctx context.Context, name string, msgs []PeerMessage) *taking {
-	tk := &taking{flows: s.noteFlows(ctx, name, msgs), homes: s.noteHomes(ctx, name, msgs),
-		repos: map[string]*RepoFlows{}, forms: map[string]string{}, depots: map[string]*Depot{},
+	tk := &taking{repos: map[string]*RepoFlows{}, forms: map[string]string{}, depots: map[string]*Depot{},
 		at: map[string]string{}, bases: map[string]string{}}
+	tk.flows, tk.homes, tk.tips = s.noteReads(ctx, name, msgs)
 	if !slices.ContainsFunc(msgs, func(m PeerMessage) bool { return m.Kind == PeerBead }) {
 		return tk
 	}

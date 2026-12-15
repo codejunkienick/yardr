@@ -205,6 +205,19 @@ func TestUserBlobsServeOnlyWhatTheCallerMayRead(t *testing.T) {
 	if len(fresh) != 64 {
 		t.Fatalf("PutBlob = %s", freshReply)
 	}
+	pageReply := call(t, h, samToken, "PutBlob", `{"data":"`+
+		base64.StdEncoding.EncodeToString([]byte("<h1>uploaded for another user</h1>"))+`"}`)
+	var pageUpload struct {
+		Result store.BlobRef `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(pageReply), &pageUpload); err != nil || pageUpload.Result.Hash == "" {
+		t.Fatalf("PutBlob = %s (%v)", pageReply, err)
+	}
+	page, err := st.PublishPage(ctx, store.NewPage{Title: "Private page", For: "jo", Note: "v1",
+		Files: []store.BlobFile{{Hash: pageUpload.Result.Hash, Name: "page.html"}}}, "jo")
+	if err != nil {
+		t.Fatal(err)
+	}
 	old := put("put long ago, named by nothing")
 	// A photo a kept hook delivery carried, fetched and recorded as the
 	// receiver records it, put long ago: the delivery names it still.
@@ -235,6 +248,7 @@ func TestUserBlobsServeOnlyWhatTheCallerMayRead(t *testing.T) {
 		{"another user's fresh mail file", samToken, otherFile, http.StatusNotFound},
 		{"the sender reads it", joToken, otherFile, http.StatusOK},
 		{"a file just put", samToken, fresh, http.StatusOK},
+		{"a file just put for another user's page", samToken, pageUpload.Result.Hash, http.StatusOK},
 		{"a file another user just put", joToken, fresh, http.StatusNotFound},
 		{"a hook delivery's file", samToken, hookFile, http.StatusOK},
 		{"a hook delivery's file to another device", joToken, hookFile, http.StatusOK},
@@ -243,11 +257,23 @@ func TestUserBlobsServeOnlyWhatTheCallerMayRead(t *testing.T) {
 		{"a name that is no hash", samToken, "nope", http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := ask(h, http.MethodGet, "/user/blobs/"+tc.hash, tc.token, nil)
-			if w.Code != tc.want {
-				t.Errorf("GET /user/blobs/%s = %d, want %d", tc.hash, w.Code, tc.want)
+			for _, remote := range []string{"", linkRemoteAddr} {
+				w := userReq(t, h, http.MethodGet, "/user/blobs/"+tc.hash, tc.token, "", remote)
+				if w.Code != tc.want {
+					t.Errorf("GET /user/blobs/%s (route=%q) = %d, want %d", tc.hash, remote, w.Code, tc.want)
+				}
 			}
 		})
+	}
+	if err := os.Chtimes(st.BlobPath(pageUpload.Result.Hash), aged, aged); err != nil {
+		t.Fatal(err)
+	}
+	for _, remote := range []string{"", linkRemoteAddr} {
+		for _, path := range []string{"/user/blobs/" + pageUpload.Result.Hash, fmt.Sprintf("/user/blobs/note/%d/1", page.Note.Seq)} {
+			if w := userReq(t, h, http.MethodGet, path, samToken, "", remote); w.Code != http.StatusNotFound {
+				t.Errorf("GET %s (route=%q) = %d, want 404 without a leg or upload grace", path, remote, w.Code)
+			}
+		}
 	}
 	if w := ask(h, http.MethodGet, "/user/blobs/"+noteFile, samToken, nil); w.Code != http.StatusOK ||
 		w.Body.String() != "\x89PNG\r\n\x1a\n the shed on its note" {

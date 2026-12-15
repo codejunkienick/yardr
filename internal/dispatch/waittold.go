@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -71,5 +72,10 @@ func (d *Dispatcher) seedWaits(ctx context.Context, b store.Bead) {
 		}
 		route, _ := e.Data["route"].(string)
 		d.noted(b.ID, e.Kind, b.Stage+"|"+route)
+		if e.Kind == "quota_wait" {
+			// A wait told with no cause was told to every subscriber.
+			cause, _ := e.Data["cause"].(string)
+			d.noted(b.ID, quotaCauseSlot, cmp.Or(cause, "quota"))
+		}
 	}
 }

@@ -3,8 +3,8 @@
 // argv as the terminal's own words, so the card's command pastes into a
 // terminal: its runner and limit, and cmd, dir, kind, args, prompt, worktrees
 // and exit as --set key=value. The run-ask line splits at spaces and
-// quotes nothing, so cmd and args are one word each; a longer command is
-// the operator's to type. A prompt is a file under the yard's home: its
+// quotes nothing, so args is one word, and a cmd of more rides beside
+// argv (AskRun.Cmd). A prompt is a file under the yard's home: its
 // path rides argv and its text rides beside it (AskRun.Role), read by the
 // asker's own command, so the card shows the text the ask carried. The
 // yard reads no file for an asker's eyes, since the asker reads its own ask
@@ -218,6 +218,9 @@ func (w *wtx) groupAddName(name string) error {
 func (w *wtx) groupAddProposal(run AskRun) (groupAddSpec, error) {
 	name, runner, limit, sets := groupAddOf(run.Argv)
 	if err := w.groupAddName(name); err != nil {
+		return groupAddSpec{}, err
+	}
+	if err := carriedCmd("group "+name, run.Cmd, sets); err != nil {
 		return groupAddSpec{}, err
 	}
 	if limit == 0 {
@@ -443,6 +446,7 @@ func (w *wtx) groupAddCard(run AskRun, _ bool) (AskRun, error) {
 		BackBy: "the operator or the yardmaster",
 		Seen:   seenMap,
 		Role:   spec.prompt,
+		Cmd:    run.Cmd,
 	}, nil
 }
 

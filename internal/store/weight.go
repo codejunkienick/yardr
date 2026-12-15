@@ -780,11 +780,3 @@ func groupAddWeight(w *wtx, run AskRun) ([]AskWeight, error) {
 	name, runner, _, _ := groupAddOf(run.Argv)
 	return []AskWeight{weighs(WeightCode, fmt.Sprintf("a new group %s on the %s runner, whose sessions the yard will start as the card shows", name, runner))}, nil
 }
-
-// userIdentityWeight weighs a user identity: what the id or key says in
-// the source then counts as the user's.
-func userIdentityWeight(w *wtx, run AskRun) ([]AskWeight, error) {
-	user, src, id, key := userIdentityOf(run.Argv)
-	who := identitySays(id, foldIdentityKey(w.Tx, src, key))
-	return []AskWeight{weighs(WeightAsUser, fmt.Sprintf("%s in %s counts as the user %s", who, src, user))}, nil
-}

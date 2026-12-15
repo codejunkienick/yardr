@@ -95,8 +95,8 @@ func TestHarnessListAndShow(t *testing.T) {
 	wantText(t, ask(0, "harness", "show", "claude"), "trust: yardr answers its folder-trust dialog",
 		"Login screen, drawn in place of its input: told of at once (nudge_held), never typed into",
 		"  ^Select login method:", "  ^Paste code here if prompted",
-		"Background work of its agent, drawn around its input: not idle to the idle limit while it shows",
-		`   · \d+ shells? still running$`,
+		"Background work of its agent, drawn under its input: not idle to the idle limit while it shows",
+		`  (^| · )\d+ shells?( · |$)`,
 		"Dialogs it draws in place of its input: told of at once (nudge_held); answered only where the row says",
 		`auto_mode_setup  ^Teach auto mode about your environment\?  Esc (cancelled)`)
 	// agy's start-up notice is cancelled with Esc, as the runner does.

@@ -23,12 +23,12 @@ func aloneRefusal(err error) error {
 	return fmt.Errorf("%s; it is the operator's alone, typed in a terminal and never proposed as a run ask", err.Error())
 }
 
-// needsNoApproval refuses a proposed command the asker may run
-// themselves, as the yard's own check said so. No pack is read, so a pack
-// command is said as a line's.
+// needsNoApproval refuses a proposed command the asker may run themselves,
+// as the yard's own check said so. No pack is read, so a setup is said as
+// a connector's and any other pack verb as a line's.
 func needsNoApproval(argv []string) error {
 	if argv[0] == "pack" {
-		argv = append([]string{"line"}, argv[1:]...)
+		argv = append([]string{map[bool]string{true: "connector", false: "line"}[argv[1] == "setup"]}, argv[1:]...)
 	}
 	return fmt.Errorf("%s needs no approval: run it yourself", runCommandLine(argv))
 }

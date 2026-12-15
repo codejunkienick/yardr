@@ -185,6 +185,7 @@ func TestEveryPageIsTheWholeShell(t *testing.T) {
 		{"/config", "/config", "Settings", "/config", "table"},
 		{"/groups", "/config", "Settings", "/groups", "table"},
 		{"/routes", "/config", "Settings", "/routes", "table"},
+		{"/people", "/config", "Settings", "/people", "table"},
 		{"/peers", "/config", "Settings", "/peers", "table"},
 		{"/limits", "/config", "Settings", "/limits", "table"},
 		{"/telemetry", "/config", "Settings", "/telemetry", "table"},
@@ -345,7 +346,7 @@ func TestNoScriptNeeded(t *testing.T) {
 	t.Parallel()
 	f, asked := windowYard(t)
 	pages := []string{"/", "/line", "/beads/" + asked.ID, "/flows", "/depots", "/depots/line", "/depots/line/code", "/beads", "/sessions",
-		"/previews", "/deps", "/crew", "/talk", "/talk?with=jo", "/config", "/groups", "/routes", "/peers", "/limits", "/telemetry"}
+		"/previews", "/deps", "/crew", "/talk", "/talk?with=jo", "/config", "/groups", "/routes", "/people", "/peers", "/limits", "/telemetry"}
 	seen := map[string]bool{}
 	for _, page := range pages {
 		body := f.get(page).body
@@ -467,7 +468,7 @@ func TestOneLiveLeaf(t *testing.T) {
 			t.Errorf("%s: %d elements read the page on an event, want its leaf alone", p.path, n)
 		}
 	}
-	snapshots := []string{"/flows", "/depots/line", "/depots/line/code", "/config", "/telemetry", "/nowhere"}
+	snapshots := []string{"/flows", "/depots/line", "/depots/line/code", "/config", "/people", "/telemetry", "/nowhere"}
 	older, err := f.st.Head(context.Background())
 	must(t, err)
 	snapshots = append(snapshots, "/?before="+strconv.FormatUint(older, 10))

@@ -308,15 +308,62 @@ func pickArg(arg string) (option int, picks []int, err error) {
 	return 0, picks, nil
 }
 
-// recommendArg reads --recommend: one option's number as Ask.Recommend, a
-// list of them, 1,3, as Ask.Recommended, and 0 or nothing for none.
-func recommendArg(arg string) (recommend int, recommended []int, err error) {
-	if strings.TrimSpace(arg) == "" || strings.TrimSpace(arg) == "0" {
+// recommendArg reads --recommend: one option's number or label as
+// Ask.Recommend, or a list of numbers and labels as Ask.Recommended.
+func recommendArg(arg string, options []store.AskOption) (recommend int, recommended []int, err error) {
+	arg = strings.TrimSpace(arg)
+	if arg == "" || arg == "0" {
 		return 0, nil, nil
 	}
-	recommend, recommended, err = pickArg(arg)
-	if err != nil {
-		return 0, nil, fmt.Errorf("--recommend %q: want an option's number, or numbers with commas for --several, as 1,3", arg)
+	if len(options) == 0 {
+		recommend, recommended, err = pickArg(arg)
+		if err != nil {
+			return 0, nil, fmt.Errorf("--recommend %q: want an option's number, or numbers with commas for --several, as 1,3", arg)
+		}
+		return recommend, recommended, nil
 	}
-	return recommend, recommended, nil
+
+	// labelled is the number of the option whose label is part, 0 for none.
+	labelled := func(part string) (int, error) {
+		number := 0
+		for i, option := range options {
+			if !strings.EqualFold(option.Label, part) {
+				continue
+			}
+			if number != 0 {
+				return 0, fmt.Errorf("--recommend %q: label %q is ambiguous; it matches: %s, %s", arg, part, options[number-1].Label, option.Label)
+			}
+			number = i + 1
+		}
+		return number, nil
+	}
+
+	// The whole of it first, so that a label with a comma in it can be named.
+	if n, err := labelled(arg); n != 0 || err != nil {
+		return n, nil, err
+	}
+	var picks []int
+	for _, part := range strings.Split(arg, ",") {
+		part = strings.TrimSpace(part)
+		n, err := labelled(part)
+		if err != nil {
+			return 0, nil, err
+		}
+		if n == 0 {
+			// A label wins over a number here as it does above: 30 may be one.
+			n, _, err = pickArg(part)
+			if err != nil || n > len(options) {
+				labels := make([]string, 0, len(options))
+				for _, option := range options {
+					labels = append(labels, option.Label)
+				}
+				return 0, nil, fmt.Errorf("--recommend %q: no option has that number or label; the labels are: %s", arg, strings.Join(labels, ", "))
+			}
+		}
+		picks = append(picks, n)
+	}
+	if len(picks) == 1 {
+		return picks[0], nil, nil
+	}
+	return 0, picks, nil
 }

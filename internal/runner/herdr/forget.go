@@ -73,7 +73,7 @@ func (h *Herdr) Forget(ctx context.Context, handle map[string]any) (missing stri
 	cmd.WaitDelay = forgetStopWait
 	if kind.Model != nil && kind.Model.HomeEnv != "" {
 		// Last of the environment, which the last of a repeated name wins.
-		cmd.Env = append(os.Environ(), kind.Model.HomeEnv+"="+h.agentHome(kind))
+		cmd.Env = append(os.Environ(), kind.Model.HomeEnv+"="+h.agentHome(kind, handle))
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

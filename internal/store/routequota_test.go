@@ -561,10 +561,10 @@ func TestRouteChoose(t *testing.T) {
 			store.RouteChoice{Group: "a"}, "a@machine"},
 		"a source's window past it": {route("a@machine.load<80", "b"), map[string]store.Quota{"machine": machine(93)},
 			store.RouteChoice{Group: "b", Passed: []store.PassedGroup{
-				{Group: "a", Reason: "machine's load window is 93% used, the route asks under 80"}}}, "a@machine"},
+				{Group: "a", Reason: "machine's load window is 93% used, the route asks under 80", Machine: true}}}, "a@machine"},
 		"every window of a source": {route("a@machine.<80", "b"), map[string]store.Quota{"machine": machine(93)},
 			store.RouteChoice{Group: "b", Passed: []store.PassedGroup{
-				{Group: "a", Reason: "machine's load window is 93% used, the route asks under 80"}}}, "a@machine"},
+				{Group: "a", Reason: "machine's load window is 93% used, the route asks under 80", Machine: true}}}, "a@machine"},
 		"a source and a provider in one condition": {route("a@machine.load<80,Weekly<80", "b"),
 			map[string]store.Quota{"machine": machine(70), "a": claude(90, 10)},
 			store.RouteChoice{Group: "b", Passed: []store.PassedGroup{
@@ -572,13 +572,13 @@ func TestRouteChoose(t *testing.T) {
 		"a source nothing is known of fails": {route("a@machine.load<80", "b"),
 			map[string]store.Quota{"machine": {Unknown: "no source named machine says limits of itself"}},
 			store.RouteChoice{Group: "b", Passed: []store.PassedGroup{
-				{Group: "a", Reason: "no source named machine says limits of itself"}}}, "a@machine"},
+				{Group: "a", Reason: "no source named machine says limits of itself", Machine: true}}}, "a@machine"},
 		// A source follows the same arms as a provider: a failed answer
 		// fails its comparison, an answered windowless one holds.
 		"a source that failed": {route("a@machine.load<80", "b"),
 			map[string]store.Quota{"machine": {Unknown: "the machine command failed"}},
 			store.RouteChoice{Group: "b", Passed: []store.PassedGroup{
-				{Group: "a", Reason: "the machine command failed"}}}, "a@machine"},
+				{Group: "a", Reason: "the machine command failed", Machine: true}}}, "a@machine"},
 		"a source with no windows": {route("a@machine.load<80", "b"),
 			map[string]store.Quota{"machine": {Provider: "machine"}},
 			store.RouteChoice{Group: "a"}, "a@machine"},
@@ -666,7 +666,7 @@ func TestRouteChoose(t *testing.T) {
 		// A source's windows may say no reset at all.
 		"a source's window and a duration": {route("a@machine.load<80/1h", "b"), map[string]store.Quota{"machine": machine(93)},
 			store.RouteChoice{Group: "b", Passed: []store.PassedGroup{
-				{Group: "a", Reason: "machine's load window is 93% used, the route asks under 80"}}}, "a@machine"},
+				{Group: "a", Reason: "machine's load window is 93% used, the route asks under 80", Machine: true}}}, "a@machine"},
 		// Every window the comparison reads is held on its own reset.
 		"every window and a duration": {route("a@<80/1d", "b"), map[string]store.Quota{"a": twoWindows(90, 100)},
 			store.RouteChoice{Group: "a", Held: []string{

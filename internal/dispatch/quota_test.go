@@ -2,11 +2,13 @@ package dispatch_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,6 +43,9 @@ func quotaYard(t *testing.T, first string, further ...string) (store.API, *fakeR
 	}
 	saved, err := s.AddRoute(ctx, r, "me")
 	must(t, err)
+	// These tests are of what a route's reads ask: the daemon's first pass
+	// would have warmed the keys already (rewarmLimits).
+	dispatch.MarkLimitsWarmed(d)
 	return s, f, d, p, saved, &now
 }
 
@@ -58,6 +63,7 @@ func restarted(t *testing.T, d *dispatch.Dispatcher, now *time.Time) *dispatch.D
 	next := &dispatch.Dispatcher{Store: d.Store, Runners: d.Runners, Backoff: d.Backoff}
 	t.Cleanup(func() { dispatch.WaitLimitsIdle(next) })
 	dispatch.SetClock(next, func() time.Time { return *now })
+	dispatch.MarkLimitsWarmed(next)
 	return next
 }
 
@@ -543,6 +549,9 @@ func TestBeadWaitsWhileNoGroupsConditionHolds(t *testing.T) {
 	}
 	data := evs[0].Data
 	reason, _ := data["reason"].(string)
+	if data["cause"] != "quota" {
+		t.Fatalf("quota_wait cause = %v, want quota", data["cause"])
+	}
 	if data["route"] != r.ID || data["stage"] != "new" ||
 		reason != "a passed over (Kimi's Weekly window is 85% used, the route asks under 80; Kimi's 5h window is 60% used, the route asks under 50)" {
 		t.Fatalf("quota_wait = %v", data)
@@ -817,8 +826,8 @@ func TestBeadWaitsWhileNoGroupsConditionHolds(t *testing.T) {
 		if n := len(eventKinds(t, s, b.ID, "group_wait")); n != 1 {
 			t.Fatalf("group_wait events = %d, want 1 over ten alternating passes", n)
 		}
-		if n := len(eventKinds(t, s, b.ID, "quota_wait")); n != 1 {
-			t.Fatalf("quota_wait events = %d, want 1 over ten alternating passes", n)
+		if n := len(eventKinds(t, s, b.ID, "quota_wait")); n != 2 {
+			t.Fatalf("quota_wait events = %d, want 2: machine_held once after a sustained machine stay", n)
 		}
 
 		// The bead starts once a has room and the load is under; the
@@ -841,8 +850,8 @@ func TestBeadWaitsWhileNoGroupsConditionHolds(t *testing.T) {
 		if n := len(eventKinds(t, s, b.ID, "group_wait")); n != 2 {
 			t.Fatalf("group_wait events = %d, want 2: one more after the release", n)
 		}
-		if n := len(eventKinds(t, s, b.ID, "quota_wait")); n != 2 {
-			t.Fatalf("quota_wait events = %d, want 2: one more after the release", n)
+		if n := len(eventKinds(t, s, b.ID, "quota_wait")); n != 3 {
+			t.Fatalf("quota_wait events = %d, want 3: the old machine wait and held wait, plus one initial wait after the release", n)
 		}
 
 		// A stage change re-keys the waits: moved to a stage with the
@@ -857,8 +866,8 @@ func TestBeadWaitsWhileNoGroupsConditionHolds(t *testing.T) {
 		if n := len(eventKinds(t, s, b.ID, "group_wait")); n != 3 {
 			t.Fatalf("group_wait events = %d, want 3: one more after the stage change", n)
 		}
-		if n := len(eventKinds(t, s, b.ID, "quota_wait")); n != 3 {
-			t.Fatalf("quota_wait events = %d, want 3: one more after the stage change", n)
+		if n := len(eventKinds(t, s, b.ID, "quota_wait")); n != 4 {
+			t.Fatalf("quota_wait events = %d, want 4: one initial, one held, one after release, and one after the stage change", n)
 		}
 	})
 }
@@ -967,8 +976,10 @@ func pacedStandIn(t *testing.T, s store.API) (say func(string)) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "provider")
 	scripttest.Write(t, script, "#!/bin/sh\ncat >/dev/null\ncat "+dir+"/answer\n")
+	// newStandIn's kinds, so replacing it brings no warm-up (rewarmLimits) of
+	// its own into a test of what the reads make of an answer.
 	_, err := s.PutSource(context.Background(), "quokka.yaml", "name: quokka\nlimits:\n  command: ["+script+
-		", \"{provider}\", --json]\n  kinds: { kimi: moonshot, codex: openai }\n", "me")
+		", \"{provider}\", --json]\n  kinds: { kimi: moonshot, codex: openai, pi: zai }\n", "me")
 	must(t, err)
 	return func(report string) {
 		t.Helper()
@@ -1371,6 +1382,7 @@ func TestNextStageNamesARoutesGroupsInOrderAndAsksNothing(t *testing.T) {
 	must(t, s.PutGroup(ctx, store.Group{Name: "b", Runner: "herdr", Config: map[string]any{"kind": "codex"}}, "me"))
 	p := newStandIn(t, s)
 	p.say(weekly(85, 10))
+	dispatch.MarkLimitsWarmed(d) // naming the next stage asks nothing; the first pass's warm-up would
 	_, err = s.AddRoute(ctx, store.Route{Stage: "draft", Group: "drafters"}, "me")
 	must(t, err)
 	_, err = s.AddRoute(ctx, store.Route{Stage: "new", Group: "a", When: "Weekly<80", Else: []store.RouteGroup{{Name: "b"}}}, "me")
@@ -1742,6 +1754,91 @@ func TestRouteWithASourceConditionHoldsAndReleasesDispatch(t *testing.T) {
 			t.Fatalf("claimed by %q with %v, want a: the machine reports no window", group, data)
 		}
 	})
+}
+
+// aged is a store whose events up to *upTo read as an hour older than they
+// are, for an earlier stay's wait: the log stamps what a test writes with the
+// real clock.
+type aged struct {
+	store.API
+	upTo *uint64
+}
+
+func (a aged) Events(ctx context.Context, bead string, limit int) ([]store.Event, error) {
+	evs, err := a.API.Events(ctx, bead, limit)
+	for i := range evs {
+		if evs[i].Seq <= *a.upTo {
+			evs[i].At = evs[i].At.Add(-time.Hour)
+		}
+	}
+	return evs, err
+}
+
+// A wait for the machine alone is told again once it has lasted 15 minutes,
+// and no more; a provider's limit that comes to hold the bead is told all the
+// same, since a subscriber may leave the machine's waits out.
+func TestMachineQuotaWait(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _, d, _, r, now := quotaYard(t, "a@machine.load<80,Weekly<80", "wait")
+	var upTo uint64
+	d.Store = aged{s, &upTo}
+	say, _ := machineStandIn(t, s)
+	b := newBead(t, s, "x")
+	pass := func(after time.Duration, load, week float64) []string {
+		t.Helper()
+		*now = now.Add(after)
+		say(loadReport(load))
+		dispatch.PrimeSourceLimits(d, ctx, "machine")
+		rememberGroupLimits(t, s, d, "a", *now, &limits.Report{Provider: "Kimi",
+			Windows: []limits.Window{{Label: "Weekly", UsedPercent: &week}}})
+		must(t, d.Reconcile(ctx))
+		var causes []string
+		for _, e := range eventKinds(t, s, b.ID, "quota_wait") {
+			if e.Data["route"] != r.ID {
+				t.Fatalf("quota_wait of route %v, want %s", e.Data["route"], r.ID)
+			}
+			causes = append(causes, e.Data["cause"].(string))
+		}
+		return causes
+	}
+	want := func(got []string, causes ...string) {
+		t.Helper()
+		if !slices.Equal(got, causes) {
+			t.Fatalf("quota_wait causes = %v, want %v", got, causes)
+		}
+	}
+	// The clock runs by the events' real stamps.
+	*now = time.Now().Add(time.Second)
+
+	want(pass(0, 93, 10), "machine")
+	want(pass(14*time.Minute, 93, 10), "machine")
+	d = restarted(t, d, now)
+	want(pass(time.Minute, 93, 10), "machine", "machine_held")
+	d = restarted(t, d, now)
+	want(pass(time.Hour, 93, 10), "machine", "machine_held")
+	want(pass(time.Minute, 93, 90), "machine", "machine_held", "quota")
+	want(pass(time.Hour, 93, 10), "machine", "machine_held", "quota")
+
+	// A claim ends the stay: the wait after it is a new one, whose 15
+	// minutes are not counted from the wait before the claim.
+	// The load's answer is asked again once it is five minutes old.
+	want(pass(time.Hour, 12, 10), "machine", "machine_held", "quota")
+	if group, _ := claimedBy(t, s, b.ID); group != "a" {
+		t.Fatalf("claimed by %q once the load was under, want a", group)
+	}
+	// The pass after the claim's forgets the bead's waits.
+	want(pass(time.Minute, 12, 10), "machine", "machine_held", "quota")
+	_, err := s.Release(ctx, b.ID, "try again", store.Expect{}, "me")
+	must(t, err)
+	evs, err := s.Events(ctx, b.ID, 1)
+	must(t, err)
+	upTo = evs[0].Seq
+	d = restarted(t, d, now) // nor its answers, which the clock moves back past
+	*now = time.Now().Add(time.Second)
+	want(pass(0, 93, 10), "machine", "machine_held", "quota", "machine")
+	want(pass(time.Minute, 93, 10), "machine", "machine_held", "quota", "machine")
+	want(pass(time.Minute, 93, 90), "machine", "machine_held", "quota", "machine", "quota")
 }
 
 // A condition may mix a source's window with the provider's: each
@@ -2129,10 +2226,12 @@ func TestOneKeysHangingLimitsRunDoesNotQueueAnotherKeys(t *testing.T) {
 	dispatch.WaitLimitsIdle(d)
 }
 
-// What Run warms gates from the first pass: a source a route condition
-// names (warmed through its own key, as a provider's is), and a
+// What the daemon's first pass warms gates from that pass: a source a route
+// condition names (warmed through its own key, as a provider's is), and a
 // provider whose warmed window is used up, which writes one quota_wait
-// with its reset and starts nothing, where 99.9% still starts.
+// with its reset and starts nothing, where 99.9% still starts. The warm-up
+// reaches a group no route names, and runs again when a source comes to
+// answer for another kind.
 func TestWarmedLimitsGateFromTheFirstPass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2177,6 +2276,70 @@ func TestWarmedLimitsGateFromTheFirstPass(t *testing.T) {
 			t.Fatalf("claimed by %q with %v, want a: 99.9%% is not used up", group, data)
 		}
 	})
+	t.Run("a group no route names and a source that comes to answer for its kind", func(t *testing.T) {
+		s := storetest.New(t)
+		down := &sourcesDown{API: s}
+		now := noon()
+		d := &dispatch.Dispatcher{Store: down}
+		dispatch.SetClock(d, func() time.Time { return now })
+		t.Cleanup(func() { dispatch.WaitLimitsIdle(d) })
+		// Both paused (no limit) and in no route, as groups kept for later are.
+		for name, kind := range map[string]string{"a": "kimi", "b": "codex"} {
+			must(t, s.PutGroup(ctx, store.Group{Name: name, Runner: "herdr", Config: map[string]any{"kind": kind}}, "me"))
+		}
+		p := newStandIn(t, s)
+		replace := func(kinds string) {
+			_, err := s.PutSource(ctx, "quokka.yaml", "name: quokka\nlimits:\n  command: ["+filepath.Join(p.dir, "provider")+
+				", \"{provider}\", --json]\n  kinds: "+kinds+"\n", "me")
+			must(t, err)
+		}
+		pass := func() {
+			t.Helper()
+			must(t, d.Reconcile(ctx))
+			dispatch.WaitLimitsIdle(d)
+		}
+		replace("{ kimi: moonshot }")
+		pass()
+		if asks := p.asks(); !slices.Equal(asks, []string{"moonshot"}) {
+			t.Fatalf("the first pass asked %v, want a's provider, no route naming it", asks)
+		}
+
+		replace("{ kimi: moonshot, codex: openai }")
+		now = now.Add(time.Hour)
+		p.hold()
+		must(t, d.Reconcile(ctx))
+		want := []string{"quokka\x00moonshot\x00ambient", "quokka\x00openai\x00ambient"}
+		if wanted := dispatch.LimitsWanted(d); !slices.Equal(wanted, want) {
+			t.Fatalf("after the source came to answer for codex: wanted %q, want %q", wanted, want)
+		}
+		p.unhold()
+		dispatch.WaitLimitsIdle(d)
+		asked := len(p.asks())
+
+		// No change brings no warm-up, though every answer is stale again;
+		// nor do sources that cannot be read, which are no change.
+		for _, unreadable := range []bool{false, true, false} {
+			down.down.Store(unreadable)
+			now = now.Add(time.Hour)
+			pass()
+			if asks, wanted := p.asks(), dispatch.LimitsWanted(d); len(asks) != asked || len(wanted) != 0 {
+				t.Fatalf("a pass with nothing changed (sources unreadable: %v) asked %v and wants %q", unreadable, asks, wanted)
+			}
+		}
+	})
+}
+
+// sourcesDown is a store whose sources cannot be read while down.
+type sourcesDown struct {
+	store.API
+	down atomic.Bool
+}
+
+func (s *sourcesDown) Sources(ctx context.Context) ([]store.Source, error) {
+	if s.down.Load() {
+		return nil, errors.New("sources unavailable")
+	}
+	return s.API.Sources(ctx)
 }
 
 // sourcesCounter counts the store's Sources listings: each resolution of

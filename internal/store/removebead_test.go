@@ -120,7 +120,7 @@ func TestRemoveBeadRemovesAMemoryWhole(t *testing.T) {
 			t.Fatalf("removed bead still lists: %+v", all)
 		}
 	}
-	if got, err := api.Recall(ctx, "", "zebra"); err != nil || len(got) != 0 {
+	if got, err := api.Recall(ctx, "", "zebra"); err != nil || len(got.Memories) != 0 {
 		t.Fatalf("recall after removal = %+v, %v", got, err)
 	}
 

@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"yardr.dev/yardr/internal/agents"
@@ -45,7 +46,7 @@ func printNotes(w io.Writer, notes []store.Note, resolved []store.ResolvedAsk, h
 	claimed := map[uint64]bool{}
 	for _, r := range resolved {
 		asks[r.Note.Seq] = r
-		for _, a := range r.Answers {
+		for _, a := range slices.Concat(r.Answers, r.Uses) {
 			claimed[a.Note.Seq] = true
 		}
 	}

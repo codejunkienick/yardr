@@ -1,0 +1,58 @@
+{
+  "commonEventObject": {
+    "userLocale": "en",
+    "hostApp": "CHAT",
+    "platform": "WEB"
+  },
+  "authorizationEventObject": {
+    "systemIdToken": "stand-in-token"
+  },
+  "chat": {
+    "user": {
+      "name": "users/222000000000000000002",
+      "displayName": "Hal",
+      "type": "HUMAN"
+    },
+    "eventTime": "2026-12-14T09:00:00.000000Z",
+    "messagePayload": {
+      "space": {
+        "name": "spaces/AAAAAAAAAAA",
+        "spaceType": "SPACE",
+        "displayName": "Shed works"
+      },
+      "message": {
+        "name": "spaces/AAAAAAAAAAA/messages/EEEE.FFFF",
+        "sender": {
+          "name": "users/222000000000000000002",
+          "displayName": "Hal",
+          "type": "HUMAN"
+        },
+        "createTime": "2026-12-14T09:00:00.000000Z",
+        "thread": {
+          "name": "spaces/AAAAAAAAAAA/threads/EEEE"
+        },
+        "space": {
+          "name": "spaces/AAAAAAAAAAA"
+        },
+        "threadReply": true,
+        "text": "@yardr yes, Monday",
+        "argumentText": " yes, Monday",
+        "annotations": [
+          {
+            "type": "USER_MENTION",
+            "startIndex": 0,
+            "length": 6,
+            "userMention": {
+              "type": "MENTION",
+              "user": {
+                "name": "users/999000000000000000009",
+                "displayName": "yardr",
+                "type": "BOT"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

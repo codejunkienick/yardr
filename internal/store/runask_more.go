@@ -5,7 +5,7 @@
 // asker, the card the yard writes from its records, why an approval of
 // an older card is refused, and the store function that makes the
 // change. Two helpers the identity cards share stand here too
-// (identitySays, foldIdentityKey), read by the user identity row
+// (identitySays, foldIdentityKey), read by the identity rows
 // (runask_mapping.go).
 package store
 

@@ -1,0 +1,40 @@
+# Shared Drives as a connector of kind source: the integration, imported
+# into the yard and into no depot. What Shared Drives are here: the
+# declared source google-drive-shared, which lists the Shared Drives the
+# account belongs to, lists the files of one named Shared Drive, reads one
+# file's metadata and downloads a stored file's bytes, and changes nothing.
+# Its credential mints from a gws login on this machine only (there is no
+# hosted mint, since the relay's drive.file scope does not reach Shared
+# Drives), by google-mint, the mint command the connector brings beside its
+# declaration: applying the connector sets it, with no command typed, and a
+# mint_command the operator sets on a source wins over it. One command
+# mints every account, choosing the login by the account it is given: the
+# yard's login for the yard's calls, that account's own login beside it for
+# a call --as a user. The login, the account, the mint and calling as a
+# user are the six google connectors' shared setup, said once in
+# docs/google.md.
+#
+#   yardr connector apply google-drive-shared
+#
+# A person applies the connectors they want, each by one card or typed. A
+# connector of kind source asks no grants at import, so what a crew member
+# may call is granted afterwards, by the setup notes: read for the reads
+# and download by its name (a read grant covers no call that answers with a
+# file), plain by the operator and as a user by that user alone.
+name: google-drive-shared
+api: 12
+kind: source
+setup: SETUP.md
+
+sources:
+  google-drive-shared:
+    declaration: google-drive-shared.yaml
+
+# Suggested grants: named sets of the source's calls, printed numbered by
+# connector show. Suggesting grants nothing: the operator grants them, and
+# terminal connector apply ignores them.
+presets:
+  read:
+    about: List the Shared Drives the account belongs to and the files of one, read and download files; change nothing. file and download reach any file the account can open, by its id, a Shared Drive's or not
+    grants:
+      google-drive-shared: [read, download]

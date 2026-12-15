@@ -85,6 +85,7 @@ var Calls = map[string][]string{
 	"RewordBead":           {"bead", "title", "body", "actor"},
 	"MoveBead":             {"bead", "outcome", "to", "note", "revision", "actor"},
 	"Bead":                 {"bead", "viewer"},
+	"Pages":                {"viewer"},
 	"Cards":                {"user", "state", "kinds", "limit", "actor", "viewer"},
 	"GetCard":              {"id", "actor", "viewer"},
 	"ActCard":              {"req", "actor"},
@@ -186,10 +187,10 @@ var listenerOnly = map[string]bool{
 //
 // Teammates reads the yard's teammates: one row per address of the
 // standing web_jwt_users mapping, each with its yard user name, role,
-// email, who invited them and when, and their devices with last use. A
-// row with devices is paired; a row without is waiting. Whether anyone
-// signed in over the edge's web door is not told: nothing at the yard
-// records it. It is the operator's to read: on the socket it is a read,
+// email, who invited them and when, their devices with last use, and where
+// they stand: paired with a device, else invited or accepted as the edge
+// says (asked at most once a minute), else unknown. It is the operator's
+// to read: on the socket it is a read,
 // served as every read of the store is to a caller on the yard's
 // machine, and on the listener it is there for a device of the operator
 // and for no other caller, since the mapping is theirs. It changes
@@ -245,7 +246,10 @@ var listenerOnly = map[string]bool{
 // the device read it, and is held in the clear as they are. PutRoute sets,
 // adds or removes a yard-default route as `yardr route set`, `add` and `rm`
 // do, held to the route as the device read it, and a depot's own routes are
-// not its to change.
+// not its to change. SetSwitch turns shell_cards on or off as `yardr settings
+// set` does (ActChangeSetting), answering the switch as it was and is: on lets
+// a line run as typed, so on takes weighed, off does not; it is held in the
+// clear as they are, so a hosted customer's paired device can turn it.
 //
 // IdentityHeldPayloads reads the bodies a mapping card holds: the deliveries
 // of a sender no user maps, kept beside the card until its answer, open or put
@@ -291,8 +295,10 @@ var OperatorCalls = map[string][]string{
 	"Prime":                {"crew"},
 	"Teammates":            {},
 	"UninviteTeammate":     {"user", "actor"},
+	"InviteTeammate":       {"name", "email", "role", "crew_talk", "preview", "actor"},
 	"TelemetryShow":        {},
 	"TelemetrySet":         {"on", "actor"},
+	"SetSwitch":            {"key", "on", "actor", "weighed"},
 	"PutStageFile":         {"flow", "stage", "text", "expect_digest", "actor", "weighed"},
 	"CopyRepoFlows":        {"depot", "actor", "weighed"},
 	"PutPrompt":            {"depot", "group", "crew", "text", "expect_digest", "actor", "weighed"},

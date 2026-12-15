@@ -84,9 +84,9 @@ func TestHookDeliveryLine(t *testing.T) {
 	}
 }
 
-// A reaction to a crew member's own mail lands in its inbox as one line,
-// on the writer the inbox is printed to.
-func TestReactionInboxLine(t *testing.T) {
+// A crew inbox keeps reactions and answer links beside the sender so its
+// member can tell which earlier mail a reply answers.
+func TestInboxEventMailAndReactionLines(t *testing.T) {
 	t.Parallel()
 	e := store.Event{Seq: 7, Kind: "reaction", Actor: "jo", At: time.Date(2026, 10, 2, 9, 14, 0, 0, time.Local), Data: map[string]any{
 		"emoji": "👍", "preview": "the shed is painted", "seq": float64(5),
@@ -97,6 +97,26 @@ func TestReactionInboxLine(t *testing.T) {
 	want := "     7 10-02 09:14  👍 by jo on your mail 5: the shed is painted\n"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+
+	buf.Reset()
+	at := time.Date(2026, 12, 12, 16, 30, 0, 0, time.Local)
+	e = store.Event{Seq: 343190, Kind: "mail", Actor: "mckean", At: at, Data: map[string]any{
+		"to": "jo", "text": "link?", "answered": float64(343156),
+		"answered_preview": "Check this now: footplate-ios-947y's title…",
+	}}
+	printInboxEvent(&buf, e, "jo", "", nil)
+	want = "343190 12-12 16:30  mail from mckean re 343156 (\"Check this now: footplate-ios-947y's title…\"): link?\n"
+	if got := buf.String(); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+
+	delete(e.Data, "answered_preview")
+	buf.Reset()
+	printInboxEvent(&buf, e, "jo", "", nil)
+	want = "343190 12-12 16:30  mail from mckean re 343156: link?\n"
+	if got := buf.String(); got != want {
+		t.Errorf("without preview:\ngot  %q\nwant %q", got, want)
 	}
 }
 

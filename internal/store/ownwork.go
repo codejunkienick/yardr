@@ -426,39 +426,28 @@ func (s *Store) OwnBeads(ctx context.Context, user string, since time.Time, acto
 			CreatedAt: b.CreatedAt, UpdatedAt: b.UpdatedAt,
 			ClosedAt: b.ClosedAt, CloseReason: b.CloseReason,
 		}
-		blocked, err := s.ownBlockedBy(ctx, b.ID, actor)
-		if err != nil {
-			return nil, err
+		if len(b.WaitsOn) > 0 {
+			row.BlockedBy = b.WaitsOn[0]
 		}
-		row.BlockedBy = blocked
 		out = append(out, row)
 	}
 	return out, nil
 }
 
-// ownBlockedBy is the first open bead holding bead now, "" where none
-// holds it: the oldest holding edge's blocker, as the arrivals board
-// reads it. A holder the viewer may not see reads as no holder: this is
-// the first network exposure of dep edges, so a hidden block reads
-// unblocked rather than teaching the reader another bead's id.
-func (s *Store) ownBlockedBy(ctx context.Context, bead, viewer string) (string, error) {
-	holding, err := s.HoldingDeps(ctx, bead)
-	if err != nil {
-		return "", err
-	}
-	if len(holding) == 0 {
-		return "", nil
-	}
-	holder := holding[0].From
-	var sees bool
-	if err := s.read(func(tx *bolt.Tx) error {
-		sees = s.may(ctx, tx, viewer, ActSee, Object{Kind: KindBead, Name: holder}) == nil
+// waitsOn is the handles of what holds b now, oldest first, as ready reads
+// them, up to the first holder viewer may not see: a hidden holder ends the
+// list rather than teach the viewer another bead's id, so the first entry
+// is always the oldest holder, or there is none.
+func (s *Store) waitsOn(ctx context.Context, tx *bolt.Tx, b *Bead, viewer string, look *untilLooks) (out []string) {
+	if !b.open() {
 		return nil
-	}); err != nil {
-		return "", err
 	}
-	if !sees {
-		return "", nil
+	h := handlesIn(tx)
+	for _, u := range openBlockers(tx, b, look) {
+		if s.may(ctx, tx, viewer, ActSee, Object{Kind: KindBead, Name: h.of(u)}) != nil {
+			break
+		}
+		out = append(out, h.of(u))
 	}
-	return holder, nil
+	return out
 }

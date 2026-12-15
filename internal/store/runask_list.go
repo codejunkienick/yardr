@@ -293,7 +293,7 @@ func (w *wtx) sourceLimitCard(argv []string, asking bool) (AskRun, error) {
 	}
 	return AskRun{
 		Argv:   argv,
-		Does:   []string{limitSays(key, fmt.Sprintf("the source %s (%s)", name, sourceHost(d)), n, has)},
+		Does:   []string{limitSays(key, fmt.Sprintf("the source %s (%s)", name, hostSays(sourceHost(d))), n, has)},
 		Back:   runCommandLine([]string{"source", "set", name, key + "=" + strconv.Itoa(has)}),
 		BackBy: "only the operator",
 		Seen:   map[string]string{"source " + name: fingerprint},
@@ -492,8 +492,8 @@ func (w *wtx) presetReaderOf() PresetReader {
 // presetOf resolves the preset of the source through the server's reading
 // of the packs yardr embeds, and holds its calls to the yard's
 // declaration: each must be grantable, since the card renders and the
-// approval grants each by name. A preset whose calls the yard's
-// declaration no longer has is granted by name in a terminal.
+// approval grants each by name. A missing call means the yard's
+// declaration is older than the connector and tells it to apply again.
 func (w *wtx) presetOf(name, preset string) (*PresetReading, error) {
 	read := w.presetReaderOf()
 	if read == nil {
@@ -512,7 +512,7 @@ func (w *wtx) presetOf(name, preset string) (*PresetReading, error) {
 	}
 	for _, what := range pr.Calls {
 		if err := grantable(d, what); err != nil {
-			return nil, fmt.Errorf("the preset %s of connector %s grants %s of the source %s, and the yard's declaration has no such call (it has: %s): grant by name in a terminal (yardr source grant %s read|<call> --group <group> | --crew <crew member>)", preset, pr.Pack, what, name, or(strings.Join(callNames(d), ", "), "none"), name)
+			return nil, fmt.Errorf("the preset %s of connector %s grants %s of the source %s, and the yard's declaration has no such call (it has: %s): it is older than the connector's. Apply the connector again: yardr connector apply %s", preset, pr.Pack, what, name, or(strings.Join(callNames(d), ", "), "none"), pr.Pack)
 		}
 	}
 	return pr, nil
@@ -586,7 +586,7 @@ func (w *wtx) grantCard(argv []string, asking bool) (AskRun, error) {
 	} else if err := grantable(d, what); err != nil {
 		return AskRun{}, err
 	}
-	of := fmt.Sprintf("of the source %s (%s)", name, sourceHost(d))
+	of := fmt.Sprintf("of the source %s (%s)", name, hostSays(sourceHost(d)))
 	switch {
 	case as != "":
 		of += fmt.Sprintf(" as %s, with the credential in %s's env file", as, as)

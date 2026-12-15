@@ -125,7 +125,9 @@ flows:
       # whose head only needs the tests run again is picked by hand to ciwait,
       # after it is labelled ci-ok (flows/pr/ciwait.md). The group has no
       # members: a stray move to fix holds at the push script, which checks the
-      # pick, while the move to ciwait is refused without the label.
+      # pick, while the move to ciwait is refused without the label. No ## Ask:
+      # the bead waits for the outside author on GitHub, not for a maintainer,
+      # so flow show's warning for it stays.
       contributor: { group: outside,      outcomes: { pushed: review, unaccepted: triage, dropped: closed, merged: merged }, manual: [fix, ciwait] }
       # A reviewed pull request with findings is fixed here, on the head its
       # maintainer picked. The builder holds no key and reads a stranger's text
@@ -137,10 +139,20 @@ flows:
       # bead back to triage for a fresh accept of the new head. A held push is
       # resumed by hand to triage, never straight back to push.
       push:        { group: push-fix,     file: flows/pr/push.md,  outcomes: { done: triage, merged: merged, dropped: closed }, manual: [triage] }
-      # Back to ciwait by hand when the head moved after its run: the yard
-      # merges only a head its CI passed on. A maintainer may also return an
-      # approved bead to contributor before picking a fix of its reviewed head.
-      approved:    { group: maintainers,  file: flows/pr/approved.md, outcomes: { unaccepted: triage, merged: merged, dropped: closed }, manual: [merged, closed, ciwait, contributor] }
+      # A maintainer's yes to merge is the card here (flows/pr/approved.md):
+      # its merge records the head shown as merge_head, adds merge-ok and goes
+      # to merging. Back to ciwait by hand when the head moved after its run:
+      # the yard merges only a head its CI passed on. A maintainer may also
+      # return an approved bead to contributor before picking a fix of its
+      # reviewed head.
+      approved:    { group: maintainers,  file: flows/pr/approved.md, outcomes: { merge: merging, unaccepted: triage, merged: merged, dropped: closed }, manual: [merged, closed, ciwait, contributor] }
+      # The yard merges here, as its GitHub App, at the head the yes recorded.
+      # The line brings no script for it: the importing yard routes the stage
+      # to an exec group of its own running merge-pr (docs/line.md, "Merging
+      # pull requests"), and until it does a maintainer merges on GitHub and
+      # flow show warns that merging has no ## Ask, as it does of contributor.
+      # A push takes the yes back to triage, as from approved.
+      merging:     { group: merging,      file: flows/pr/merging.md, outcomes: { merged: merged, dropped: closed, unaccepted: triage }, manual: [approved, merged, closed, ciwait] }
       # A reviewer's question waits here for a person, and the pull request can
       # be merged or closed on GitHub meanwhile: the bead ends with it, or it
       # would wait for an answer about a pull request that is over.
@@ -197,6 +209,9 @@ groups:
   # No one of the yard works here: a source event moves the bead, and the
   # line shows the outside author's turn without a yard member waiting.
   outside:      { people: true, outside: true }
+  # No one of the yard is in it: the importing yard routes merging to its own
+  # exec group running merge-pr, which the line cannot carry.
+  merging:      { people: true }
 
 crew:
   yardmaster:
@@ -275,7 +290,7 @@ sources:
       # label; the dispatcher also uses the bead's triage history when the
       # label was removed. This line comes before the trusted authors' and
       # bots' lines: the first line an event matches counts.
-      - { where: "event=pull_request action=synchronize label=accepted stage=review stage=review-post stage=ciwait stage=contributor stage=approved type=pr", outcome: unaccepted, note: "new commits since a maintainer accepted the PR" }
+      - { where: "event=pull_request action=synchronize label=accepted stage=review stage=review-post stage=ciwait stage=contributor stage=approved stage=merging type=pr", outcome: unaccepted, note: "new commits since a maintainer accepted the PR" }
       # New commits while the bead waits in triage, whoever pushed, make the
       # stay again: the card there names the head it was put for, and the yes
       # it gives is of that head (see the stage file). Nothing of the new head is
@@ -300,7 +315,7 @@ sources:
       - { where: "event=pull_request action=synchronize stage=ciwait type=pr", outcome: changes, note: "the PR changed while waiting on CI" }
       # The end of the pull request, wherever its bead waits: these name no
       # stage, and the flow above leads them out of triage, review,
-      # review-post, ciwait, contributor, approved and decide.
+      # review-post, ciwait, contributor, approved, merging and decide.
       - { where: "event=pull_request action=closed merged=true type=pr", outcome: merged }
       - { where: "event=pull_request action=closed merged=false type=pr", outcome: dropped }
 

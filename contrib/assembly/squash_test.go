@@ -191,6 +191,20 @@ exec `+shellQuote(yardrBin)+` "$@"
 `)
 }
 
+// unreadableAfterTip is a yardr whose bead show reads the bead once, which is
+// the landing's read of the tip, and fails as unreadableBead does after that.
+func unreadableAfterTip(t *testing.T) string {
+	t.Helper()
+	read := filepath.Join(t.TempDir(), "read")
+	return writeScript(t, t.TempDir(), "yardr", `#!/bin/sh
+if [ "$1 $2" = "bead show" ] && [ -e `+shellQuote(read)+` ]; then
+  exec `+shellQuote(unreadableBead(t))+` "$@"
+fi
+[ "$1 $2" != "bead show" ] || : >`+shellQuote(read)+`
+exec `+shellQuote(yardrBin)+` "$@"
+`)
+}
+
 // failingGit is a directory with a git that fails the one call that has the
 // argument arg, as git does for a read it cannot make: "fatal: the stand-in git
 // will not run a call with <arg>" on stderr and nothing on stdout, exit 128. For
@@ -504,21 +518,31 @@ func TestMergeLocalLandMode(t *testing.T) {
 		t.Fatal("main or the branch moved under a squash that failed")
 	}
 
-	// So does a bead that yardr cannot show, with what yardr said of it.
-	y.setHold("r-1", false)
-	y.opts = "YARDR_LAND=squash"
-	y.bin = unreadableBead(t)
-	y.assembly()
-	y.bin = ""
+	// So does a bead that yardr cannot show, with what yardr said of it: the
+	// read of the tip its last verdict saw, which nothing lands without, and
+	// the squash's own read.
+	for _, c := range []struct {
+		yardr func(*testing.T) string
+		why   string
+	}{
+		{unreadableBead, "cannot read r-1 to learn which commit its last verdict saw: "},
+		{unreadableAfterTip, "reading r-1 failed: "},
+	} {
+		y.setHold("r-1", false)
+		y.opts = "YARDR_LAND=squash"
+		y.bin = c.yardr(t)
+		y.assembly()
+		y.bin = ""
 
-	if b := y.bead(); !b.Hold || b.Stage != "approved" {
-		t.Fatalf("bead %s hold=%v after a squash of a bead that could not be read, want held in approved", b.Stage, b.Hold)
-	}
-	if notes := y.notes(); !strings.Contains(notes, "reading r-1 failed: ") || !strings.Contains(notes, "bead r-gone: not found") {
-		t.Fatalf("no note with what yardr said of the bead it could not read:\n%s", notes)
-	}
-	if y.git(y.repo, "rev-parse", "main") != orig || y.git(y.wt, "rev-parse", "HEAD") != two {
-		t.Fatal("main or the branch moved under a squash that failed")
+		if b := y.bead(); !b.Hold || b.Stage != "approved" {
+			t.Fatalf("bead %s hold=%v after a landing of a bead that could not be read, want held in approved", b.Stage, b.Hold)
+		}
+		if notes := y.notes(); !strings.Contains(notes, c.why) || !strings.Contains(notes, "bead r-gone: not found") {
+			t.Fatalf("no note saying %q with what yardr said of the bead it could not read:\n%s", c.why, notes)
+		}
+		if y.git(y.repo, "rev-parse", "main") != orig || y.git(y.wt, "rev-parse", "HEAD") != two {
+			t.Fatal("main or the branch moved under a bead that could not be read")
+		}
 	}
 
 	// The other reads hold it the same way, each with what its command said on

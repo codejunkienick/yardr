@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -394,12 +395,159 @@ func resolvedIPs(ctx context.Context, host string) ([]net.IP, error) {
 	return lookupIPs(rctx, host)
 }
 
-// isPublicIP reports whether ip is a public, globally reachable unicast
-// address: no loopback, private, link-local, multicast or unspecified
-// address is one.
+// notGlobal is every block of the IANA special-purpose address registries
+// (https://www.iana.org/assignments/iana-ipv4-special-registry and
+// https://www.iana.org/assignments/iana-ipv6-special-registry) that a
+// registry does not mark globally reachable: its Globally Reachable column
+// says False or N/A, or is empty for a block whose allocation ended. The
+// multicast blocks are here too, which the multicast registries hold instead.
+// A service chooses where a redirect points, and an address that no registry
+// says is reachable from anywhere leads into some network's own, so a hop is
+// never dialled there. Each line names its registry row. A row inside another
+// is a line of its own, so the list reads against the registries row for row,
+// and what a registry marks globally reachable inside a refused block is in
+// global.
+var notGlobal = []netip.Prefix{
+	// IPv4 Special-Purpose Address Space.
+	netip.MustParsePrefix("0.0.0.0/8"),          // "This network" (RFC 791)
+	netip.MustParsePrefix("0.0.0.0/32"),         // "This host on this network" (RFC 1122)
+	netip.MustParsePrefix("10.0.0.0/8"),         // Private-Use (RFC 1918)
+	netip.MustParsePrefix("100.64.0.0/10"),      // Shared Address Space (RFC 6598)
+	netip.MustParsePrefix("127.0.0.0/8"),        // Loopback (RFC 1122)
+	netip.MustParsePrefix("169.254.0.0/16"),     // Link Local (RFC 3927)
+	netip.MustParsePrefix("172.16.0.0/12"),      // Private-Use (RFC 1918)
+	netip.MustParsePrefix("192.0.0.0/24"),       // IETF Protocol Assignments (RFC 6890)
+	netip.MustParsePrefix("192.0.0.0/29"),       // IPv4 Service Continuity Prefix (RFC 7335)
+	netip.MustParsePrefix("192.0.0.8/32"),       // IPv4 dummy address (RFC 7600)
+	netip.MustParsePrefix("192.0.0.170/32"),     // NAT64/DNS64 Discovery (RFC 8880)
+	netip.MustParsePrefix("192.0.0.171/32"),     // NAT64/DNS64 Discovery (RFC 8880)
+	netip.MustParsePrefix("192.0.2.0/24"),       // Documentation, TEST-NET-1 (RFC 5737)
+	netip.MustParsePrefix("192.88.99.0/24"),     // Deprecated 6to4 Relay Anycast (RFC 7526)
+	netip.MustParsePrefix("192.88.99.2/32"),     // 6a44-relay anycast address (RFC 6751)
+	netip.MustParsePrefix("192.168.0.0/16"),     // Private-Use (RFC 1918)
+	netip.MustParsePrefix("198.18.0.0/15"),      // Benchmarking (RFC 2544)
+	netip.MustParsePrefix("198.51.100.0/24"),    // Documentation, TEST-NET-2 (RFC 5737)
+	netip.MustParsePrefix("203.0.113.0/24"),     // Documentation, TEST-NET-3 (RFC 5737)
+	netip.MustParsePrefix("240.0.0.0/4"),        // Reserved (RFC 1112)
+	netip.MustParsePrefix("255.255.255.255/32"), // Limited Broadcast (RFC 8190)
+
+	// IPv6 Special-Purpose Address Space. ::ffff:0:0/96, IPv4-mapped
+	// Address (RFC 4291), has no line: isPublicIP unmaps an address first and
+	// judges the IPv4 address it stands for, so none that reaches these lists
+	// is in that block.
+	netip.MustParsePrefix("::/128"),         // Unspecified Address (RFC 4291)
+	netip.MustParsePrefix("::1/128"),        // Loopback Address (RFC 4291)
+	netip.MustParsePrefix("64:ff9b:1::/48"), // IPv4-IPv6 Translation, local-use (RFC 8215)
+	netip.MustParsePrefix("100::/64"),       // Discard-Only Address Block (RFC 6666)
+	netip.MustParsePrefix("100:0:0:1::/64"), // Dummy IPv6 Prefix (RFC 9780)
+	netip.MustParsePrefix("2001::/23"),      // IETF Protocol Assignments (RFC 2928)
+	netip.MustParsePrefix("2001::/32"),      // TEREDO (RFC 4380)
+	netip.MustParsePrefix("2001:2::/48"),    // Benchmarking (RFC 5180)
+	netip.MustParsePrefix("2001:10::/28"),   // Deprecated, previously ORCHID (RFC 4843)
+	netip.MustParsePrefix("2001:db8::/32"),  // Documentation (RFC 3849)
+	netip.MustParsePrefix("2002::/16"),      // 6to4 (RFC 3056)
+	netip.MustParsePrefix("3fff::/20"),      // Documentation (RFC 9637)
+	netip.MustParsePrefix("5f00::/16"),      // Segment Routing (SRv6) SIDs (RFC 9602)
+	netip.MustParsePrefix("fc00::/7"),       // Unique-Local (RFC 4193)
+	netip.MustParsePrefix("fe80::/10"),      // Link-Local Unicast (RFC 4291)
+
+	// Multicast, in the IPv4 and IPv6 multicast address space registries.
+	netip.MustParsePrefix("224.0.0.0/4"), // IPv4 multicast (RFC 5771)
+	netip.MustParsePrefix("ff00::/8"),    // IPv6 multicast (RFC 4291)
+}
+
+// global is what a registry marks globally reachable inside a block of
+// notGlobal: the block does not refuse it, since the more specific row is
+// the registry's word for it. The registries' other globally reachable rows
+// lie in no refused block and need no line: 192.31.196.0/24, 192.52.193.0/24,
+// 192.175.48.0/24 and 2620:4f:8000::/48, and 64:ff9b::/96, which embedsIPv4
+// holds to the IPv4 address in it.
+var global = []netip.Prefix{
+	netip.MustParsePrefix("192.0.0.9/32"),    // Port Control Protocol Anycast (RFC 7723)
+	netip.MustParsePrefix("192.0.0.10/32"),   // Traversal Using Relays around NAT Anycast (RFC 8155)
+	netip.MustParsePrefix("2001:1::1/128"),   // Port Control Protocol Anycast (RFC 7723)
+	netip.MustParsePrefix("2001:1::2/128"),   // Traversal Using Relays around NAT Anycast (RFC 8155)
+	netip.MustParsePrefix("2001:1::3/128"),   // DNS-SD Service Registration Protocol Anycast (RFC 9665)
+	netip.MustParsePrefix("2001:3::/32"),     // AMT (RFC 7450)
+	netip.MustParsePrefix("2001:4:112::/48"), // AS112-v6 (RFC 7535)
+	netip.MustParsePrefix("2001:20::/28"),    // ORCHIDv2 (RFC 7343)
+	netip.MustParsePrefix("2001:30::/28"),    // Drone Remote ID Protocol Entity Tags (DETs) Prefix (RFC 9374)
+}
+
+// embedsIPv4 lists the IPv6 blocks whose addresses carry an IPv4 address, with
+// the byte of the sixteen it starts at. A translator or a tunnel on the way
+// hands the connection to that IPv4 address, so an address in one is no more
+// public than the address in it. Only 64:ff9b::/96 depends on this, the
+// registry marking it globally reachable: notGlobal refuses the other two
+// whole, and they are here as well so that neither list alone lets a private
+// address through in its translated or tunnelled form.
+var embedsIPv4 = []struct {
+	block netip.Prefix
+	at    int
+}{
+	{netip.MustParsePrefix("64:ff9b::/96"), 12},   // NAT64 (RFC 6052): the last 32 bits
+	{netip.MustParsePrefix("64:ff9b:1::/48"), 12}, // NAT64, local-use (RFC 8215): the last 32 bits
+	{netip.MustParsePrefix("2002::/16"), 2},       // 6to4 (RFC 3056): bits 16 to 47
+}
+
+// globalUnicast6 is the one block of IPv6 space that IANA allocates as global
+// unicast (https://www.iana.org/assignments/iana-ipv6-address-space). What
+// lies outside it and notGlobal does not refuse is reserved, deprecated (the
+// site-local fec0::/10, the IPv4-compatible ::/96) or not yet allocated, and
+// an address there leads into some network's own, or nowhere, so a hop is
+// never dialled to it either.
+var globalUnicast6 = netip.MustParsePrefix("2000::/3")
+
+// isPublicIP reports whether ip is globally reachable: in no block of
+// notGlobal, or in one of global that lies inside it. An IPv4-mapped address
+// is the IPv4 address it maps, an address in a block of embedsIPv4 must carry
+// a public IPv4 address as well as pass the lists, and any other IPv6 address
+// must lie in 2000::/3 (globalUnicast6) as well. Bytes that are no address are
+// not public.
 func isPublicIP(ip net.IP) bool {
-	return ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() &&
-		!ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsUnspecified()
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	return globallyReachable(addr.Unmap())
+}
+
+// embeddedIPv4 is the IPv4 address that addr carries, where it is in a block
+// of embedsIPv4.
+func embeddedIPv4(addr netip.Addr) (netip.Addr, bool) {
+	for _, e := range embedsIPv4 {
+		if e.block.Contains(addr) {
+			b := addr.As16()
+			return netip.AddrFrom4([4]byte(b[e.at : e.at+4])), true
+		}
+	}
+	return netip.Addr{}, false
+}
+
+// globallyReachable is isPublicIP's rule for an address already unmapped, and
+// the one the IPv4 address in a block of embedsIPv4 is held to as well.
+func globallyReachable(addr netip.Addr) bool {
+	v4, embeds := embeddedIPv4(addr)
+	if embeds && !globallyReachable(v4) {
+		return false
+	}
+	// Any other IPv6 address must lie in globalUnicast6. One in a block of
+	// embedsIPv4 is judged by the IPv4 address in it instead, since the
+	// registry's globally reachable 64:ff9b::/96 lies outside it.
+	if !embeds && addr.Is6() && !globalUnicast6.Contains(addr) {
+		return false
+	}
+	for _, p := range global {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	for _, p := range notGlobal {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
 }
 
 // publicOnly refuses a connection to anything but a public address, in

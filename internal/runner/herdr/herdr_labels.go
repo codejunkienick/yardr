@@ -12,8 +12,18 @@ import (
 var nameUnsafe = regexp.MustCompile(`[^a-z0-9_-]+`)
 
 // AgentName derives a herdr agent name ([a-z][a-z0-9_-]{0,31}) from the bead
-// and stage, so `herdr agent list` reads like the yard.
-func AgentName(bead, stage string) string { return agentName(bead + "-" + stage) }
+// and stage, so `herdr agent list` reads like the yard. herdr refuses a second
+// agent of one name, and a stage's agent can still be finishing its turn when
+// the next stage's starts. A name too long to fit therefore keeps a digest of
+// bead and stage: cut alone, a long bead's review and review-security would be
+// one name.
+func AgentName(bead, stage string) string {
+	n := normalName(bead + "-" + stage)
+	if len(n) <= 32 {
+		return n
+	}
+	return digestName(n, bead+"\x00"+stage, 4)
+}
 
 // CrewAgentName is the herdr agent name of a yard's crew member,
 // "<yard>-<crew member>": herdr lists every yard on the machine's agents
@@ -35,18 +45,7 @@ func CrewConversationAgentName(yard, member, user string) string {
 	// "ann-smith"), and long names are truncated. Keep a digest of the
 	// full identity in the bounded name so distinct conversation sessions
 	// cannot collapse to the same agent after normalization or truncation.
-	raw := strings.ToLower(yard + "-" + member + "-" + user)
-	n := nameUnsafe.ReplaceAllString(raw, "-")
-	n = strings.Trim(n, "-")
-	if n == "" || n[0] < 'a' || n[0] > 'z' {
-		n = "y" + n
-	}
-	digest := sha256.Sum256([]byte(yard + "\x00" + member + "\x00" + user))
-	suffix := fmt.Sprintf("-%x", digest[:8])
-	if len(n) > 32-len(suffix) {
-		n = strings.TrimRight(n[:32-len(suffix)], "-")
-	}
-	return n + suffix
+	return digestName(normalName(yard+"-"+member+"-"+user), yard+"\x00"+member+"\x00"+user, 8)
 }
 
 // CrewConversationLabel is the herdr label of its workspace, "<yard>
@@ -57,15 +56,34 @@ func CrewConversationLabel(yard, member, user string) string {
 
 // agentName is raw as a herdr agent name.
 func agentName(raw string) string {
+	n := normalName(raw)
+	if len(n) > 32 {
+		n = strings.TrimRight(n[:32], "-")
+	}
+	return n
+}
+
+// normalName is raw in the characters a herdr agent name holds, at whatever
+// length.
+func normalName(raw string) string {
 	n := nameUnsafe.ReplaceAllString(strings.ToLower(raw), "-")
 	n = strings.Trim(n, "-")
 	if n == "" || n[0] < 'a' || n[0] > 'z' {
 		n = "y" + n
 	}
-	if len(n) > 32 {
-		n = strings.TrimRight(n[:32], "-")
-	}
 	return n
+}
+
+// digestName is the normal name n followed by size bytes of the digest of
+// whole, n cut to leave them room: names of different wholes stay apart however
+// n was normalized or cut.
+func digestName(n, whole string, size int) string {
+	digest := sha256.Sum256([]byte(whole))
+	suffix := fmt.Sprintf("-%x", digest[:size])
+	if len(n) > 32-len(suffix) {
+		n = strings.TrimRight(n[:32-len(suffix)], "-")
+	}
+	return n + suffix
 }
 
 // WorkspaceLabel is the herdr label for a bead's workspace: the group

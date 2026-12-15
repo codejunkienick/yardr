@@ -56,8 +56,8 @@ func mailLimitAsk() store.Ask {
 		Run:     &store.AskRun{Argv: []string{"peer allow airy --mail-limit 300"}}}
 }
 
-// A bead's agent writes no run ask, whatever actor it names: the store
-// knows it by its pane. And it approves none.
+// A bead's agent writes no run ask, a shell card among them, whatever actor
+// it names: the store knows it by its pane. And it approves none.
 func TestRunAskIsNotWrittenOrApprovedFromASessionsPane(t *testing.T) {
 	t.Parallel()
 	s, b := paneYard(t)
@@ -79,10 +79,17 @@ func TestRunAskIsNotWrittenOrApprovedFromASessionsPane(t *testing.T) {
 		t.Fatal(err)
 	}
 	pane := store.WithCaller(ctx, me)
+	if err := s.SetSetting(ctx, store.ShellCardsSetting, "true", "jo"); err != nil {
+		t.Fatal(err)
+	}
+	shell := store.Ask{Question: "Set the files aside?", To: "jo", Context: []string{"c"},
+		Run: &store.AskRun{General: []string{"/yard/work", "git stash"}, Shell: true}}
 	for _, actor := range []string{"jo", "yardmaster", sess.ID} {
-		_, err := s.AddAsk(pane, b.ID, mailLimitAsk(), actor)
-		if want := "a command for the operator to approve is proposed by a crew member or a user of the yard; this is the session " + sess.ID + " of a bead's agent"; err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("AddAsk from a session's pane as %s = %v", actor, err)
+		want := "a command for the operator to approve is proposed by a crew member or a user of the yard; this is the session " + sess.ID + " of a bead's agent"
+		for _, ask := range []store.Ask{mailLimitAsk(), shell} {
+			if _, err := s.AddAsk(pane, b.ID, ask, actor); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("AddAsk(%v) from a session's pane as %s = %v", ask.Run, actor, err)
+			}
 		}
 		_, err = s.ApproveAsk(pane, b.ID, seq, actor, false, nil, 0)
 		if want := "approving a command is the operator's (jo): the yard runs it as them; this is the session " + sess.ID + " of a bead's agent"; err == nil || !strings.Contains(err.Error(), want) {

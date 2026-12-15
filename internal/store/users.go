@@ -871,7 +871,7 @@ func (rd *readers) letter(e Event) (Letter, error) {
 		return Letter{}, err
 	}
 	read := e.Seq <= cursor || slices.Contains(rd.singles[key], e.Seq)
-	return Letter{Seq: e.Seq, At: e.At, From: e.Actor, To: to, Text: text, Read: read, Reactions: reactions, Timer: timerOf(e), As: SpeaksAs(e), Via: Via(e), On: On(e), Files: EventFiles(e), Answered: answeredSeq(e)}, nil
+	return Letter{Seq: e.Seq, At: e.At, From: e.Actor, To: to, Text: text, Read: read, Reactions: reactions, Timer: timerOf(e), As: SpeaksAs(e), Via: Via(e), On: On(e), Files: EventFiles(e), Answered: answeredSeq(e), AnsweredPreview: answeredPreviewOf(e)}, nil
 }
 
 // mayReadInbox asks whether actor may read or acknowledge (does) the

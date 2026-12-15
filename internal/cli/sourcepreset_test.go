@@ -12,12 +12,14 @@ import (
 )
 
 // presetMail is a yard's google-mail declaration with the calls the
-// embedded pack's drafts preset grants: read, and draft by its name.
+// embedded pack's drafts preset grants: read, and by their names
+// attachment_file, a file call that a read grant does not cover, and draft.
 const presetMail = `name: google-mail
 base: https://gmail.googleapis.com
 credential: { env: GOOGLE_TOKEN, header: "Authorization: Bearer {credential}" }
 calls:
   search: { kind: read, request: { method: GET, path: /gmail/v1/users/me/messages } }
+  attachment_file: { kind: read, request: { method: GET, path: /gmail/v1/users/me/messages/x/attachments/y }, answer: { file: true } }
   draft: { kind: update, request: { method: POST, path: /gmail/v1/users/me/drafts } }
 `
 
@@ -57,12 +59,12 @@ func TestSourceGrantPreset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("grant --preset drafts = %v\n%s", err, out)
 	}
-	want := "group builders may call google-mail: draft (update), read\ncrew member yardmaster may call google-mail: draft (update), read\n"
+	want := "group builders may call google-mail: attachment_file (file), draft (update), read\ncrew member yardmaster may call google-mail: attachment_file (file), draft (update), read\n"
 	if out != want {
 		t.Fatalf("grant --preset drafts prints %q, want %q", out, want)
 	}
 	gs, err := jo.st.SourceGrants(context.Background(), "google-mail")
-	if err != nil || len(gs) != 2 || strings.Join(gs[0].Calls, ",") != "draft,read" || strings.Join(gs[1].Calls, ",") != "draft,read" {
+	if err != nil || len(gs) != 2 || strings.Join(gs[0].Calls, ",") != "attachment_file,draft,read" || strings.Join(gs[1].Calls, ",") != "attachment_file,draft,read" {
 		t.Fatalf("the grants after --preset drafts = %+v, %v", gs, err)
 	}
 	if out, err = run(t, jo.sourceCmd(), "show", "google-mail"); err != nil ||
@@ -81,7 +83,7 @@ func TestSourceGrantPresetAs(t *testing.T) {
 		t.Fatalf("the operator granting a preset as ada = %v", err)
 	}
 	out, err := run(t, ada.sourceCmd(), "grant", "google-mail", "--preset", "drafts", "--crew", "yardmaster", "--as", "ada")
-	if err != nil || out != "crew member yardmaster as ada may call google-mail: draft (update), read\n" {
+	if err != nil || out != "crew member yardmaster as ada may call google-mail: attachment_file (file), draft (update), read\n" {
 		t.Fatalf("ada granting a preset as herself = %q, %v", out, err)
 	}
 }
@@ -127,7 +129,8 @@ func TestSourceGrantPresetRefusals(t *testing.T) {
 	}
 	jo, _ = presetYard(t, strings.Replace(presetMail, "  draft: { kind: update, request: { method: POST, path: /gmail/v1/users/me/drafts } }\n", "", 1))
 	if _, err := run(t, jo.sourceCmd(), "grant", "google-mail", "--preset", "drafts", "--crew", "yardmaster"); err == nil ||
-		!strings.Contains(err.Error(), `preset drafts of connector google-mail: source google-mail has no call "draft"`) {
+		!strings.Contains(err.Error(), "preset drafts of connector google-mail grants draft, which the yard's declaration of source google-mail lacks: it is older than the connector's.") ||
+		!strings.Contains(err.Error(), "yardr connector apply google-mail") {
 		t.Fatalf("a preset call the declaration has not = %v", err)
 	}
 }

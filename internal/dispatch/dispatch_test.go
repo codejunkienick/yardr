@@ -208,6 +208,9 @@ func TestBeadThroughStages(t *testing.T) {
 	t.Parallel()
 	s, f, d := setup(t)
 	ctx := context.Background()
+	// Each agent is still at work when the call that moves its bead returns.
+	r := &statusRunner{fakeRunner: f, status: "working"}
+	d.Runners["fake"] = r
 	must(t, s.PutGroup(ctx, store.Group{Name: "builders", Runner: "fake", Limit: 2}, "me"))
 	must(t, s.PutGroup(ctx, store.Group{Name: "reviewers", Runner: "fake"}, "me"))
 	_, err := s.AddRoute(ctx, store.Route{Stage: "new", Group: "builders"}, "me")
@@ -226,9 +229,20 @@ func TestBeadThroughStages(t *testing.T) {
 		t.Fatalf("not assigned to builders: %+v", got)
 	}
 
-	// The builder hands off; the next pass routes to reviewers and tears
-	// down the builder session.
+	// A move within the stage starts a session under the same agent name, so
+	// the old one is stopped first, working or not.
 	firstSession := *got.Session
+	_, err = s.Advance(ctx, b.ID, "new", store.Expect{}, "builder")
+	must(t, err)
+	must(t, d.Reconcile(ctx))
+	if !slices.Contains(f.stopped, firstSession) {
+		t.Fatalf("builder session of the same stage not stopped: %v", f.stopped)
+	}
+
+	// The builder hands off; the next pass routes to reviewers, and leaves the
+	// builder's tab open until its agent is no longer working.
+	got, _ = s.GetBead(ctx, b.ID)
+	builder := *got.Session
 	_, err = s.Advance(ctx, b.ID, "review", store.Expect{}, "builder")
 	must(t, err)
 	must(t, d.Reconcile(ctx))
@@ -236,16 +250,39 @@ func TestBeadThroughStages(t *testing.T) {
 	if got.Group == nil || *got.Group != "reviewers" {
 		t.Fatalf("not routed to reviewers: %+v", got)
 	}
-	if !slices.Contains(f.stopped, firstSession) {
-		t.Fatalf("builder session not stopped: %v", f.stopped)
+	if slices.Contains(f.stopped, builder) {
+		t.Fatal("builder session stopped while its agent worked")
+	}
+	graceEnd := getSession(t, s, builder).EndedAt.Add(2 * time.Minute)
+	if next := dispatch.NextDue(d); next == nil || !next.Equal(graceEnd) {
+		t.Fatalf("next pass due %v, want %v", next, graceEnd)
+	}
+	r.status = "idle"
+	must(t, d.Reconcile(ctx))
+	if !slices.Contains(f.stopped, builder) {
+		t.Fatalf("idle builder session not stopped: %v", f.stopped)
 	}
 
-	// Closing ends it; nothing more is dispatched.
+	// Closing ends it; nothing more is dispatched. An agent that goes on
+	// working is stopped once the grace has passed.
+	r.status = "working"
+	reviewer := *got.Session
 	_, err = s.CloseBead(ctx, b.ID, "merged", store.Expect{}, "reviewer")
 	must(t, err)
 	must(t, d.Reconcile(ctx))
-	if n := len(f.starts()); n != 2 {
-		t.Fatalf("starts = %d, want 2", n)
+	if slices.Contains(f.stopped, reviewer) {
+		t.Fatal("reviewer session stopped while its agent worked")
+	}
+	graceEnd = getSession(t, s, reviewer).EndedAt.Add(2 * time.Minute)
+	now := graceEnd.Add(-time.Nanosecond)
+	dispatch.SetClock(d, func() time.Time { return now })
+	r.afterStatus = func() { now = graceEnd }
+	must(t, d.Reconcile(ctx))
+	if !slices.Contains(f.stopped, reviewer) {
+		t.Fatalf("reviewer session not stopped when its status call crossed the grace: %v", f.stopped)
+	}
+	if n := len(f.starts()); n != 3 {
+		t.Fatalf("starts = %d, want 3", n)
 	}
 }
 
@@ -601,12 +638,16 @@ func TestMatchOrder(t *testing.T) {
 // statusRunner is a fakeRunner that also reports agent status.
 type statusRunner struct {
 	*fakeRunner
-	status string
+	status      string
+	afterStatus func()
 }
 
 func (s *statusRunner) Status(context.Context, map[string]any) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.afterStatus != nil {
+		s.afterStatus()
+	}
 	return s.status, nil
 }
 
@@ -684,9 +725,9 @@ func TestBlockedSessionAcrossRestart(t *testing.T) {
 	}
 }
 
-// finishRunner is a fakeRunner that leaves a "worktree" behind.
+// finishRunner is a statusRunner that leaves a "worktree" behind.
 type finishRunner struct {
-	*fakeRunner
+	*statusRunner
 	finished []string
 }
 
@@ -711,7 +752,7 @@ func (f *finishRunner) Finish(_ context.Context, h map[string]any) error {
 func TestWorkspaceCleanedWhenBeadClosesLater(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
-	agents := &finishRunner{fakeRunner: &fakeRunner{dead: map[string]bool{}}}
+	agents := &finishRunner{statusRunner: &statusRunner{fakeRunner: &fakeRunner{dead: map[string]bool{}}, status: "idle"}}
 	human := &fakeRunner{dead: map[string]bool{}}
 	d := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"agents": agents, "human": human}}
 	ctx := context.Background()
@@ -732,9 +773,21 @@ func TestWorkspaceCleanedWhenBeadClosesLater(t *testing.T) {
 	if len(agents.finished) != 0 {
 		t.Fatalf("cleaned up while the bead is open: %v", agents.finished)
 	}
-	// The human closes it; the builders' worktree goes, once.
-	_, err := s.CloseBead(ctx, b.ID, "done", store.Expect{}, "me")
+	// Back to the builders, whose agent is still finishing its turn when the
+	// human closes the bead: teardown leaves that session unstopped, so the
+	// workspace it shares with the two stopped ones stays.
+	_, err := s.Advance(ctx, b.ID, "fix", store.Expect{}, "someone")
 	must(t, err)
+	must(t, d.Reconcile(ctx))
+	agents.status = "working"
+	_, err = s.CloseBead(ctx, b.ID, "done", store.Expect{}, "me")
+	must(t, err)
+	must(t, d.Reconcile(ctx))
+	if left, err := s.ClosedWithWorkspace(ctx); err != nil || len(left) != 2 || len(agents.finished) != 0 {
+		t.Fatalf("cleaned up with a session still to stop: finished %v, left %d, %v", agents.finished, len(left), err)
+	}
+	// The agent idle, its session is stopped and the builders' worktree goes, once.
+	agents.status = "idle"
 	must(t, d.Reconcile(ctx))
 	must(t, d.Reconcile(ctx))
 	if !slices.Equal(agents.finished, []string{"/wt/" + b.ID}) {

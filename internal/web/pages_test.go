@@ -49,11 +49,12 @@ func newPagesJWTFixture(t *testing.T, jwks *jwksStub, users map[string]string) *
 	t.Helper()
 	dir := t.TempDir()
 	st := storetest.Open(t, filepath.Join(dir, "yard.db"))
+	setJWTUsers(t, st, users)
 	srv, err := web.NewServer(st, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.UseJWT(context.Background(), web.JWTConfig{
+	if err := srv.UseJWT(t.Context(), web.JWTConfig{
 		Issuer: jwtTestIssuer, Audience: jwtTestAudience,
 		JWKSURL: jwks.ts.URL, Users: users,
 	}); err != nil {

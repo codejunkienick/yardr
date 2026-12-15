@@ -540,7 +540,7 @@ func (s *Service) Answer(ctx context.Context, in AnswerInput, weighed bool) (*Re
 	ctx = s.ctx(ctx)
 	view, err := s.Yard.Bead(ctx, in.Work, s.User)
 	if err != nil {
-		return nil, fmt.Errorf("that question is not among the ones waiting for you; it may be answered already, or not yours to answer")
+		return nil, s.missed(ctx)
 	}
 	var ask *store.BeadAsk
 	for i := range view.Asks {
@@ -550,7 +550,7 @@ func (s *Service) Answer(ctx context.Context, in AnswerInput, weighed bool) (*Re
 		}
 	}
 	if ask == nil {
-		return nil, fmt.Errorf("that question is not among the ones waiting for you; it may be answered already, or not yours to answer")
+		return nil, s.missed(ctx)
 	}
 	if ask.State != "open" && ask.State != "put aside" {
 		return nil, fmt.Errorf("question %d was already dealt with (%s)", in.Question, ask.State)
@@ -923,6 +923,9 @@ func renderLetter(b *strings.Builder, l store.Letter, now time.Time, marked bool
 	}
 	if l.Answered != 0 {
 		message["answered"] = l.Answered
+	}
+	if l.AnsweredPreview != "" {
+		message["answered_preview"] = l.AnsweredPreview
 	}
 	if marked {
 		message["read"] = l.Read

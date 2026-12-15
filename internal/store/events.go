@@ -113,6 +113,23 @@ func walkEventsOfKind(tx *bolt.Tx, kind string, visit func(Event) bool) error {
 	return nil
 }
 
+// lastHeld is the group that last claimed the bead in stage, as the event
+// log still has it; "" for none.
+func lastHeld(tx *bolt.Tx, uuid, stage string) (string, error) {
+	ks := keys(tx, bEventsBy, uuid+"\x00")
+	for i := len(ks) - 1; i >= 0; i-- {
+		var e Event
+		if ok, err := get(tx, bEvents, ks[i][len(uuid)+1:], &e); err != nil {
+			return "", err
+		} else if !ok || e.Kind != "claimed" || e.Data["stage"] != stage {
+			continue
+		}
+		group, _ := e.Data["group"].(string)
+		return group, nil
+	}
+	return "", nil
+}
+
 // EventsSince returns up to limit events with Seq > after, oldest first.
 func (s *Store) EventsSince(ctx context.Context, after uint64, limit int) ([]Event, error) {
 	var out []Event

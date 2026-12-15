@@ -13,7 +13,7 @@ import (
 // (homefeed_test.go).
 func TestHomeKeepsKinds(t *testing.T) {
 	t.Parallel()
-	rd := readerOf(nil, nil)
+	rd := readerOf(nil, nil, false)
 	ctx := context.Background()
 	for _, c := range []struct {
 		kind string
@@ -87,7 +87,7 @@ func TestHomeKeepsKinds(t *testing.T) {
 // needs the groups, so it is tried over HTTP (homefeed_test.go).
 func TestHomeKeepsNotes(t *testing.T) {
 	t.Parallel()
-	rd := readerOf(nil, nil)
+	rd := readerOf(nil, nil, false)
 	ctx := context.Background()
 	bead := "b-1"
 	for _, c := range []struct {
@@ -148,7 +148,7 @@ func TestNextOfPastQuietNotes(t *testing.T) {
 		{"a quiet note of another bead", across(1, &other, "yard"), 2, 2},
 		{"a note-less noted of a person", across(1, &bead, "me"), 2, 2},
 	} {
-		rd := readerOf(nil, c.evs)
+		rd := readerOf(nil, c.evs, false)
 		first, last := c.evs[0], c.evs[len(c.evs)-1]
 		if got := seq(rd.nextOf(ctx, first, rd.after)); got != c.fwd {
 			t.Errorf("%s: the event after the move is %d, want %d", c.name, got, c.fwd)

@@ -62,7 +62,7 @@ func crewCountSetup(t *testing.T, kind string) (store.API, *crewCountRunner, *di
 	t.Helper()
 	s := storetest.New(t)
 	home := t.TempDir()
-	c := &crewCountRunner{crewRunner: &crewRunner{status: map[string]string{}}, kind: kind,
+	c := &crewCountRunner{crewRunner: &crewRunner{status: map[string]string{}, yard: s}, kind: kind,
 		files:  &countRunner{kind: kind, home: home},
 		reader: &herdr.Herdr{AgentHomes: map[string]string{"claude": home, "codex": home, "muse": home}}}
 	_, err := s.PutCrew(context.Background(), store.CrewMember{Name: "yardmaster", Runner: "fake"}, "me")

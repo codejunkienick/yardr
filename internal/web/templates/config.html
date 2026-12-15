@@ -1,9 +1,11 @@
 {{- /* /config, a table and a sheet, the fourth stage kind: the pages of Settings
        by name with what each lists, and for an operator the yardmaster's
        delegation switch as a setting row, with a button for each step it does
-       not stand at. The switch moves only on an explicit click. A write the
-       store refused stands as a red line under the head. The page is a
-       snapshot: it has no live part of its own. */}}
+       not stand at, and the Shell cards switch as another, with the button for
+       its other state where this window can change it and the words naming
+       where it is changed where it cannot. The switches move only on an
+       explicit click. A write the store refused stands as a red line under
+       the head. The page is a snapshot: it has no live part of its own. */}}
 {{define "content"}}
 {{- with .Data}}
 <article class="wv-page" data-kind="{{$.Kind}}">
@@ -41,6 +43,28 @@
         {{- if ne . "mail"}}<button class="wv-btn" type="submit" name="action" value="mail">Set to mail</button>{{end}}
         {{- if ne . "timed"}}<button class="wv-btn" type="submit" name="action" value="timed">Set to timed</button>{{end}}
       </form>
+    </div>
+  </section>
+  {{- end}}
+  {{- with .ShellCards}}
+  <section class="wv-block" aria-label="Shell cards">
+    <div class="wv-setting">
+      <div class="wv-setting__text">
+        <p class="wv-setting__name">Shell cards</p>
+        <p class="wv-setting__help">The yardmaster may ask you to run a shell command on this yard's machine. You see the whole command before you approve it. The yard cannot check what it does.</p>
+        {{- if .Elsewhere}}
+        <p class="wv-setting__help">{{.Elsewhere}}</p>
+        {{- else if eq .Switch "off"}}
+        <p class="wv-setting__help">Turning it on takes a fresh sign-in.</p>
+        {{- end}}
+      </div>
+      <span class="wv-state{{if eq .Switch "on"}} wv-state--on{{end}}">{{.Switch}}</span>
+      {{- if not .Elsewhere}}
+      <form method="post" action="{{at "/config/switch/shell_cards"}}" hx-post="{{at "/config/switch/shell_cards"}}" hx-push-url="false">{{template "csrf"}}
+        {{- if eq .Switch "on"}}<button class="wv-btn" type="submit" name="action" value="off">Turn off</button>
+        {{- else}}<button class="wv-btn" type="submit" name="action" value="on">Turn on</button>{{end}}
+      </form>
+      {{- end}}
     </div>
   </section>
   {{- end}}

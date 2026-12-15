@@ -101,11 +101,12 @@ func reportFixture(t *testing.T) store.API {
 }
 
 // reportRows runs route report and returns its data rows by group,
-// originator and label, with the depot between group and originator
-// under --by depot. The row holds the fixed fields, then the wait and
-// the median build joined as one ("10m 25m"), then the four token
-// columns; both spans read "under a minute" or "3h 5m" as well as "41m",
-// so the middle is compared whole.
+// originator and label, with the depot and the model between group and
+// originator under --by depot and --by model. The row holds the fixed
+// fields, then the wait and the median build joined as one ("10m 25m"),
+// then the token columns, one more under --by model (CACHED/BEAD); both
+// spans read "under a minute" or "3h 5m" as well as "41m", so the middle is
+// compared whole.
 func reportRows(t *testing.T, st store.API, args ...string) (first string, rows map[string][]string) {
 	t.Helper()
 	a := &app{st: st, actor: "me"}
@@ -117,18 +118,19 @@ func reportRows(t *testing.T, st store.API, args ...string) (first string, rows 
 	if len(lines) < 2 {
 		t.Fatalf("route report %v printed %q, want a first line and a header", args, out)
 	}
-	byDepot := strings.Contains(lines[1], "DEPOT")
-	want := []string{"GROUP", "ORIGINATOR", "LABEL", "BEADS", "SENT", "BACK", "AT", "LIMIT", "REVIEW", "FIXED", "SEC", "FIXED", "FAILED", "WAIT", "MEDIAN", "BUILD", "TOKENS/BEAD", "TOKENS", "UNCOUNTED", "PENDING"}
-	if byDepot {
-		want = []string{"GROUP", "DEPOT", "ORIGINATOR", "LABEL", "BEADS", "SENT", "BACK", "AT", "LIMIT", "REVIEW", "FIXED", "SEC", "FIXED", "FAILED", "WAIT", "MEDIAN", "BUILD", "TOKENS/BEAD", "TOKENS", "UNCOUNTED", "PENDING"}
+	keys, tokens := []string{"GROUP"}, []string{"TOKENS/BEAD", "TOKENS", "UNCOUNTED", "PENDING"}
+	if strings.Contains(lines[1], "DEPOT") {
+		keys = append(keys, "DEPOT")
 	}
+	if strings.Contains(lines[1], "MODEL") {
+		keys = append(keys, "MODEL")
+		tokens = slices.Insert(tokens, 1, "CACHED/BEAD")
+	}
+	want := slices.Concat(keys, []string{"ORIGINATOR", "LABEL", "BEADS", "SENT", "BACK", "AT", "LIMIT", "REVIEW", "FIXED", "SEC", "FIXED", "FAILED", "WAIT", "MEDIAN", "BUILD"}, tokens)
 	if h := strings.Fields(lines[1]); !slices.Equal(h, want) {
 		t.Fatalf("route report %v header %q, want the wait beside the median build", args, lines[1])
 	}
-	n := 3
-	if byDepot {
-		n = 4
-	}
+	n := len(keys) + 2
 	rows = map[string][]string{}
 	for _, l := range lines[2:] {
 		if l == "BY HARNESS" {
@@ -138,13 +140,13 @@ func reportRows(t *testing.T, st store.API, args ...string) (first string, rows 
 			continue
 		}
 		f := strings.Fields(l)
-		if len(f) < n+6+1+4 {
-			t.Fatalf("route report %v row %q, want the fixed fields, a middle and four token columns", args, l)
+		if len(f) < n+6+1+len(tokens) {
+			t.Fatalf("route report %v row %q, want the fixed fields, a middle and the token columns", args, l)
 		}
 		// The six per-bead values sit between the key and the
-		// middle; the four token columns close the row.
-		row := append(slices.Clone(f[:n+6]), strings.Join(f[n+6:len(f)-4], " "))
-		row = append(row, f[len(f)-4:]...)
+		// middle; the token columns close the row.
+		row := append(slices.Clone(f[:n+6]), strings.Join(f[n+6:len(f)-len(tokens)], " "))
+		row = append(row, f[len(f)-len(tokens):]...)
 		rows[strings.Join(f[:n], "\x00")] = row
 	}
 	return lines[0], rows
@@ -415,9 +417,15 @@ func TestRouteReportFlags(t *testing.T) {
 	if !strings.Contains(out, `"median_wait":`) || !strings.Contains(out, `"depot":`) || !strings.Contains(out, `"now":`) {
 		t.Errorf("--json lacks the wait, depot or now fields: %s", out)
 	}
-	// --by takes depot alone.
-	if _, err := run(t, a.routeReportCmd(), "--by", "group"); err == nil || !strings.Contains(err.Error(), "--by") {
-		t.Errorf("route report --by group err = %v, want a --by refusal", err)
+	// --by takes depot and model alone, each once.
+	for _, by := range [][]string{{"group"}, {"other"}, {"model", "model"}, {"depot", "depot"}} {
+		args := []string{}
+		for _, b := range by {
+			args = append(args, "--by", b)
+		}
+		if _, err := run(t, a.routeReportCmd(), args...); err == nil || !strings.Contains(err.Error(), "--by") {
+			t.Errorf("route report %v err = %v, want a --by refusal", args, err)
+		}
 	}
 }
 
@@ -942,6 +950,7 @@ func TestSummarizeRouteEvents(t *testing.T) {
 	if rep := summarizeRouteEvents(nil, beads, routeReportOpts{prefixes: prefixes, stages: stages}, nil); rep.From != nil || len(rep.Rows) != 0 {
 		t.Errorf("empty log = %+v, want no from and no rows", rep)
 	}
+	t.Run("by model", testSummarizeRouteEventsByModel)
 	testSummarizeRouteEventsTokens(t)
 }
 
@@ -1657,7 +1666,9 @@ func TestSummarizeRouteEventsBest(t *testing.T) {
 	sentBack := func(bead, group string, n int) {
 		for i := 0; i < n; i++ {
 			seq++
-			evs = append(evs, claimed(seq, t0, bead, group, "new", "s"+strconv.FormatUint(seq, 10)))
+			c := claimed(seq, t0, bead, group, "new", "s"+strconv.FormatUint(seq, 10))
+			c.Data["model"] = "m" + strconv.Itoa(i)
+			evs = append(evs, c)
 			seq++
 			evs = append(evs, advanced(seq, t0.Add(10*time.Minute), bead, "new", "review"))
 			seq++
@@ -1698,16 +1709,18 @@ func TestSummarizeRouteEventsBest(t *testing.T) {
 	evs = append(evs, claimed(seq, t0, "yard-c1", "reviewers", "critique", "s"+strconv.FormatUint(seq, 10)))
 	seq++
 	evs = append(evs, claimed(seq, t0, "yard-s1", "reviewers", "review", "s"+strconv.FormatUint(seq, 10)))
-	rep := summarizeRouteEvents(evs, beads, routeReportOpts{
+	o := routeReportOpts{
 		prefixes: []string{"difficulty:"},
 		stages:   map[string]bool{"new": true, "review": true, "critique": true, "shape": true},
 		operator: "me",
-	}, map[string][]store.Note{
+	}
+	notes := map[string][]store.Note{
 		"yard-g2-9": {
 			note(1, t0, agent("yard-g2-9", "new"), "built it"),
 			note(2, t0.Add(10*time.Minute), agent("yard-g2-9", "review"), "review fix beef111 and cafe222"),
 		},
-	})
+	}
+	rep := summarizeRouteEvents(evs, beads, o, notes)
 	if len(rep.best) != 2 {
 		t.Fatalf("best = %+v, want the difficulty:2 and difficulty:3 lines", rep.best)
 	}
@@ -1716,6 +1729,16 @@ func TestSummarizeRouteEventsBest(t *testing.T) {
 	}
 	if b := rep.best[1]; b.label != "difficulty:3" || b.tooFew || b.group != "g1" || b.perBead != 0.2 || b.beads != 12 {
 		t.Errorf("best difficulty:3 = %+v, want g1 at 0.2 over 12 beads", b)
+	}
+	// Under --by model the beads sentBack claimed under several models are
+	// in several of their group's rows; the best lines still count each once.
+	o.byModel = true
+	split := summarizeRouteEvents(evs, beads, o, notes)
+	if len(split.Rows) <= len(rep.Rows) {
+		t.Fatalf("%d rows with --by model, %d without, want the split to add rows", len(split.Rows), len(rep.Rows))
+	}
+	if !slices.Equal(split.best, rep.best) {
+		t.Errorf("best with --by model = %+v, want %+v", split.best, rep.best)
 	}
 	// The best line is text only: --json carries no best.
 	out, err := json.Marshal(rep)
@@ -1988,6 +2011,218 @@ func TestRouteReportByDepot(t *testing.T) {
 			t.Errorf("--json row %+v, want 5 beads with a wait and a build", r)
 		}
 	}
+
+	// --by model reads the model the claim recorded, and the reported one
+	// where the agent ran another: web-m, claimed while it named model-a,
+	// sent back, edited to name model-b and claimed again, is in both rows;
+	// web-n's claim says model-a but its agent ran model-c. The ten beads
+	// above name no model.
+	usage := func(read int) map[string]any {
+		return map[string]any{"input": 100 + read, "fresh_input": 100, "output": 0, "cache_read": read, "cache_write": 0}
+	}
+	newBead := func(id string) {
+		t.Helper()
+		_, err := st.CreateBead(ctx, store.NewBead{ID: id, Title: id, Depot: "web", Labels: []string{"difficulty:1"}, Metadata: map[string]any{"model": "model-a"}}, "me")
+		must(err)
+	}
+	claim := func(id string) string {
+		t.Helper()
+		s, err := st.Claim(ctx, id, "builders", "new", "me")
+		must(err)
+		return s.ID
+	}
+	move := func(id, stage string) {
+		t.Helper()
+		_, err := st.Advance(ctx, id, stage, store.Expect{}, "me")
+		must(err)
+	}
+	closed := func(id string) {
+		t.Helper()
+		_, err := st.CloseBead(ctx, id, "done", store.Expect{}, "me")
+		must(err)
+	}
+	newBead("web-m")
+	s := claim("web-m")
+	must(st.RecordUsage(ctx, s, usage(1000000)))
+	move("web-m", "review")
+	move("web-m", "new")
+	_, err = st.UpdateBead(ctx, "web-m", store.BeadPatch{Metadata: map[string]any{"model": "model-b"}}, store.Expect{}, "me")
+	must(err)
+	s = claim("web-m")
+	must(st.RecordUsage(ctx, s, usage(2000000)))
+	move("web-m", "review")
+	closed("web-m")
+	newBead("web-n")
+	s = claim("web-n")
+	must(st.LogDispatch(ctx, "web-n", "session_model_mismatch", "yard", map[string]any{
+		"session": s, "group": "builders", "stage": "new", "asked": "model-a", "reported": "model-c"}))
+	move("web-n", "review")
+	closed("web-n")
+
+	a = &app{st: st, actor: "me"}
+	_, models := reportRows(t, st, "--by", "model")
+	if len(models) != 4 {
+		t.Fatalf("rows with --by model = %v, want one per model", models)
+	}
+	// Beads, sent back, CACHED/BEAD per model: web-m's send-back shows in
+	// both of its rows, and each row has its own session's cache reads.
+	for model, w := range map[string][3]string{
+		"-":       {"10", "0.0", "-"},
+		"model-a": {"1", "1.0", "1M"},
+		"model-b": {"1", "1.0", "2M"},
+		"model-c": {"1", "0.0", "-"},
+	} {
+		row := models["builders\x00"+model+"\x00me\x00difficulty:1"]
+		if row == nil {
+			t.Errorf("no row for model %s: %v", model, models)
+			continue
+		}
+		if row[4] != w[0] || row[5] != w[1] || row[12] != w[2] {
+			t.Errorf("model %s row = beads %s sent back %s cached %s, want %v", model, row[4], row[5], row[12], w)
+		}
+	}
+	_, both := reportRows(t, st, "--by", "depot", "--by", "model")
+	if len(both) != 5 || both["builders\x00web\x00model-b\x00me\x00difficulty:1"] == nil || both["builders\x00api\x00-\x00me\x00difficulty:1"] == nil {
+		t.Errorf("rows with --by depot --by model = %v, want both columns, the web beads per model and api under -", both)
+	}
+	// web-m is in two model rows but counts once in the best line: twelve
+	// beads and one send-back, not thirteen and two.
+	wantBest = []string{"best difficulty:1: builders at 0.1 sent back + repaired per bead (12 beads)"}
+	for _, args := range [][]string{nil, {"--by", "model"}, {"--by", "depot", "--by", "model"}} {
+		if best := reportBest(t, st, args...); !slices.Equal(best, wantBest) {
+			t.Errorf("best with %v = %q, want %q", args, best, wantBest)
+		}
+	}
+}
+
+// --by model splits a group's cells by the model each session ran. Tokens,
+// cache reads, failures and build times are each model's own; what belongs
+// to the bead (send-backs, round limits, fixes, waits) shows in each of its
+// rows. CACHED/BEAD follows TOKENS/BEAD's completeness rules.
+func testSummarizeRouteEventsByModel(t *testing.T) {
+	t0 := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	var evs []store.Event
+	ev := func(min int, bead, kind string, data map[string]any) {
+		evs = append(evs, store.Event{Seq: uint64(len(evs) + 1), Bead: &bead, Kind: kind, Data: data, At: t0.Add(time.Duration(min) * time.Minute)})
+	}
+	claimed := func(min int, bead, session, model string) {
+		ev(min, bead, "claimed", map[string]any{"group": "g", "stage": "new", "session": session, "kind": "claude", "model": model})
+	}
+	moved := func(min int, bead, from, to string) {
+		ev(min, bead, "advanced", map[string]any{"from": from, "to": to, "group": "g"})
+	}
+	used := func(bead, session string, fresh, read int, partial bool) {
+		ev(0, bead, "session_usage", map[string]any{"session": session, "usage": map[string]any{
+			"input": fresh + read, "fresh_input": fresh, "output": 0, "cache_read": read, "cache_write": 0, "partial": partial}})
+	}
+	beads := map[string]store.Bead{}
+	for _, id := range []string{"yard-a", "yard-b", "yard-c", "yard-d", "yard-e"} {
+		beads[id] = store.Bead{ID: id, Status: "closed", Labels: []string{"difficulty:3"}}
+	}
+	// yard-f is difficulty:2, in rows of its own: m-a built it and m-b
+	// reviewed it for the same group, so its send-back to new is in both
+	// models' rows though m-b never claimed it in new.
+	beads["yard-f"] = store.Bead{ID: "yard-f", Status: "closed", Labels: []string{"difficulty:2"}}
+	claimed(0, "yard-f", "s8", "m-a")
+	moved(10, "yard-f", "new", "review")
+	ev(10, "yard-f", "claimed", map[string]any{"group": "g", "stage": "review", "session": "s9", "kind": "claude", "model": "m-b"})
+	moved(20, "yard-f", "review", "new")
+	claimed(20, "yard-f", "s10", "m-a")
+	moved(30, "yard-f", "new", "review")
+	// yard-a: model m-a, sent back from review by a round limit, then m-b.
+	claimed(0, "yard-a", "s1", "m-a")
+	used("yard-a", "s1", 100000, 1000000, false)
+	moved(10, "yard-a", "new", "review")
+	moved(20, "yard-a", "review", "new")
+	ev(20, "yard-a", store.RoundsReached, map[string]any{"to": "new"})
+	claimed(30, "yard-a", "s2", "m-b")
+	used("yard-a", "s2", 200000, 3000000, false)
+	moved(60, "yard-a", "new", "review")
+	// yard-b: m-a's first session fails, its second reads partial.
+	claimed(0, "yard-b", "s3", "m-a")
+	used("yard-b", "s3", 50000, 500000, false)
+	ev(5, "yard-b", "session_failed", map[string]any{"session": "s3"})
+	claimed(10, "yard-b", "s4", "m-a")
+	used("yard-b", "s4", 150000, 1500000, true)
+	moved(30, "yard-b", "new", "review")
+	// yard-c: claimed as m-a, but the agent ran m-c.
+	claimed(0, "yard-c", "s5", "m-a")
+	ev(1, "yard-c", "session_model_mismatch", map[string]any{"session": "s5", "asked": "m-a", "reported": "m-c"})
+	used("yard-c", "s5", 10000, 100000, false)
+	moved(5, "yard-c", "new", "review")
+	// yard-d: m-b again, its count still pending; yard-e: a claim that
+	// names no model, pending too.
+	claimed(0, "yard-d", "s6", "m-b")
+	moved(10, "yard-d", "new", "review")
+	claimed(0, "yard-e", "s7", "")
+	moved(3, "yard-e", "new", "review")
+
+	o := routeReportOpts{prefixes: []string{"difficulty:"}, stages: map[string]bool{"new": true, "review": true}, operator: "me", byModel: true}
+	rep := summarizeRouteEvents(evs, beads, o, map[string][]store.Note{
+		"yard-a": {{Author: herdr.AgentName("yard-a", "review"), Text: "review fix beef111", At: t0.Add(15 * time.Minute), Seq: 1}},
+	})
+	var out strings.Builder
+	printRouteReport(&out, rep, o)
+	lines := strings.Split(out.String(), "\n")
+	// GROUP MODEL ORIGINATOR LABEL BEADS, SENT BACK, AT LIMIT, REVIEW
+	// FIXED, SEC FIXED, FAILED, WAIT, MEDIAN BUILD, TOKENS/BEAD,
+	// CACHED/BEAD, TOKENS, UNCOUNTED, PENDING.
+	want := []string{
+		// No bead qualifies: the only session is pending.
+		"g - me difficulty:3 1 0.0 0 0.0 0.0 0 - 3m - - ≥0 0 1",
+		"g m-a me difficulty:2 1 1.0 0 0.0 0.0 0 under a minute 10m - - ≥0 0 2",
+		// yard-b's partial session marks cache reads and tokens as lower
+		// bounds; yard-b failed once here and built in 20m.
+		"g m-a me difficulty:3 2 0.5 1 0.5 0.0 1 10m 15m 150k ≥1.5M ≥300k 0 0",
+		"g m-b me difficulty:2 1 1.0 0 0.0 0.0 0 under a minute 10m - - ≥0 0 1",
+		// yard-d is pending: it takes no part in the medians, which are
+		// yard-a's, lower bounds.
+		"g m-b me difficulty:3 2 0.5 1 0.5 0.0 0 10m 20m 200k ≥3M ≥200k 0 1",
+		"g m-c me difficulty:3 1 0.0 0 0.0 0.0 0 - 5m 10k 100k 10k 0 0",
+	}
+	if len(lines) < 2+len(want) || !strings.Contains(lines[1], "MODEL") || !strings.Contains(lines[1], "CACHED/BEAD") {
+		t.Fatalf("route report --by model printed %q, want a MODEL and a CACHED/BEAD column", out.String())
+	}
+	for i, w := range want {
+		if got := strings.Fields(lines[2+i]); !slices.Equal(got, strings.Fields(w)) {
+			t.Errorf("row %d = %q, want %q", i, got, w)
+		}
+	}
+
+	// --json carries the model and the cache reads, null where no bead
+	// qualifies; without the split it has no cached_per_bead and an empty
+	// model.
+	rowsOf := func(r *routeReport) []map[string]any {
+		t.Helper()
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v struct {
+			Rows []map[string]any `json:"rows"`
+		}
+		if err := json.Unmarshal(data, &v); err != nil {
+			t.Fatal(err)
+		}
+		return v.Rows
+	}
+	rows := rowsOf(rep)
+	if c, ok := rows[0]["cached_per_bead"]; rows[0]["model"] != "-" || !ok || c != nil {
+		t.Errorf("--json row = %v, want model - with a null cached_per_bead", rows[0])
+	}
+	if rows[2]["model"] != "m-a" || rows[2]["cached_per_bead"] != float64(1500000) {
+		t.Errorf("--json row = %v, want model m-a with cached_per_bead 1500000", rows[2])
+	}
+	o.byModel = false
+	rows = rowsOf(summarizeRouteEvents(evs, beads, o, nil))
+	for _, r := range rows {
+		if _, ok := r["cached_per_bead"]; r["model"] != "" || ok {
+			t.Errorf("--json row without --by model = %v, want an empty model and no cached_per_bead", r)
+		}
+	}
+	if len(rows) != 2 {
+		t.Errorf("%d --json rows without --by model, want one per label", len(rows))
+	}
 }
 
 // Under the best lines, one now line per estimate label in the report
@@ -2181,7 +2416,7 @@ func testRouteReportTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"TOKENS/BEAD", "TOKENS", "UNCOUNTED", "PENDING", "BY HARNESS", "CREW", "agent sessions", "fresh input", "cache writes", "output", "WAIT is how long", "--by depot", "DEPOT column", "ten beads at least", "too few beads", "now line"} {
+	for _, want := range []string{"TOKENS/BEAD", "TOKENS", "UNCOUNTED", "PENDING", "BY HARNESS", "CREW", "agent sessions", "fresh input", "cache writes", "output", "WAIT is how long", "--by depot", "DEPOT column", "--by model", "MODEL column", "CACHED/BEAD", "metadata.model", "ten beads at least", "too few beads", "now line"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("route report help lacks %q:\n%s", want, help)
 		}

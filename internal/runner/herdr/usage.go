@@ -80,8 +80,7 @@ func (h *Herdr) Usage(ctx context.Context, handle map[string]any, startedAt time
 	}
 	id, _ := handle[agentSession].(string)
 	if !plainSessionID(id) {
-		worktree, _ := handle["worktree"].(string)
-		matched, ambiguous, err := h.matchWorkspace(kind, worktree, startedAt, 0)
+		matched, ambiguous, err := h.matchWorkspace(kind, handle, startedAt, 0)
 		if err != nil {
 			return store.Usage{}, false, "", err
 		}
@@ -101,7 +100,7 @@ func (h *Herdr) Usage(ctx context.Context, handle map[string]any, startedAt time
 	if len(entries) == 0 {
 		return store.Usage{}, false, missingNoLine, nil
 	}
-	path, err := sessionFile(kind.Model.Pattern(h.agentHome(kind), id))
+	path, err := sessionFile(kind.Model.Pattern(h.agentHome(kind, handle), id))
 	switch {
 	case err != nil:
 		return store.Usage{}, false, "", err

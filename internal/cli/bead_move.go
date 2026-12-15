@@ -3,12 +3,12 @@ package cli
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"io"
 	"yardr.dev/yardr/internal/store"
 )
 
@@ -55,10 +55,15 @@ refused while a note on the bead names that session and is not acked; the
 refusal shows each unread note and how to ack it. It is refused while the
 session's worktree has uncommitted changes; the refusal names each
 changed file, and committing them, removing them, or attaching them to a
-note and removing them clears it. --outcome done-safe is
-refused while the bead's diff touches a path its depot lists in
-.yardr/security_paths; the refusal names the files, and done goes to the
-review that reads them.
+note and removing them clears it. In a git depot the move records the commit
+the bead's branch is at as metadata tip, or none where there is no such branch
+or it cannot be read, as every report of an outcome does (a review, the web
+page, a card, a rule, an answer to a stage ask, a linked yard's return). The
+merge-local assembly holds the landing to it: a commit made after the last
+done sends the bead back instead.
+--outcome done-safe is refused while the bead's diff touches a path its depot
+lists in .yardr/security_paths; the refusal names the files, and done goes to
+the review that reads them.
 
 --note <text> attaches a note to the move, and --note - reads it from
 stdin: write one that quotes code or file names as a heredoc with a quoted

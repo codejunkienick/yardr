@@ -233,11 +233,14 @@ The commands a declaration names are `hook.normalize`, `thread.*`,
 `events.pr` and `events.ci`, `notify.image`, `call.<name>.build`,
 `call.<name>.run` and `credential.mint_command`. Each is a program of the
 connector. yardr runs one without a shell, for one job, and stops it after 30 s.
+The run of a call that answers with a file (`answer: { file: true }`,
+[API 11](#api-11)) is handed `dir` and `max_bytes` beside `params`, answers
+`{path, bytes}` as a `thread.file` command does, and has 5 minutes.
 
 | seam | | |
 |---|---|---|
 | stdin is one JSON object, and stdout must be exactly one JSON object of at most 64 KB, with exit 0. The shapes are those of [integrations.md](integrations.md#commands-a-file-names) | stable | the yard holds them to goldens in `internal/hooks` |
-| the time: 30 s, after which the command and everything it started are killed | stable | |
+| the time: 30 s, or 5 minutes for the run of a call that answers with a file; at the deadline the process group is killed only if its leader still runs, and a child that holds output open may outlive the wait when the leader exits first | stable | |
 | the environment: `PATH`, `HOME`, `USER`, `LOGNAME`, the proxy and CA variables that yardr's own process has, which are `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`, `NO_PROXY`, `no_proxy`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`, the credential under the name `credential.env` gives, and `YARDR_SOURCE_BASE` | stable | nothing else of the yard's environment reaches a command |
 | `hook.normalize` and `credential.mint_command` are given no credential | stable | a mint command makes one from the values on its stdin |
 | the working directory is not the connector's directory | stable | a command finds the files it ships beside itself, through its own path, in the copy yardr makes under `<home>/sources/<name>/` |
@@ -246,13 +249,13 @@ connector. yardr runs one without a shell, for one job, and stops it after 30 s.
 | a `thread.*` command that exits 3 | internal | it refuses for good what it was asked, so the yard does not try again: a stage map's move that gets it is skipped at once, as `failed`. After any other failure the move is tried again |
 
 A declaration's `needs` names the programs its commands need on the
-machine, each as `{program, env, install}`: the program, the variable
+machine, each as `{program, env, any, install}`: the program, the variable
 that may name another path to it (checked first, as `GWS_BIN` names
-another gws), and the install that gets it, an argv run without a
-shell. A relative install program is a file beside the declaration,
-carried and hashed as every command file is; an absolute one is the
-operator's own and runs in a terminal alone. The yard installs
-nothing by itself: `yardr doctor` and a line or connector's setup card name what
+another gws), the other places it may stand (`any`), and the install that
+gets it, an argv run without a shell. A relative install program is a file
+beside the declaration, carried and hashed as every command file is; an
+absolute one is the operator's own and runs in a terminal alone. The yard
+installs nothing by itself: `yardr doctor` and a line or connector's setup card name what
 is missing with the command that installs it, and `yardr pack
 install <pack>` runs the installs, in a terminal directly or on a
 run card that shows each install file whole with its sha256 and runs
@@ -261,6 +264,19 @@ no credential, stdin closed and no line or connector directory as its working
 directory, for at most 15 minutes, and counts only where the program
 stands after; one file branches on `uname` itself, since `needs` has
 no per-platform keys.
+
+The install may be left out (`{ program: jq }`) for a program the machine's
+package manager has ([API 11](#api-11)). Doctor, the setup card and `yardr pack
+install` then name the program as missing, with no install, and run nothing for
+it: the operator installs it.
+
+`any` lists other places the program may stand, each an absolute path or one
+under `~/`, the user's home (`any: [~/.local/bin/gws]`). The yard looks at
+`env` first, then each of these in order, then the program's own name on PATH,
+so a bare name in `any` adds nothing and is refused. It is for a program an
+install leaves where the PATH of the yard's server does not reach, which
+doctor, the setup card and the install card then find all the same: a server
+has the PATH of whatever started it.
 
 ## The commands a script runs
 
@@ -538,6 +554,58 @@ of 30 seconds when its body carries a file, raw or multipart, since the
 service reads the whole file before it answers. A call that sends no file
 keeps 30 seconds. A file answer is then downloaded under its separate
 five-minute bound. A connector whose declaration has such a body says `api: 10`.
+
+### API 11
+
+A call that names `run` may answer with a file, `answer: { file: true }`, as a
+call that sends a request may ([API 8](#api-8)): for a service whose file comes
+back inside JSON, which a request's file answer cannot decode. The call's
+command is handed `dir` and `max_bytes` beside `params`, writes one file
+directly in `dir`, and prints `{"path": ..., "bytes": ...}`, as a `thread.file`
+command does. The path must be absolute and directly in `dir`, a regular file
+and no link, of at most `max_bytes` and exactly the bytes said; anything else
+is refused and no file is kept. The command has five minutes in place of 30
+seconds. The file is then kept as a blob under the yard's `blob_max_bytes`, and
+the call is granted by its name, marked `(file)` and printed by `yardr call` as
+any file call is. A connector whose declaration has a run call with a file
+answer says `api: 11`.
+
+A need in a declaration may leave out its install (`needs: - { program: jq }`)
+for a program the machine's package manager has. Doctor, the setup card and
+`yardr pack install` name it as missing, with no install, and run nothing for
+it. A connector whose declaration has such a need says `api: 11`.
+
+### API 12
+
+A declared source's `needs` entry may name `any`, a list of absolute paths or
+paths under `~/`. yardr checks those places in order after `env` and before
+looking for the program on PATH, expanding `~/` to the user's home. A
+connector whose declaration names `needs.any` says `api: 12`.
+
+### API 13
+
+A call parameter of type `file` may say `json: true`: the file holds one JSON
+document. yardr parses it when the call is made and refuses the call before
+anything is sent, naming the parameter, when it does not parse. As the whole
+body ([API 10](#api-10)) such a file goes with `Content-Type:
+application/json` in place of an octet stream, for a service whose write takes
+a whole document that it replaces. `json` on any other type is refused. A
+connector whose declaration names `json` says `api: 13`.
+
+### API 14
+
+The `jwt` scheme of a hook's `verify`: a header carries a token the
+source's signer signed, checked against the keys it publishes at an
+HTTPS JWKS address without URL credentials, with the keys `token`
+(`{ header, prefix }`), `jwks`,
+`issuer` (a list), `audience`, `claims` (each text or a boolean) and
+`strip` (dot paths of body fields taken out before the body is kept,
+hashed or handed to normalize). `audience` and a claim's text may name
+`{hook_url}` and `{secret}`. Normalize is handed the headers without the
+token's. A refused token is answered 401, and a check that cannot be made
+(no keys, no `hook_public_url`) 503. [integrations.md](integrations.md#what-the-service-sends-in)
+says what is checked, and in what order. A connector whose declaration
+names the scheme says `api: 14`.
 
 ## Left out
 

@@ -19,8 +19,9 @@ func depotAddAsk(command, to string, test string) Ask {
 }
 
 // depot add has one row, tried by its words: the name and the fetch in
-// one stored order however they were typed, the kind git alone and the
-// base defaulted as the terminal's, and a refusal in the row's words.
+// one stored order however they were typed, the kind git, with the base
+// defaulted as the terminal's, or dir, with no fetch, base or path, and a
+// refusal in the row's words.
 func TestParseDepotAdd(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -34,8 +35,13 @@ func TestParseDepotAdd(t *testing.T) {
 		{line: "depot add web", want: "one --clone <url>, not 0"},
 		{line: "depot add web --clone file:///a.git --clone file:///b.git", want: "one --clone <url>, not 2"},
 		{line: "depot add web notes --clone file:///a.git", want: "one depot, not 2 words"},
-		{line: "depot add web --clone file:///a.git --kind dir", want: "a directory depot names a path on this machine"},
-		{line: "depot add web --clone file:///a.git --kind bare", want: `--kind "bare": give git`},
+		{line: "depot add notes --kind dir", argv: []string{"depot", "add", "notes", "--kind", "dir"}},
+		{line: "yardr depot add --kind=dir notes", argv: []string{"depot", "add", "notes", "--kind", "dir"}},
+		{line: "depot add web --clone file:///a.git --kind dir", want: "a dir depot has no clone and no base: give depot add <name> --kind dir"},
+		{line: "depot add notes --kind dir --base origin/main", want: "a dir depot has no clone and no base"},
+		{line: "depot add notes /srv/notes --kind dir", want: "one depot, not 2 words"},
+		{line: "depot add notes --kind dir --kind dir", want: "--kind once, not 2 times"},
+		{line: "depot add web --clone file:///a.git --kind bare", want: `--kind "bare": give git or dir`},
 		{line: "depot add web --clone file:///a.git --force", want: "depot add with --force is the operator's to type in a terminal"},
 	} {
 		row, argv, err := parseRow([]string{c.line})
@@ -173,12 +179,56 @@ func TestRunAskDepotAdd(t *testing.T) {
 			t.Errorf("%s: the card's credential sentence is %q, want %q", c.fetch, run.Does, c.does)
 		}
 	}
+
+	// A dir card names the empty directory it makes and the card that sets
+	// it up next, fetches nothing and holds no push source, so it is routine
+	// where no test rides, and its approval records a carrying out alone.
+	seq = y.ask(t, depotAddAsk("depot add notes --kind dir", "mckean", ""), "yardmaster")
+	got = y.asked(t, seq)
+	run = got.Ask.Run
+	if want := []string{"depot", "add", "notes", "--kind", "dir"}; !slices.Equal(run.Argv, want) {
+		t.Fatalf("the dir ask stores %v, want %v", run.Argv, want)
+	}
+	wantDoes := []string{
+		"adds the depot notes (dir): it makes the empty directory " + filepath.Join(y.home, DepotsDir, "notes") + ", and beads are worked in it as it is, with no git and no base.",
+		"it sets no test command: the depot is added now, and its tests are named later, on a depot test card.",
+		"set it up next on a line apply card: yardr pack apply dir --depot notes.",
+	}
+	if !slices.Equal(run.Does, wantDoes) {
+		t.Errorf("the dir card says %q, want %q", run.Does, wantDoes)
+	}
+	if run.Back != "yardr depot rm notes" || run.BackBy != "only the operator" || len(run.Seen) != 0 || run.Test != "" {
+		t.Errorf("the dir card is taken back by %q, %q, sees %v and carries the test %q", run.Back, run.BackBy, run.Seen, run.Test)
+	}
+	if len(got.Ask.Weight) != 0 {
+		t.Fatalf("the dir ask weighs %+v, want it routine", got.Ask.Weight)
+	}
+	if done, err := y.ApproveAsk(y.ctx, y.bead, seq, "mckean", false, nil, 0); err != nil || done.Result != CarryPending {
+		t.Fatalf("the dir approval = %+v, %v; want %q", done, err, CarryPending)
+	}
+	if rec, err := y.CarryOf(y.ctx, y.bead, seq); err != nil || rec == nil || rec.State != CarryApproved || !slices.Equal(rec.Argv, run.Argv) {
+		t.Fatalf("the dir carrying record = %+v, %v", rec, err)
+	}
+	if _, err := y.GetDepot(y.ctx, "notes"); err == nil {
+		t.Fatal("the dir approval recorded the depot itself: the directory is the carrying out's")
+	}
+
+	// A test command rides whole and weighs code alone: nothing is fetched.
+	seq = y.ask(t, depotAddAsk("depot add docs --kind dir", "mckean", "sh .yardr/test"), "yardmaster")
+	got = y.asked(t, seq)
+	if joined := strings.Join(got.Ask.Run.Does, "\n"); !strings.Contains(joined, "its test command will be sh .yardr/test, whole.") {
+		t.Errorf("the dir card says %q", got.Ask.Run.Does)
+	}
+	if len(got.Ask.Weight) != 1 || got.Ask.Weight[0].Class != WeightCode || !StrongWeight(got.Ask.Weight) {
+		t.Fatalf("the dir ask with a test weighs %+v, want code alone, which is strong", got.Ask.Weight)
+	}
 }
 
 // A depot add ask is refused, storing nothing, for what the row refuses:
 // the operator as the asker, a member as the one asked, a depot or a
 // clone place the yard has, a name, fetch or base git takes none of, a
-// directory kind, and a test command no card shows whole.
+// clone or a base beside the dir kind, and a test command no card shows
+// whole, of either kind.
 func TestRunAskDepotAddRefusals(t *testing.T) {
 	t.Parallel()
 	y, _ := runYard(t)
@@ -199,7 +249,11 @@ func TestRunAskDepotAddRefusals(t *testing.T) {
 		{"no depot name", "depot add Web --clone file:///repos/web.git", "mckean", "yardmaster", "", "use lowercase letters, digits"},
 		{"no fetch host path", "depot add api --clone https://github.com", "mckean", "yardmaster", "", "names no fetch git can clone"},
 		{"no branch base", "depot add api --clone file:///repos/api.git --base origin/../main", "mckean", "yardmaster", "", "is not a branch name"},
-		{"a directory kind", "depot add api --clone file:///repos/api.git --kind dir", "mckean", "yardmaster", "", "a directory depot names a path on this machine"},
+		{"a directory kind with a clone", "depot add api --clone file:///repos/api.git --kind dir", "mckean", "yardmaster", "", "a dir depot has no clone and no base"},
+		{"a depot the yard has, as a dir", "depot add web --kind dir", "mckean", "yardmaster", "", "there is a depot web already"},
+		{"a taken directory place", "depot add taken --kind dir", "mckean", "yardmaster", "", "already stands where its directory would go"},
+		{"no dir depot name", "depot add Notes --kind dir", "mckean", "yardmaster", "", "use lowercase letters, digits"},
+		{"a dir test of two lines", "depot add api --kind dir", "mckean", "yardmaster", "make test\nmake vet", "holds a line break or a control character"},
 		{"a test past the card", "depot add api --clone file:///repos/api.git", "mckean", "yardmaster", strings.Repeat("x", MaxRunDepotTest+1), "a card shows it whole and holds at most"},
 		{"a test of two lines", "depot add api --clone file:///repos/api.git", "mckean", "yardmaster", "make test\nmake vet", "holds a line break or a control character"},
 	} {

@@ -1,0 +1,102 @@
+#!/bin/sh
+# chat-mint: the token a Google Chat app calls the Chat API with, made from
+# the app's service account key: the mint command the declaration brings
+# (credential.mint_command). stdin {"inputs":
+# {"GOOGLE_CHAT_CLIENT_EMAIL": …, "GOOGLE_CHAT_PRIVATE_KEY": …},
+# "scope": …}, stdout {"token": …, "expires_at": …}. The scope the core
+# hands over is the call's (a thread command's is the thread's id) and is
+# ignored: the token is the app's, and its one scope is below.
+#
+# The account signs a JWT (RS256) and exchanges it for an access token,
+# acting as itself:
+#
+#   iss    the account's address
+#   scope  https://www.googleapis.com/auth/chat.bot
+#   aud    https://oauth2.googleapis.com/token
+#   iat    now       exp  an hour on (Google takes no longer)
+#
+# There is no sub: the app impersonates no one.
+#
+# The private key is the key file's private_key as it stands between its
+# quotes, so each line break is the two characters \n, and it is read back as
+# the JSON string it was. openssl reads it from a pipe on a descriptor of its
+# own, so it is on no argument list and in no file (a here-document is a file
+# in some shells); the assertion is built in the shell and reaches curl on its
+# stdin. Nothing but a fixed line reaches stderr, and none quotes an input, or
+# Google's answer, which could hold one.
+#
+# GOOGLE_TOKEN_ENDPOINT may name a loopback HTTP endpoint for a test's
+# stand-in, and nothing else, so no assertion is ever sent anywhere but to
+# Google. Needs openssl, curl and jq.
+set -eu
+
+fail() { echo "chat-mint: $*" >&2; exit 1; }
+
+command -v openssl >/dev/null 2>&1 || fail "needs openssl on PATH"
+command -v curl >/dev/null 2>&1 || fail "needs curl on PATH"
+command -v jq >/dev/null 2>&1 || fail "needs jq on PATH"
+
+endpoint=${GOOGLE_TOKEN_ENDPOINT:-https://oauth2.googleapis.com/token}
+if [ "$endpoint" != "https://oauth2.googleapis.com/token" ]; then
+  case $endpoint in
+    http://127.0.0.1:*)
+      port=${endpoint#http://127.0.0.1:}
+      case $port in ''|*[!0-9]*) fail "GOOGLE_TOKEN_ENDPOINT is only allowed for a loopback test endpoint" ;; esac
+      ;;
+    *) fail "GOOGLE_TOKEN_ENDPOINT is only allowed for a loopback test endpoint" ;;
+  esac
+fi
+
+input=$(cat)
+# field <name> is the string the inputs hold under name, and nothing where
+# they hold none or the input is no JSON.
+field() { printf '%s' "$input" | jq -j --arg n "$1" '.inputs[$n] | strings' 2>/dev/null || true; }
+
+email=$(field GOOGLE_CHAT_CLIENT_EMAIL)
+key=$(field GOOGLE_CHAT_PRIVATE_KEY)
+[ -n "$email" ] && [ -n "$key" ] ||
+  fail "want GOOGLE_CHAT_CLIENT_EMAIL and GOOGLE_CHAT_PRIVATE_KEY among the inputs"
+# A value that holds its line breaks as \n is the body of a JSON string; one
+# that is no such body (it holds real line breaks already) is used as it is.
+pem=$(printf '%s' "$key" | jq -Rrs '("\"" + . + "\"" | fromjson)? // .' 2>/dev/null) || pem=
+
+# b64url is base64 without padding in the URL alphabet, as a JWT writes it.
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+now=$(date +%s)
+header=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)
+# jq reads the address from the inputs on its stdin: the two values are pasted
+# by hand, and a key pasted as the address is then still no argument.
+claims=$(printf '%s' "$input" | jq -cj --argjson iat "$now" \
+  '{iss: .inputs.GOOGLE_CHAT_CLIENT_EMAIL, scope: "https://www.googleapis.com/auth/chat.bot",
+    aud: "https://oauth2.googleapis.com/token", iat: $iat, exp: ($iat + 3600)}' | b64url)
+# The key's pipe is kept as descriptor 3 before the data to sign takes over
+# stdin. -passin pass: gives a key that wants a passphrase an empty one, so it
+# is refused here instead of asked for on a terminal.
+sig=$(printf '%s\n' "$pem" | {
+  exec 3<&0
+  printf '%s' "$header.$claims" | openssl dgst -sha256 -sign /dev/fd/3 -passin pass: 2>/dev/null
+} | b64url)
+[ -n "$sig" ] ||
+  fail "cannot sign with GOOGLE_CHAT_PRIVATE_KEY: give private_key as it stands in the key file, between its quotes"
+
+# The form goes over the pipe, not in an argument and not in a file.
+out=$(printf 'grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Ajwt-bearer&assertion=%s' "$header.$claims.$sig" |
+  curl -q -s --max-time 10 -w '\n%{http_code}' -d @- "$endpoint") ||
+  fail "could not reach $endpoint (curl exit $?)"
+code=$(printf '%s' "$out" | tail -n 1)
+body=$(printf '%s' "$out" | sed '$d')
+# An OAuth server answers a key it does not take with 400 (invalid_grant).
+case $code in
+  200) ;;
+  400 | 401) fail "Google refused the key (HTTP $code): both inputs come from one key file, and the key must not be deleted or disabled" ;;
+  *) fail "minting a token was answered $code" ;;
+esac
+token=$(printf '%s' "$body" | jq -j '.access_token | strings' 2>/dev/null) || token=
+lifetime=$(printf '%s' "$body" | jq -j '.expires_in | numbers | floor' 2>/dev/null) || lifetime=
+# The answer is JSON the core reads: a token outside what Google sends is
+# refused rather than printed through it.
+case $token in '' | *[!A-Za-z0-9._-]*) fail "minting a token came back with no token" ;; esac
+case $lifetime in '' | *[!0-9]*) fail "minting a token came back with no lifetime" ;; esac
+expires_at=$(jq -nr --argjson t "$((now + lifetime))" '$t | todate')
+printf '{"token":"%s","expires_at":"%s"}\n' "$token" "$expires_at"

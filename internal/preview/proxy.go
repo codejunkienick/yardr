@@ -26,11 +26,12 @@ import (
 // back, WebSockets included. No edge credential is forwarded: the
 // router strips its own names, and this drops the same names itself,
 // so the yard-side rule does not depend on the router having stripped
-// first. A watch runs nothing to forward to: the supervisor serves its
-// files itself (watch.go), under the same counting. The handler also
-// takes a socket's frames on the link (socket.go): the link offers
-// each socket to a Handler that implements edgelink.SocketHandler,
-// which this one does, for the served-app endpoint the frames name.
+// first. A watch and a kept page run nothing to forward to: the
+// supervisor answers them itself (watch.go, page.go), under the same
+// counting. The handler also takes a socket's frames on the link
+// (socket.go): the link offers each socket to a Handler that implements
+// edgelink.SocketHandler, which this one does, for the served-app
+// endpoint the frames name.
 func (s *Supervisor) Handler() http.Handler {
 	return previewHandler{sup: s}
 }
@@ -68,8 +69,16 @@ func (s *Supervisor) servePreview(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if p.Kind == store.PreviewKindWatch {
+	switch p.Kind {
+	case store.PreviewKindWatch:
 		s.servePreviewWatch(w, r, p, rest)
+		return
+	case store.PreviewKindPage:
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		s.servePreviewPage(w, r, p, rest)
 		return
 	}
 	if answerFromRow(w, r, p) {

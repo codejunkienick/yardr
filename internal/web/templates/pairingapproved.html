@@ -2,20 +2,22 @@
 <div id="pairing-approved">
   {{- /* This page is one approval's answer, not a standing pairing page:
         it exists only as the response to the approval that opened the
-        pairing, holds the code in no URL, and is gone on the next visit
-        to the bead, which shows only its stored sentence. */}}
+        pairing, holds the code in no URL, and is gone on the next visit,
+        which shows only the card's stored sentence. It names no bead. The
+        address, the yard and the code stand as text beside the QR code,
+        for a phone that shows this page and so cannot scan it. */}}
   <section class="item">
-    <p>Pairing is open for the device {{.Data.Device}} of {{.Data.User}}, until {{.Data.Expires}} (about {{.Data.Minutes}} minutes). Scan this QR code with the device, or give it the address and the code:</p>
+    <p>Pairing is open for the device {{.Data.Device}} of {{.Data.User}}, until {{.Data.Expires}} (about {{.Data.Minutes}} minutes). Scan this QR code with the device:</p>
     {{- if .Data.SVG}}
     <p>{{.Data.SVG}}</p>
     {{- end}}
+    <p>Or, if this page is on the device you are pairing, open Type the code in the app and type these:</p>
     <p>address <code>{{.Data.Address}}</code></p>
     {{- if .Data.Yard}}
     <p>yard <code>{{.Data.Yard}}</code></p>
     {{- end}}
     <p>code <code>{{.Data.Code}}</code></p>
     <p class="faint">Show the code to the device and to nobody else: whoever has it within its minutes is answered with that device's token. This page is the approval's answer alone and is kept nowhere: leaving it does not end the pairing, and <code>yardr user device pair --end</code> on the yard's machine does.</p>
-    <p><a href="{{at "/beads/"}}{{.Data.Bead}}">Back to the bead</a></p>
   </section>
 </div>
 {{end}}

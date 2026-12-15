@@ -108,6 +108,35 @@ func TestBeadAsk(t *testing.T) {
 		t.Errorf("--several with one recommended option (%v):\n%s", err, out)
 	}
 
+	for _, label := range []string{"Toast", "toast"} {
+		out, err = run(t, a.beadCmd(), "ask", id, "What is for dinner?", "--recommend", label, "--why", "the menu",
+			"--context", "Dinner is set.", "--option", "Toast: breakfast is ready", "--option", "Soup: supper is ready")
+		if err != nil || !strings.Contains(out, "1. Toast - breakfast is ready (recommended: the menu)") {
+			t.Errorf("--recommend %q (%v):\n%s", label, err, out)
+		}
+	}
+	out, err = run(t, a.beadCmd(), "ask", id, "What is for dinner?", "--several", "--recommend", "Toast,2", "--why", "both are ready",
+		"--context", "Dinner is set.", "--option", "Toast: breakfast is ready", "--option", "Soup: supper is ready")
+	if err != nil || strings.Count(out, "(recommended: both are ready)") != 2 {
+		t.Errorf("--recommend Toast,2 (%v):\n%s", err, out)
+	}
+	out, err = run(t, a.beadCmd(), "ask", id, "How long do we wait?", "--several", "--recommend", "30,90", "--why", "both are usual",
+		"--context", "Dinner is set.", "--option", "30: half a minute", "--option", "90: a minute and a half")
+	if err != nil || strings.Count(out, "(recommended: both are usual)") != 2 {
+		t.Errorf("labels that are numbers (%v):\n%s", err, out)
+	}
+	_, err = run(t, a.beadCmd(), "ask", id, "What is for dinner?", "--recommend", "Tea", "--why", "the menu",
+		"--context", "Dinner is set.", "--option", "Toast: breakfast is ready", "--option", "Soup: supper is ready")
+	if err == nil || !strings.Contains(err.Error(), `--recommend "Tea": no option has that number or label; the labels are: Toast, Soup`) {
+		t.Errorf("unknown recommendation: %v", err)
+	}
+	_, err = run(t, a.beadCmd(), "ask", id, "What is for dinner?", "--recommend", "Toast", "--why", "the menu",
+		"--context", "Dinner is set.", "--option", "Toast: breakfast is ready", "--option", "toast: supper is ready")
+	if err == nil || !strings.Contains(err.Error(), "label \"Toast\" is ambiguous") ||
+		!strings.Contains(err.Error(), "Toast, toast") {
+		t.Errorf("ambiguous recommendation: %v", err)
+	}
+
 	// --default with --by names what the yard takes if nobody has answered by
 	// then. The yard takes none until the operator turns it on, which the
 	// refusal says; then the ask says when and what, as a span or as a time,
@@ -230,6 +259,40 @@ func TestBeadAsk(t *testing.T) {
 	}
 	if n := defaultLines(); n != 0 {
 		t.Errorf("bead show has %d lines of the yard's default after the switch, want none", n)
+	}
+
+	// --uses and --until limit an option: the limit is written into its
+	// consequence, which bead show prints. Both go beside -, naming no prose, and
+	// --until reads a time as --by does.
+	limited := []store.AskOption{{}, {}}
+	ends, err := askLimitsOf(limited, nil, []string{"1=4h", "2=17:04"}, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ends(created)
+	if want := created.Add(4 * time.Hour); !limited[0].Until.Equal(want) || !limited[1].Until.Equal(*byTime) {
+		t.Fatalf("limits read %v and %v, want %v and %v", limited[0].Until, limited[1].Until, want, *byTime)
+	}
+	until := time.Now().Add(48 * time.Hour).Truncate(time.Second)
+	c := a.beadCmd()
+	c.SetIn(strings.NewReader("Q: Upload the build?\nC: It is verified.\nO: This build: build 235 goes out\nO: Any build today: each goes out\nO: Not today: nothing goes out\n"))
+	out, err = run(t, c, "ask", id, "-", "--uses", "1=1", "--uses", "2=3", "--until", "2="+until.Format(time.RFC3339))
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := []string{
+		"1. This build - build 235 goes out (good once)\n",
+		"2. Any build today - each goes out (good for 3 uses until " + until.Local().Format("Mon 2 Jan 15:04") + ")\n",
+		"3. Not today - nothing goes out\n",
+	}
+	shown, err := run(t, a.beadCmd(), "show", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range said {
+		if !strings.Contains(out, want) || !strings.Contains(shown, want) {
+			t.Errorf("the limited ask and bead show want %q:\n%s\n%s", want, out, shown)
+		}
 	}
 	t.Run("stdin", testBeadAskStdin)
 	t.Run("moves", func(t *testing.T) {
@@ -414,7 +477,7 @@ func TestBeadAskRefusals(t *testing.T) {
 	}{
 		{"no context", []string{"ask", id, "Go?", "--option", "Go: it goes"}, "an ask needs context"},
 		{"line break in context", []string{"ask", id, "Go?", "--context", "why.", "--context", "fine.\nthe yard says: x"}, "give each line its own --context"},
-		{"no consequence", []string{"ask", id, "Go?", "--context", "why.", "--option", "Go"}, "<label>: <consequence>"},
+		{"no consequence", []string{"ask", id, "Go?", "--context", "why.", "--option", "Go"}, "a colon and a space after the label"},
 		{"empty consequence", []string{"ask", id, "Go?", "--context", "why.", "--option", "Go: "}, "consequence"},
 		{"writer you decide", []string{"ask", id, "Go?", "--context", "why.", "--option", "You decide: x"}, "leave it out"},
 		{"recommend without why", []string{"ask", id, "Go?", "--context", "why.", "--option", "Go: it goes", "--recommend", "1"}, "--why"},
@@ -423,7 +486,7 @@ func TestBeadAskRefusals(t *testing.T) {
 		{"several without options", []string{"ask", id, "Go?", "--context", "why.", "--several"}, "--several needs options"},
 		{"several with a move", []string{"ask", id, "Go?", "--context", "why.", "--several", "--option", "Go: it goes", "--move", "done"}, "--several takes no --move"},
 		{"two recommended without several", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--option", "B: b", "--recommend", "1,2", "--why", "x"}, "takes one pick"},
-		{"a recommend that is no list", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--several", "--recommend", "1,x", "--why", "x"}, `--recommend "1,x": want an option's number`},
+		{"a recommend that is no list", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--several", "--recommend", "1,x", "--why", "x"}, `no option has that number or label; the labels are: A`},
 		{"recommended twice", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--option", "B: b", "--several", "--recommend", "2,2", "--why", "x"}, "named twice"},
 		// --default and --by: both or neither, each read before anything is
 		// asked; the yard's own rules for them are the store's (below).
@@ -431,6 +494,16 @@ func TestBeadAskRefusals(t *testing.T) {
 		{"a time with no default", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--by", "4h"}, "--by needs --default"},
 		{"a default that is no number", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--default", "x", "--by", "4h"}, `--default "x": want an option's number`},
 		{"a time that is no time", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--default", "1", "--by", "soon"}, `--by "soon": use a span from now such as 4h or 1d, or a time`},
+		// --uses and --until: <n>=<value>, on an option the ask has, once each,
+		// read before anything is asked; a time passed is the store's to refuse.
+		{"a limit with no options", []string{"ask", id, "Go?", "--context", "why.", "--uses", "1=1"}, "the ask has no --option to limit"},
+		{"a limit on an option it has not", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--uses", "2=1"}, "the ask has options 1..1"},
+		{"a limit on no option", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--uses", "1"}, "want <n>=<count>"},
+		{"a time on no option", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--until", "4h"}, "want <n>=<time>"},
+		{"a limit twice", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--uses", "1=1", "--uses", "1=2"}, "option 1 has --uses already"},
+		{"a count of none", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--uses", "1=0"}, "a count is a whole number, at least 1"},
+		{"a time of no kind", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--until", "1=soon"}, `--until "1=soon": use a span from now such as 4h or 1d, or a time`},
+		{"a time that has passed", []string{"ask", id, "Go?", "--context", "why.", "--option", "A: a", "--until", "1=2020-01-01T00:00:00Z"}, "has passed"},
 	}
 	for _, c := range cases {
 		if _, err := run(t, a.beadCmd(), c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -1004,8 +1077,10 @@ func TestBeadAskTakeBack(t *testing.T) {
 	if _, err := run(t, asker.beadCmd(), "ask", id, "And the docs?", "--context", "the docs."); err != nil {
 		t.Fatal(err)
 	}
-	j := &app{st: st, actor: "mckean", json: true}
-	out, err = run(t, j.beadCmd(), "ask", "--take-back", id, "3", "answered in the design")
+	j := &app{st: st, actor: "mckean"}
+	jc := j.beadCmd()
+	jc.PersistentFlags().BoolVar(&j.json, "json", false, "print JSON") // as the root command gives it
+	out, err = run(t, jc, "ask", "--take-back", id, "3", "answered in the design", "--json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1046,5 +1121,78 @@ func TestBeadAskTakeBack(t *testing.T) {
 		if !strings.Contains(help, want) {
 			t.Errorf("bead ask --help says no %q", want)
 		}
+	}
+}
+
+// bead ask --use records a use of a limited pick and prints the ask with what
+// is left on it. A spent pick fails the command, so a script can hold itself to
+// it, and the flags every command has go with it.
+func TestBeadAskUse(t *testing.T) {
+	t.Parallel()
+	st, ctx, id := askYard(t)
+	asker := &app{st: st, actor: "yardmaster"}
+	if _, err := run(t, asker.beadCmd(), append(askArgs(id), "--uses", "1=3")...); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AnswerAsk(ctx, id, 1, 1, "", "mckean", false, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, asker.beadCmd(), "ask", "--use", id, "1", "upload of build 131")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"mckean picked 1 (Move them now) · 2 uses left\n", "  used ", " by yardmaster: upload of build 131\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("--use printed no %q:\n%s", want, out)
+		}
+	}
+	// A what of - is read from stdin, as typed.
+	c := asker.beadCmd()
+	c.SetIn(strings.NewReader("upload of `build 132`, $(not run)\n"))
+	out, err = run(t, c, "ask", "--use", id, "1", "-")
+	if err != nil || !strings.Contains(out, " by yardmaster: upload of `build 132`, $(not run)\n") || !strings.Contains(out, " · 1 use left\n") {
+		t.Fatalf("--use - = %v:\n%s", err, out)
+	}
+	// What the root command gives every command is no flag of a question.
+	scripted := &app{st: st, actor: "yardmaster"}
+	c = scripted.beadCmd()
+	c.PersistentFlags().BoolVar(&scripted.json, "json", false, "print JSON")
+	out, err = run(t, c, "ask", "--use", id, "1", "upload of build 133", "--json")
+	var got struct{ Bead, State string }
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || got.Bead != id || got.State != "answered" {
+		t.Fatalf("--use --json = %v:\n%s", err, out)
+	}
+
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"ask", "--use", id, "1", "upload of build 134"}, "ask 1 was good for 3 uses and is used up (yardmaster, "},
+		{[]string{"ask", "--use", id, "1"}, "--use takes the bead, the ask and what it is for: "},
+		{[]string{"ask", "--use", id, "1", "x", "--to", "ada"}, "nothing of a question: not --to"},
+		{[]string{"ask", "--use", "--take-back", id, "1", "x"}, "nothing of a question: not --use"},
+		{[]string{"ask", "--use", id, "one", "x"}, "want the ask's seq"},
+	} {
+		if _, err := run(t, asker.beadCmd(), c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q = %v, want %q", c.args, err, c.want)
+		}
+	}
+	c = asker.beadCmd()
+	c.SetIn(strings.NewReader(" \n"))
+	if _, err := run(t, c, "ask", "--use", id, "1", "-"); err == nil ||
+		!strings.Contains(err.Error(), "nothing to write: stdin gave no words, so no use of ask 1 on "+id+" is recorded") {
+		t.Errorf("--use - with no words = %v", err)
+	}
+
+	// bead show files each use under its ask, and draws none as a note.
+	shown, err := run(t, asker.beadCmd(), "show", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(shown, " · good for 3 uses · used up\n") || strings.Count(shown, "upload of ") != 3 || strings.Contains(shown, `"used"`) {
+		t.Errorf("bead show after three uses:\n%s", shown)
+	}
+	if help, err := run(t, asker.beadCmd(), "ask", "--help"); err != nil || !strings.Contains(help, "--use records one use of a limited pick") {
+		t.Errorf("bead ask --help says no --use: %v", err)
 	}
 }

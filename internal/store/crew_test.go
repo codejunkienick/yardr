@@ -255,6 +255,9 @@ func TestJournalCapsAndHandoff(t *testing.T) {
 
 	// So are the same words from the next session, which has the same tag
 	// (the line's): its start took the pending restart away.
+	if err := s.CrewStarting(ctx, "yardmaster", map[string]any{"agent": "yardmaster"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.CrewStarted(ctx, "yardmaster", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -421,17 +424,19 @@ func TestRecallMemoriesScopeSearchAndExpiry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	titles := func(query string) []string {
+	// titles is what a recall of query in scope lists, and how many it leaves
+	// out.
+	titles := func(scope, query string) ([]string, int) {
 		t.Helper()
-		ms, err := s.Recall(ctx, "crew:recall-test", query)
+		r, err := s.Recall(ctx, scope, query)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var got []string
-		for _, m := range ms {
+		for _, m := range r.Memories {
 			got = append(got, m.Title)
 		}
-		return got
+		return got, r.Omitted
 	}
 	for _, tc := range []struct {
 		query string
@@ -442,16 +447,16 @@ func TestRecallMemoriesScopeSearchAndExpiry(t *testing.T) {
 		{"timeout", []string{hook}},
 		{"cleanup 30", []string{notes, cleanup}},
 	} {
-		if got := titles(tc.query); !slices.Equal(got, tc.want) {
-			t.Errorf("recall %q = %q, want %q", tc.query, got, tc.want)
+		if got, omitted := titles("crew:recall-test", tc.query); !slices.Equal(got, tc.want) || omitted != 0 {
+			t.Errorf("recall %q = %q, %d omitted; want %q, none", tc.query, got, omitted, tc.want)
 		}
 	}
 
 	m, _ := s.Recall(ctx, "crew:yardmaster", "")
-	if len(m) != 3 { // own + two "all", not the builders' one
-		t.Fatalf("yardmaster sees %d memories: %+v", len(m), m)
+	if len(m.Memories) != 3 { // own + two "all", not the builders' one
+		t.Fatalf("yardmaster sees %d memories: %+v", len(m.Memories), m.Memories)
 	}
-	if m, _ = s.Recall(ctx, "crew:yardmaster", "FRIDAY"); len(m) != 1 || m[0].Title != "Deploy freeze" {
+	if m, _ = s.Recall(ctx, "crew:yardmaster", "FRIDAY"); len(m.Memories) != 1 || m.Memories[0].Title != "Deploy freeze" {
 		t.Fatalf("search = %+v", m)
 	}
 	ready, _ := s.Ready(ctx)
@@ -461,8 +466,40 @@ func TestRecallMemoriesScopeSearchAndExpiry(t *testing.T) {
 	if n, err := s.ExpireMemories(ctx); err != nil || n != 1 {
 		t.Fatalf("expired %d (%v)", n, err)
 	}
-	if m, _ = s.Recall(ctx, "", ""); len(m) != 6 {
-		t.Fatalf("after expiry %d live memories", len(m))
+	if m, _ = s.Recall(ctx, "", ""); len(m.Memories) != 6 {
+		t.Fatalf("after expiry %d live memories", len(m.Memories))
+	}
+
+	// A rare word and a common one: the entry that holds both leads, a
+	// title before a body, and the ones that only hold the common word are
+	// left out and counted. One word alone leaves out none.
+	const both, said, rare = "Morning mail goes first", "Standup", "Morning standup is at nine"
+	mail := []string{"Mail: reply in the thread", "Mail: quote the seq", "Mail: never forward", "Check the mail twice"}
+	entries := []store.NewMemory{
+		{Title: mail[0]}, {Title: mail[1]}, {Title: mail[2]}, {Title: mail[3]},
+		{Title: said, Body: "Each morning, read the mail first"}, {Title: both}, {Title: rare},
+	}
+	for i := range 6 { // enough others that "morning" is rare
+		entries = append(entries, store.NewMemory{Title: fmt.Sprintf("Unrelated %d", i)})
+	}
+	for _, m := range entries {
+		m.Scope = "crew:rank-test"
+		if _, err := s.Remember(ctx, m, "me"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		query   string
+		want    []string
+		omitted int
+	}{
+		{"morning mail", []string{both, said, rare}, len(mail)},
+		{"morning", []string{both, rare, said}, 0},
+		{"mail", append(slices.Clone(mail), both, said), 0},
+	} {
+		if got, omitted := titles("crew:rank-test", tc.query); !slices.Equal(got, tc.want) || omitted != tc.omitted {
+			t.Errorf("recall %q = %q, %d omitted; want %q, %d", tc.query, got, omitted, tc.want, tc.omitted)
+		}
 	}
 }
 
@@ -483,12 +520,12 @@ func TestPrimeMemoriesAreCapped(t *testing.T) {
 	// "memory", which every title holds (a word under three characters is
 	// left out of a query that has a longer one).
 	oldest, err := s.Recall(ctx, "crew:yardmaster", "00")
-	if err != nil || len(oldest) != 1 || oldest[0].Title != "memory 00" {
+	if err != nil || len(oldest.Memories) != 1 || oldest.Memories[0].Title != "memory 00" {
 		t.Fatalf("recall 00 = %+v, %v", oldest, err)
 	}
 	time.Sleep(2 * time.Millisecond) // a strictly later write
 	body := "rewritten"
-	if _, err := s.UpdateBead(ctx, oldest[0].ID, store.BeadPatch{Body: &body}, store.Expect{}, "me"); err != nil {
+	if _, err := s.UpdateBead(ctx, oldest.Memories[0].ID, store.BeadPatch{Body: &body}, store.Expect{}, "me"); err != nil {
 		t.Fatal(err)
 	}
 	p, err := s.CrewPrime(ctx, "yardmaster")
@@ -588,6 +625,17 @@ func TestRecallFindsJournalEntries(t *testing.T) {
 		}
 	}
 
+	write := func(format string, i int) {
+		t.Helper()
+		if _, err := s.Journal(ctx, "yardmaster", store.NoteJournal, fmt.Sprintf(format, i), "yardmaster"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Entries that say none of the words, so that what only a few hold is
+	// rare.
+	for i := range 10 {
+		write("standup %d", i)
+	}
 	// Several words find an entry that holds any of them, the one holding
 	// more first (the freeze entry has both, and the words side by side),
 	// and of equals the newest first: the clerk's before the older entry
@@ -597,36 +645,36 @@ func TestRecallFindsJournalEntries(t *testing.T) {
 		hits[2].Note.Text != "Deploys are frozen until Friday" {
 		t.Fatalf("deploy freeze = %+v", hits)
 	}
-	write := func(format string, i int) {
-		t.Helper()
-		if _, err := s.Journal(ctx, "yardmaster", store.NoteJournal, fmt.Sprintf(format, i), "yardmaster"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The three oldest hold both words, side by side; the rest, newer,
-	// hold one. The query does not match the journal entries above.
-	for i := 0; i < 3; i++ {
+
+	// More entries than a recall prints hold both words, and as many newer
+	// ones only the common one: those are left out and counted, and the cap
+	// is over what is left.
+	const n = store.RecallHits + 2
+	for i := range n {
 		write("recallcap sentinel %d", i)
 	}
-	for i := 0; i < store.RecallHits+2; i++ {
+	for i := range n {
 		write("recallcap %d", i)
 	}
-	r, err := s.RecallJournal(ctx, "", "recallcap sentinel")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, h := range r.Hits {
-		got = append(got, h.Note.Text)
-	}
-	if len(got) != store.RecallHits || r.Omitted != 5 {
-		t.Fatalf("recall = %d hits, %d omitted; want %d hits, 5 omitted: %q", len(got), r.Omitted, store.RecallHits, got)
-	}
-	if want := []string{"recallcap sentinel 2", "recallcap sentinel 1", "recallcap sentinel 0", "recallcap 21"}; !slices.Equal(got[:4], want) {
-		t.Fatalf("recall starts %q, want %q", got[:4], want)
-	}
-	if last := got[len(got)-1]; last != "recallcap 5" {
-		t.Fatalf("recall ends %q, want the newest of the one-word entries that fit: recallcap 5", last)
+	for _, tc := range []struct {
+		query         string
+		first, last   string
+		omitted, left int
+	}{
+		{"recallcap sentinel", "recallcap sentinel 21", "recallcap sentinel 2", 2, n},
+		// One word leaves none out: the newest, and the rest counted.
+		{"recallcap", "recallcap 21", "recallcap 2", 2*n - store.RecallHits, 0},
+		// No entry holds every word, so none is left out, and the rarer
+		// word leads: the clerk's entry, older than the sentinels.
+		{"sentinel paperwork", "Filed the deploy paperwork", "recallcap sentinel 3", 3, 0},
+	} {
+		r := recall("", tc.query)
+		if len(r.Hits) != store.RecallHits || r.Omitted != tc.omitted || r.Cut != tc.left ||
+			r.Hits[0].Note.Text != tc.first || r.Hits[len(r.Hits)-1].Note.Text != tc.last {
+			t.Errorf("recall %q = %d hits, %d omitted, %d cut, from %q to %q; want %d, %d, %d, from %q to %q",
+				tc.query, len(r.Hits), r.Omitted, r.Cut, r.Hits[0].Note.Text, r.Hits[len(r.Hits)-1].Note.Text,
+				store.RecallHits, tc.omitted, tc.left, tc.first, tc.last)
+		}
 	}
 }
 

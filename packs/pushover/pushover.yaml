@@ -23,3 +23,7 @@ notify:
   text: text
   link: link
   image: [pushover/notify, tell]                 # with a picture, the command sends it with the words instead
+needs:
+  - { program: jq }                              # pushover/notify runs it, with no install named: the machine's package manager has it
+  - { program: curl }
+  - { program: file }

@@ -104,6 +104,8 @@ recommend: The outcome is named recommend.
 why: The outcome is named why.
 move: The outcome is named move.
 accepts: The outcome is named accepts.
+records: The outcome is named records.
+labels: The outcome is named labels.
 options: The outcome is named options.
 `}
 	if tmpl, err = named.Ask(); err != nil {
@@ -117,7 +119,7 @@ options: The outcome is named options.
 	for _, o := range tmpl.Options {
 		outcomes = append(outcomes, o.Outcome)
 	}
-	if got := strings.Join(outcomes, " "); got != "done question kind context recommend why move accepts options" ||
+	if got := strings.Join(outcomes, " "); got != "done question kind context recommend why move accepts records labels options" ||
 		tmpl.Options[1].Consequence != "The bead parks in decide for a longer look." {
 		t.Errorf("options: outcomes %q, options %+v", got, tmpl.Options)
 	}
@@ -129,8 +131,14 @@ options: The outcome is named options.
 		tmpl.Options[0].Outcome != "accepted" || tmpl.Options[1].Outcome != "dropped" {
 		t.Fatalf("accepts: %+v, %v", tmpl, err)
 	}
-	if tmpl, err = choice.Ask(); err != nil || tmpl.Accepts != "" {
-		t.Errorf("a choice that says no accepts: has %q, %v", tmpl.Accepts, err)
+	if tmpl, err = choice.Ask(); err != nil || tmpl.Accepts != "" || tmpl.Records != "" || tmpl.Labels != "" {
+		t.Errorf("a choice that says no accepts: has %q, %q, %q, %v", tmpl.Accepts, tmpl.Records, tmpl.Labels, err)
+	}
+	// Beside accepts:, records: names the field the pick writes the head to
+	// and labels: the label the same write adds.
+	merge := &store.StageFile{Text: "## Ask\nkind: choice\nquestion: Merge it?\naccepts: merge\nrecords: merge_head\nlabels: merge-ok\ncontext:\n- Why.\nmerge: Go.\ndropped: No.\n"}
+	if tmpl, err = merge.Ask(); err != nil || tmpl.Accepts != "merge" || tmpl.Records != "merge_head" || tmpl.Labels != "merge-ok" || len(tmpl.Options) != 2 {
+		t.Fatalf("records and labels: %+v, %v", tmpl, err)
 	}
 
 	// No section is no template, not an error.
@@ -235,6 +243,11 @@ func TestAskTemplateMalformed(t *testing.T) {
 		{"accepts an outcome the ask does not offer", "## Ask\nkind: choice\nquestion: Q?\ncontext:\n- Why.\naccepts: accepted\ndone: Go.\n", "ask line 6: accepts accepted: the ask has no option of that name to accept with"},
 		{"input with accepts", "## Ask\nkind: input\nquestion: Q?\ncontext:\n- Why.\naccepts: done\n", "ask line 6: an input ask takes no 'accepts:': its answer is words, and it picks no outcome"},
 		{"check with accepts", "## Ask\nkind: check\nquestion: Done?\ncontext:\n- Why.\naccepts: done\n", "ask line 6: a check ask takes no 'accepts:': Done is its only option, and it shows no head"},
+		{"records twice", "## Ask\nkind: choice\nquestion: Q?\ncontext:\n- Why.\naccepts: done\nrecords: merge_head\nrecords: merge_head\ndone: Go.\n", "ask line 8: records \"merge_head\": want one of accepted_head, merge_head, once"},
+		{"records of another field", "## Ask\nkind: choice\nquestion: Q?\ncontext:\n- Why.\naccepts: done\nrecords: ci_head\ndone: Go.\n", "ask line 7: records \"ci_head\": want one of accepted_head, merge_head, once"},
+		{"labels of another label", "## Ask\nkind: choice\nquestion: Q?\ncontext:\n- Why.\naccepts: done\nlabels: fix-ok\ndone: Go.\n", "ask line 7: labels \"fix-ok\": want one of merge-ok, once"},
+		{"records without accepts", "## Ask\nkind: choice\nquestion: Q?\ncontext:\n- Why.\nrecords: merge_head\ndone: Go.\n", "ask line 6: records and labels go only beside 'accepts:': they say what its pick writes"},
+		{"labels on an input", "## Ask\nkind: input\nquestion: Q?\ncontext:\n- Why.\nlabels: merge-ok\n", "ask line 6: records and labels go only beside 'accepts:': they say what its pick writes"},
 		{"moves with accepts", "## Ask\nkind: moves\nquestion: Q?\ncontext:\n- Why.\naccepts: done\n", "ask line 6: a moves ask takes no 'accepts:': it shows no head, and its options are the stage's moves"},
 		{"options with a value", "## Ask\nkind: choice\nquestion: Q?\ncontext:\n- Why.\noptions: Go.\n", "ask line 6: options takes the '<outcome>: <consequence>' lines beneath it, not a value"},
 		{"options: with nothing beneath it", "## Ask\nkind: choice\nquestion: Q?\ncontext:\n- Why.\noptions:\n", "ask line 6: options needs at least one '<outcome>: <consequence>' line beneath it"},

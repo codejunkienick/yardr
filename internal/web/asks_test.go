@@ -49,6 +49,18 @@ func askOn(t *testing.T, f *fixture, id string, ask store.Ask) uint64 {
 	return seq
 }
 
+// askOf is the ask of the bead as the store gives it to mckean.
+func askOf(t *testing.T, f *fixture, id string, seq uint64) store.BeadAsk {
+	t.Helper()
+	v, err := f.st.Bead(context.Background(), id, "mckean")
+	must(t, err)
+	i := slices.IndexFunc(v.Asks, func(a store.BeadAsk) bool { return a.Ask == seq })
+	if i < 0 {
+		t.Fatalf("bead %s has no ask %d: %+v", id, seq, v.Asks)
+	}
+	return v.Asks[i]
+}
+
 // What the ask card draws of its controls and its options (templates/ask.html),
 // as a page says them: the buttons of its answer row (declineButton is
 // approve_test.go's), the radio of an option with the label that is its row
@@ -1066,26 +1078,38 @@ func TestHomeNeedsRunAskForgedQuestion(t *testing.T) {
 	if !strings.Contains(s, `<h2 class="wv-ask__q">`+want+`</h2>`) {
 		t.Errorf("the card lacks the folded question")
 	}
-	// The run card reads as on its bead's page: the sentence naming its
-	// yard, the command whole, and the take-back with who may run it.
+	// A view that does not act is no operator, so its card keeps the command
+	// (peer allow is not held) and leaves out the take-back; the operator's
+	// view keeps the take-back too, and /line's card matches home's.
 	command := "yardr peer allow airy --mail-limit 300"
+	backLine := `Back: <code>yardr peer allow airy --mail-limit 30</code> (anyone can take it back). `
+	approveLine := `Approve it with <code>yardr bead answer ` + b.ID + ` ` + strconv.FormatUint(seq, 10) + ` --approve</code>`
 	for _, want := range []string{
 		`<p class="wv-ask__says">yardmaster says:</p>`,
 		`<p class="wv-ask__text">in depot, when you approve, the yard runs this as mckean, and nothing else:</p>`,
 		`<pre class="wv-text wv-file">` + command + `</pre>`,
-		`Back: <code>yardr peer allow airy --mail-limit 30</code> (anyone can take it back). Approve it with <code>yardr bead answer ` + b.ID + ` ` + strconv.FormatUint(seq, 10) + ` --approve</code>`,
+		approveLine,
 	} {
 		if !strings.Contains(s, want) {
-			t.Errorf("the card lacks %q", want)
+			t.Errorf("the read-only card lacks %q", want)
 		}
+	}
+	if strings.Contains(s, "Back:") {
+		t.Errorf("the read-only card shows Back: %s", s)
 	}
 	if strings.Contains(s, "to approve:") {
 		t.Error("the card keeps the old to-approve note")
 	}
-	// The card names the take-back as the bead's page does, and /line's is
-	// the same card.
 	if line := oneCard(t, f.get("/line").body); sameWhole(line) != sameWhole(s) {
 		t.Errorf("/line's card is not home's:\n%s\n%s", line, s)
+	}
+	op := f.as(t, "mckean")
+	opCard := oneCard(t, op.get("/").body)
+	if !strings.Contains(opCard, backLine+approveLine) {
+		t.Errorf("the operator's card lacks %q:\n%s", backLine+approveLine, opCard)
+	}
+	if line := oneCard(t, op.get("/line").body); sameWhole(line) != sameWhole(opCard) {
+		t.Errorf("the operator's /line card is not home's:\n%s\n%s", line, opCard)
 	}
 }
 
@@ -1151,30 +1175,39 @@ func TestHomeNeedsASecretAsk(t *testing.T) {
 // A code card shows the code the yard holds in memory for it, large and
 // selectable under the question, to its operator on the overview and on its
 // bead's page, each answered never to be stored; once the yard holds it no
-// more, both show the refusal in its place, and never the code.
+// more, both show the refusal in its place, and never the code. A card the
+// operator put aside stands as long as its login waits on it, so its own page
+// and its bead's show the code too, and the overview lists it as a row with none.
 func TestCodeCardShowsTheHeldCode(t *testing.T) {
 	t.Parallel()
-	const code = "ABCD-1234"
+	const code, asideCode = "ABCD-1234", "WXYZ-9876"
 	f, _ := talkFixture(t, "mckean")
 	ctx := context.Background()
 	must(t, f.st.PutDepot(ctx, store.Depot{Name: "home", Base: "origin/main"}, "me"))
 	must(t, f.st.SetSetting(ctx, "operator", "mckean", "me"))
-	b := askBead(t, f, "the sign-in", "new")
-	seq, err := f.st.AddAsk(ctx, b.ID, store.Ask{Question: "Sign in to Codex and type the code this card shows", To: "mckean",
-		Context:   []string{"Sign in on this page: https://auth.openai.com/codex/device"},
-		Options:   []store.AskOption{{Label: "Done", Consequence: "the login goes on by itself once you have typed it"}},
-		ShowsCode: true}, "yard")
-	must(t, err)
-	held, forget := context.WithCancel(ctx)
-	shown := make(chan error, 1)
-	go func() { shown <- f.st.ShowLoginCode(held, b.ID, seq, code) }()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
-		if _, err := f.st.LoginCode(ctx, b.ID, seq, "mckean"); err == nil {
-			break
-		} else if time.Now().After(deadline) {
-			t.Fatalf("the code was never held: %v", err)
+	// signIn is a bead with the yard's code card on it, whose login holds
+	// secret for the card, as the daemon's lead does, until forget is called.
+	signIn := func(title, secret string) (*store.Bead, uint64, func()) {
+		t.Helper()
+		b := askBead(t, f, title, "new")
+		seq, err := f.st.AddAsk(ctx, b.ID, store.Ask{Question: "Sign in to Codex and type the code this card shows", To: "mckean",
+			Context:   []string{"Sign in on this page: https://auth.openai.com/codex/device"},
+			Options:   []store.AskOption{{Label: "Done", Consequence: "the login goes on by itself once you have typed it"}},
+			ShowsCode: true}, "yard")
+		must(t, err)
+		held, stop := context.WithCancel(ctx)
+		shown := make(chan error, 1)
+		go func() { shown <- f.st.ShowLoginCode(held, b.ID, seq, secret) }()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+			if _, err := f.st.LoginCode(ctx, b.ID, seq, "mckean"); err == nil {
+				break
+			} else if time.Now().After(deadline) {
+				t.Fatalf("the code was never held: %v", err)
+			}
 		}
+		return b, seq, func() { stop(); <-shown }
 	}
+	b, _, forget := signIn("the sign-in", code)
 	const gone = "This code is gone: the login it was for has ended."
 	pages := func() map[string]resp {
 		return map[string]resp{"the overview": f.get("/"), "the bead's page": f.get("/beads/" + b.ID)}
@@ -1197,10 +1230,41 @@ func TestCodeCardShowsTheHeldCode(t *testing.T) {
 		}
 	}
 	forget()
-	<-shown
 	for name, r := range pages() {
 		if strings.Contains(r.body, code) || !strings.Contains(r.body, `<p class="wv-ask__text">`+gone+`</p>`) {
 			t.Errorf("%s once the code is gone: %s", name, r.body)
+		}
+	}
+
+	// The card put aside has a bead of its own, so its pages hold no other
+	// card's refusal line.
+	asideBead, asideSeq, forgetAside := signIn("the sign-in put aside", asideCode)
+	must(t, f.st.AddAnswer(ctx, asideBead.ID, store.Answer{Ask: asideSeq, Later: true}, "mckean"))
+	asidePages := map[string]string{
+		"its own page":    "/beads/" + asideBead.ID + "/asks/" + strconv.FormatUint(asideSeq, 10),
+		"its bead's page": "/beads/" + asideBead.ID,
+	}
+	for name, target := range asidePages {
+		r := f.get(target)
+		if !strings.Contains(r.body, `<p class="wv-ask__code">`+asideCode+`</p>`) || !strings.Contains(r.body, "Put aside until ") || strings.Contains(r.body, gone) {
+			t.Errorf("%s does not show the code of the card put aside: %s", name, r.body)
+		}
+		if got := r.header.Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s is answered with Cache-Control %q, want no-store", name, got)
+		}
+		if r := stranger.get(target); strings.Contains(r.body, asideCode) {
+			t.Errorf("%s shows the code of the card put aside to a browser without the view's cookie: %s", name, r.body)
+		}
+	}
+	// The overview lists the card as a row, which opens its page, and draws no card.
+	overview := f.get("/")
+	if put := section2(t, listSections(t, overview.body), "Put aside"); len(put.rows) != 1 || put.rows[0].href != asidePages["its own page"] || strings.Contains(overview.body, asideCode) {
+		t.Errorf("the overview lists the card put aside as %+v, want its one row, and no code on the page: %s", put.rows, overview.body)
+	}
+	forgetAside()
+	for name, target := range asidePages {
+		if r := f.get(target); strings.Contains(r.body, asideCode) || !strings.Contains(r.body, `<p class="wv-ask__text">`+gone+`</p>`) {
+			t.Errorf("%s of the card put aside once the code is gone: %s", name, r.body)
 		}
 	}
 }
@@ -1506,10 +1570,71 @@ func TestAskPage(t *testing.T) {
 			t.Errorf("the open card's page carries %q:\n%s", not, r.body)
 		}
 	}
+	// A limit on a pick is part of what picking the option does, so the card
+	// draws it in the consequence.
+	limited := askBead(t, f, "a limited yes", "new")
+	once := pickAsk()
+	once.Options[0].Uses = 1
+	onceSeq := askOn(t, f, limited.ID, once)
+	want := pickRow(limited.ID, onceSeq, 1, "Move them now", "all links point at the new source tonight (good once)", "the test passed", true)
+	if body := acting.get(fmt.Sprintf("/beads/%s/asks/%d", limited.ID, onceSeq)).body; !strings.Contains(body, want) {
+		t.Errorf("the card of a limited ask lacks %q:\n%s", want, body)
+	}
+	// Picked and used, its bead's page says what is left with a line a use, and
+	// draws no use as a note of its own.
+	must(t, f.st.AnswerAsk(ctx, limited.ID, onceSeq, 1, "", "mckean", false, nil, 0))
+	must(t, f.st.UseAsk(ctx, limited.ID, onceSeq, "move the first half", "yardmaster"))
+	if body := acting.get("/beads/" + limited.ID).body; !strings.Contains(body, "good once · used up") ||
+		!strings.Contains(body, "by yardmaster: move the first half") || strings.Count(body, "move the first half") != 1 {
+		t.Errorf("the page of a bead with a used pick:\n%s", body)
+	}
+
 	// The card's form, as its page draws it, answers the ask.
 	form := url.Values{"rev": {revOf(t, acting, b.ID)}, "ask": {strconv.FormatUint(seq, 10)}, "option": {"1"}}
 	if r := acting.postForm("/beads/"+b.ID, form, "Origin", acting.ts.URL); r.status != http.StatusSeeOther {
 		t.Fatalf("the card's answer: %d:\n%s", r.status, r.body)
+	}
+
+	// An ask the person put aside is still theirs to answer until it comes
+	// back: its address draws it as the open card does, with the line that says
+	// when and every button kept, its bead's page draws it too, and a pick
+	// posted from it is taken. Another's, put aside, stays words to read.
+	// Each is put aside once both are asked: the asker's next note on the bead
+	// brings an ask put aside back.
+	aside, theirAside := askOn(t, f, b.ID, pickAsk()), askOn(t, f, b.ID, other)
+	must(t, f.st.AddAnswer(ctx, b.ID, store.Answer{Ask: aside, Later: true}, "mckean"))
+	must(t, f.st.AddAnswer(ctx, b.ID, store.Answer{Ask: theirAside, Later: true}, "jo"))
+	back := *askOf(t, f, b.ID, aside).ReturnAt
+	asideAddr := fmt.Sprintf("/beads/%s/asks/%d", b.ID, aside)
+	r = acting.get(asideAddr)
+	if r.status != http.StatusOK {
+		t.Fatalf("GET %s: %d:\n%s", asideAddr, r.status, r.body)
+	}
+	for _, want := range []string{
+		`<p class="wv-ask__later">Put aside until ` + store.Clock(back, time.Now()) + `</p>`,
+		`<form class="wv-ask__form" method="post" action="/beads/` + b.ID + `">`,
+		pickRow(b.ID, aside, 1, "Move them now", "all links point at the new source tonight", "the test passed", true),
+		answerButton("Answer: 1 · Move them now"), putAsideButton, declineButton,
+	} {
+		if !strings.Contains(r.body, want) {
+			t.Errorf("the card put aside lacks %q:\n%s", want, r.body)
+		}
+	}
+	// On its bead's page it stands as the one card, the other user's not drawn.
+	if card := oneCard(t, acting.get("/beads/"+b.ID).body); !strings.Contains(card, `Put aside until `) ||
+		!strings.Contains(card, `name="ask" value="`+strconv.FormatUint(aside, 10)+`"`) {
+		t.Errorf("the bead's page draws %s for the card put aside", card)
+	}
+	form = url.Values{"rev": {revOf(t, acting, b.ID)}, "ask": {strconv.FormatUint(aside, 10)}, "option": {"1"}}
+	if r := acting.postForm("/beads/"+b.ID, form, "Origin", acting.ts.URL); r.status != http.StatusSeeOther {
+		t.Fatalf("the answer from the card put aside: %d:\n%s", r.status, r.body)
+	}
+	if got := askOf(t, f, b.ID, aside); got.State != "answered" || got.Option != 1 {
+		t.Errorf("the card put aside is %+v after the pick, want answered with option 1", got)
+	}
+	r = acting.get(fmt.Sprintf("/beads/%s/asks/%d", b.ID, theirAside))
+	if !strings.Contains(r.body, fmt.Sprintf("ask %d · put aside until ", theirAside)) || strings.Contains(r.body, "<form") || strings.Contains(r.body, "Put aside until ") {
+		t.Errorf("another's card put aside is not read-only words:\n%s", r.body)
 	}
 
 	// Decided, the address reads the ask as words, for the viewer and for a
@@ -1732,5 +1857,259 @@ func testAskCardFiles(t *testing.T) {
 	gcard := squash(oneCard(t, acting.get("/beads/"+gb.ID).body))
 	if strings.Contains(gcard, "wv-ask__txt") || !strings.Contains(labelOf(gcard, 1), link(lost, "lost.txt")) || !strings.Contains(gcard, `type="radio" name="option"`) {
 		t.Errorf("a text the yard cannot read is not a link on a card that answers:\n%s", gcard)
+	}
+}
+
+// A viewer who is no operator is told on the web exactly what their device is
+// told about a run ask (rpc.MemberAsk / rpc.WithoutRunWords): a general card's
+// command, sentences, weight particulars and carried result are held back on
+// every page that draws an ask; a held command (settings set) keeps its
+// question and help line without its value, sentences or result; an unheld
+// command (peer allow) keeps its question and command without its Does, Back or
+// result. The operator reads all of it as before.
+func TestMemberRunAskMatchesDeviceCut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := askFixture(t)
+	_, key, err := ed25519.GenerateKey(nil)
+	must(t, err)
+	_, err = f.st.AddPeer(ctx, store.Peer{Name: "airy", Key: store.Public(key), Calls: "yardr"}, "mckean")
+	must(t, err)
+	_, err = f.st.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "herdr", Config: map[string]any{"kind": "claude"}}, "mckean")
+	must(t, err)
+	_, err = f.st.AddUser(ctx, "bob", "mckean")
+	must(t, err)
+	// Temporarily make bob an operator so a general card can be filed to him,
+	// then drop his role to mirror an ex-operator who still has an open run
+	// card in his own queue on the overview, waits list and bead page.
+	_, err = f.st.SetUser(ctx, "bob", map[string]string{"role": store.RoleOperator}, "mckean")
+	must(t, err)
+	openBob := askBead(t, f, "open general for bob", "new")
+	openBobSeq := askOn(t, f, openBob.ID, store.Ask{
+		Question: "Check bob's general card?", To: "bob",
+		Context: []string{"Needed to inspect the yard."},
+		Run:     &store.AskRun{General: []string{"bead", "list", "BOB-OPEN-SECRET"}},
+	})
+	_, err = f.st.SetUser(ctx, "bob", map[string]string{"role": store.RoleMember}, "mckean")
+	must(t, err)
+
+	// Open general card addressed to the operator: checked on overview and
+	// waits list for both the operator and a read-only (non-operator) viewer.
+	openOp := askBead(t, f, "open general for operator", "new")
+	openOpSeq := askOn(t, f, openOp.ID, store.Ask{
+		Question: "Check operator's general card?", To: "mckean",
+		Context: []string{"Needed to inspect the yard."},
+		Run:     &store.AskRun{General: []string{"bead", "list", "OP-OPEN-SECRET"}},
+	})
+
+	// Approved and carried general card (the finder's reproduction).
+	gen := askBead(t, f, "approved general card", "new")
+	genSeq := askOn(t, f, gen.ID, store.Ask{
+		Question: "Run the general list?", To: "mckean",
+		Context: []string{"Needs the list output."},
+		Run:     &store.AskRun{General: []string{"bead", "list", "SECRETWORD"}},
+	})
+	_, err = f.st.ApproveAsk(ctx, gen.ID, genSeq, "mckean", true, nil, 0)
+	must(t, err)
+	claimed, err := f.own.ClaimCarry(ctx, "boot-test", time.Now())
+	if err != nil || claimed == nil || claimed.Ask != genSeq {
+		t.Fatalf("ClaimCarry = %+v, %v", claimed, err)
+	}
+	must(t, f.own.CompleteCarry(ctx, gen.ID, genSeq, "boot-test", "TOPSECRET-OUTPUT"))
+
+	op := f.as(t, "mckean")
+	bob := f.as(t, "bob")
+
+	// 1. Open general card on overview card, waits list, bead page and ask page.
+	for _, path := range []string{
+		"/",
+		"/line",
+		"/beads/" + openBob.ID,
+		fmt.Sprintf("/beads/%s/asks/%d", openBob.ID, openBobSeq),
+	} {
+		body := bob.get(path).body
+		if !strings.Contains(body, "Check bob&#39;s general card?") {
+			t.Errorf("bob %s lacks the card's question", path)
+		}
+		if strings.Contains(body, "BOB-OPEN-SECRET") {
+			t.Errorf("bob %s leaks held general command", path)
+		}
+	}
+	// The read-only view reads the operator's open asks and is no operator.
+	for _, path := range []string{"/", "/line", "/beads/" + openOp.ID} {
+		if body := f.get(path).body; strings.Contains(body, "OP-OPEN-SECRET") {
+			t.Errorf("read-only %s leaks held general command", path)
+		}
+		if body := op.get(path).body; !strings.Contains(body, "OP-OPEN-SECRET") {
+			t.Errorf("operator %s lacks general command", path)
+		}
+	}
+	if body := op.get(fmt.Sprintf("/beads/%s/asks/%d", openOp.ID, openOpSeq)).body; !strings.Contains(body, "OP-OPEN-SECRET") {
+		t.Errorf("operator ask page lacks general command")
+	}
+
+	// 2. Approved and carried general card: bead page (HTML & JSON), ask page,
+	// overview/feed, waits list and history.
+	for _, req := range []struct {
+		name string
+		path string
+		hdrs []string
+		both bool // operator's response must contain both SECRETWORD and TOPSECRET-OUTPUT
+	}{
+		{"bead HTML", "/beads/" + gen.ID, nil, true},
+		{"bead JSON", "/beads/" + gen.ID, []string{"Accept", "application/json"}, true},
+		{"ask page", fmt.Sprintf("/beads/%s/asks/%d", gen.ID, genSeq), nil, true},
+		{"overview", "/", nil, false},
+		{"feed all", "/?all=1", nil, false},
+		{"feed JSON", "/?all=1", []string{"Accept", "application/json"}, false},
+		{"waits list", "/line", nil, false},
+	} {
+		bobBody := bob.get(req.path, req.hdrs...).body
+		for _, secret := range []string{"SECRETWORD", "TOPSECRET-OUTPUT"} {
+			if strings.Contains(bobBody, secret) {
+				t.Errorf("bob %s leaks %q", req.name, secret)
+			}
+		}
+		if req.both {
+			opBody := op.get(req.path, req.hdrs...).body
+			for _, want := range []string{"SECRETWORD", "TOPSECRET-OUTPUT"} {
+				if !strings.Contains(opBody, want) {
+					t.Errorf("operator %s lacks %q", req.name, want)
+				}
+			}
+		}
+	}
+	// History directly (used by both /beads/<id> and yardr bead history).
+	bobHist, err := web.History(ctx, f.st, gen.ID, "bob")
+	must(t, err)
+	for _, ch := range bobHist {
+		for _, secret := range []string{"SECRETWORD", "TOPSECRET-OUTPUT"} {
+			if strings.Contains(ch.Note, secret) {
+				t.Errorf("bob history leaks %q in %q", secret, ch.Note)
+			}
+		}
+	}
+	opHist, err := web.History(ctx, f.st, gen.ID, "mckean")
+	must(t, err)
+	var opHistText strings.Builder
+	for _, ch := range opHist {
+		opHistText.WriteString(ch.Note)
+		opHistText.WriteByte('\n')
+	}
+	if !strings.Contains(opHistText.String(), "SECRETWORD") {
+		t.Errorf("operator history lacks SECRETWORD:\n%s", opHistText.String())
+	}
+
+	// Live SSE stream: a newly filed general card leaks neither its command
+	// nor its carried output on bob's stream.
+	head, err := f.st.Head(ctx)
+	must(t, err)
+	bobStream := bob.stream(t, fmt.Sprintf("/events?after=%d&format=html", head))
+	streamBead := askBead(t, f, "stream general card", "new")
+	streamSeq := askOn(t, f, streamBead.ID, store.Ask{
+		Question: "Stream general?", To: "mckean",
+		Context: []string{"Stream check."},
+		Run:     &store.AskRun{General: []string{"bead", "list", "STREAM-SECRET"}},
+	})
+	_, err = f.st.ApproveAsk(ctx, streamBead.ID, streamSeq, "mckean", true, nil, 0)
+	must(t, err)
+	claimed2, err := f.own.ClaimCarry(ctx, "boot-stream", time.Now())
+	if err != nil || claimed2 == nil || claimed2.Ask != streamSeq {
+		t.Fatalf("ClaimCarry stream = %+v, %v", claimed2, err)
+	}
+	must(t, f.own.CompleteCarry(ctx, streamBead.ID, streamSeq, "boot-stream", "STREAM-OUTPUT"))
+	endHead, err := f.st.Head(ctx)
+	must(t, err)
+	for {
+		fr := bobStream.next(t)
+		for _, secret := range []string{"STREAM-SECRET", "STREAM-OUTPUT"} {
+			if strings.Contains(fr.data, secret) {
+				t.Errorf("bob SSE frame %d leaks %q: %s", fr.id, secret, fr.data)
+			}
+		}
+		if fr.id >= endHead {
+			break
+		}
+	}
+
+	// 3. A settings set card (argv held by store.RunArgvHeld, as on devices):
+	// bob sees its question and help line, and none of its value, Does or result;
+	// the operator sees all of them.
+	setBead := askBead(t, f, "settings set card", "new")
+	setSeq := askOn(t, f, setBead.ID, store.Ask{
+		Question: "Describe the yard?", To: "mckean",
+		Context: []string{"Set the description."},
+		Run:     &store.AskRun{Argv: []string{"settings", "set", "yard_description", "SECRET-SETTING-VALUE"}},
+	})
+	setAsk := askOf(t, f, setBead.ID, setSeq)
+	if len(setAsk.Run.Does) == 0 {
+		t.Fatalf("settings set card has no Does sentences: %+v", setAsk.Run)
+	}
+	setDoes := setAsk.Run.Does[0]
+	bobOpenSet := bob.get("/beads/" + setBead.ID).body
+	if !strings.Contains(bobOpenSet, "Describe the yard?") || !strings.Contains(bobOpenSet, setAsk.Run.Description) {
+		t.Errorf("bob open settings set page lacks question or help line")
+	}
+	for _, secret := range []string{"SECRET-SETTING-VALUE", setDoes} {
+		if strings.Contains(bobOpenSet, secret) {
+			t.Errorf("bob open settings set page leaks %q", secret)
+		}
+	}
+	approvedSet, err := f.st.ApproveAsk(ctx, setBead.ID, setSeq, "mckean", false, nil, 0)
+	must(t, err)
+	bobDoneSet := bob.get("/beads/" + setBead.ID).body
+	for _, secret := range []string{"SECRET-SETTING-VALUE", approvedSet.Result} {
+		if secret != "" && strings.Contains(bobDoneSet, secret) {
+			t.Errorf("bob approved settings set page leaks %q", secret)
+		}
+	}
+	opDoneSet := op.get("/beads/" + setBead.ID).body
+	for _, want := range []string{"SECRET-SETTING-VALUE", approvedSet.Result} {
+		if want != "" && !strings.Contains(opDoneSet, want) {
+			t.Errorf("operator approved settings set page lacks %q", want)
+		}
+	}
+
+	// 4. An unheld run card (peer allow): bob sees its question and command,
+	// as the device does, and not its Does sentences, Back or result.
+	allowBead := askBead(t, f, "unheld peer allow card", "new")
+	allowSeq := askOn(t, f, allowBead.ID, store.Ask{
+		Question: "Raise airy's mail limit?", To: "mckean",
+		Context: []string{"More mail is crossing the link."},
+		Run:     &store.AskRun{Argv: []string{"peer", "allow", "airy", "--mail-limit", "45"}},
+	})
+	allowAsk := askOf(t, f, allowBead.ID, allowSeq)
+	if len(allowAsk.Run.Does) == 0 || allowAsk.Run.Back == "" {
+		t.Fatalf("peer allow card lacks Does or Back: %+v", allowAsk.Run)
+	}
+	bobOpenAllow := bob.get("/beads/" + allowBead.ID).body
+	for _, want := range []string{"Raise airy&#39;s mail limit?", "yardr peer allow airy --mail-limit 45"} {
+		if !strings.Contains(bobOpenAllow, want) {
+			t.Errorf("bob open peer allow page lacks %q", want)
+		}
+	}
+	for _, held := range []string{allowAsk.Run.Does[0], allowAsk.Run.Back} {
+		if strings.Contains(bobOpenAllow, held) {
+			t.Errorf("bob open peer allow page leaks %q", held)
+		}
+	}
+	approvedAllow, err := f.st.ApproveAsk(ctx, allowBead.ID, allowSeq, "mckean", true, nil, 0)
+	must(t, err)
+	bobDoneAllow := bob.get("/beads/" + allowBead.ID).body
+	for _, want := range []string{"Raise airy&#39;s mail limit?", "yardr peer allow airy --mail-limit 45"} {
+		if !strings.Contains(bobDoneAllow, want) {
+			t.Errorf("bob approved peer allow page lacks %q", want)
+		}
+	}
+	for _, held := range []string{approvedAllow.Result, allowAsk.Run.Back} {
+		if held != "" && strings.Contains(bobDoneAllow, held) {
+			t.Errorf("bob approved peer allow page leaks %q", held)
+		}
+	}
+	opDoneAllow := op.get("/beads/" + allowBead.ID).body
+	for _, want := range []string{"yardr peer allow airy --mail-limit 45", approvedAllow.Result, allowAsk.Run.Back} {
+		if want != "" && !strings.Contains(opDoneAllow, want) {
+			t.Errorf("operator approved peer allow page lacks %q", want)
+		}
 	}
 }

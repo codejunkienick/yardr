@@ -59,6 +59,9 @@ type AskOption struct {
 	Label       string   `json:"label"`
 	Consequence string   `json:"consequence"`
 	File        *BlobRef `json:"file,omitempty"` // a picture or text to pick between (askfiles.go)
+	// Uses and Until limit how far a pick of the option goes (asklimits.go).
+	Uses  int       `json:"uses,omitempty"`
+	Until time.Time `json:"until,omitzero"`
 }
 
 // Ask is the JSON of a note of kind ask: one question as data.
@@ -159,7 +162,7 @@ type Ask struct {
 
 // Answer is the JSON of a note of kind answer: what one person did with one
 // ask. Exactly one of a pick (Option), words alone (Words with none of the
-// rest), Later, Decline, Given, Ran and TakeBack is set.
+// rest), Later, Decline, Given, Ran, TakeBack and Used is set.
 type Answer struct {
 	// Ask is the ask note's seq.
 	Ask uint64 `json:"ask"`
@@ -180,6 +183,8 @@ type Answer struct {
 	// TakeBack ends the ask as asked no more: the note's author is the asker
 	// or the operator, never the person asked. Only TakeBackAsk writes it.
 	TakeBack bool `json:"take_back,omitempty"`
+	// Used is what the asker was about to do on a limited pick. Only UseAsk writes it.
+	Used string `json:"used,omitempty"`
 	// Delivered are the hook events a mapping pick released, which the yard writes.
 	Delivered []uint64 `json:"delivered,omitempty"`
 	Default   bool     `json:"default,omitempty"` // the yard took the ask's default (askdefault.go)
@@ -729,9 +734,9 @@ func (s *Store) recordAnswer(ctx context.Context, id string, ans Answer, actor s
 		return s.answerForeign(ctx, bead, peer, ans, actor)
 	}
 	// What an answer that moves the bead resolves its outcome and the next
-	// stage's template through, read before the write: git and disk never
-	// run inside one. An answer that moves nothing wants none of it, so a
-	// failure to read refuses only the move, with its reason.
+	// stage's template through, and its branch's tip, read before the write:
+	// git and disk never run inside one. An answer that moves nothing wants
+	// none of it, so a failure to read refuses only the move, with its reason.
 	pre, err := s.GetBead(ctx, id)
 	if err != nil {
 		return err
@@ -741,6 +746,7 @@ func (s *Store) recordAnswer(ctx context.Context, id string, ans Answer, actor s
 	}
 	repo, repoErr := s.repoFor(ctx, pre.Depot, pre.Type, PinnedFlow(pre))
 	home, homeErr := s.stageHomeBefore(pre, repo)
+	tip := s.branchTip(ctx, id)
 	return s.writeVia(ctx, func(w *wtx) error {
 		resolved, err := paneAuthor(w.Tx, callerOf(ctx), actor)
 		if err != nil {
@@ -814,11 +820,10 @@ func (s *Store) recordAnswer(ctx context.Context, id string, ans Answer, actor s
 				return err
 			}
 		}
-		// A pick or words that fire an outcome move the bead in the same
-		// write, through Done's path, and one that fires an advance through
-		// Advance's; the answer's words stay on the answer note, so the move
-		// carries no separate note. Nobody's to refuse: the answer's writer
-		// was checked as a decider above.
+		// A pick or words that fire an outcome move the bead in the same write,
+		// through Done's path, and an advance through Advance's; the answer's
+		// words stay on its note, so the move carries no separate note. Nobody's
+		// to refuse: the answer's writer was checked as a decider above.
 		if move != "" {
 			// The yard's own read failing under the move, not a refusal
 			// of the answer: marked, so a device that is no operator's
@@ -829,7 +834,7 @@ func (s *Store) recordAnswer(ctx context.Context, id string, ans Answer, actor s
 			if homeErr != nil {
 				return &OperationalError{Err: homeErr}
 			}
-			if _, err := w.move(row.UUID, actor, repo, home, nil, w.stagePickOf(row, ans.Ask, move)); err != nil {
+			if _, err := w.move(row.UUID, actor, repo, home, nil, w.stagePickOf(row, ans.Ask, move, tip)); err != nil {
 				return err
 			}
 		}
@@ -843,7 +848,7 @@ func (s *Store) recordAnswer(ctx context.Context, id string, ans Answer, actor s
 // yard alone records is refused from a caller, as it would say what did not
 // happen: Given is GiveSecret's ("gave" of a value no file holds), Ran
 // ApproveAsk's, Delivered a mapping pick's, Default the yard's pass's (FireTimers),
-// and TakeBack TakeBackAsk's, which asks who takes it back.
+// and TakeBack TakeBackAsk's, which asks who takes it back, as Used is UseAsk's.
 func answerShape(id string, ans *Answer) error {
 	ans.Words = strings.TrimSpace(ans.Words)
 	if ans.TakeBack {
@@ -857,6 +862,9 @@ func answerShape(id string, ans *Answer) error {
 	}
 	if len(ans.Delivered) > 0 {
 		return fmt.Errorf("answer %d: released deliveries are recorded by the yard alone", ans.Ask)
+	}
+	if ans.Used != "" {
+		return fmt.Errorf("answer %d: a use is recorded by whoever asked the ask, with yardr bead ask --use %s %d - with what it is for on stdin", ans.Ask, id, ans.Ask)
 	}
 	if ans.Ask == 0 {
 		return fmt.Errorf("an answer needs the ask: yardr bead answer %s <ask> <n> [words]", id)
@@ -888,8 +896,8 @@ func answerShape(id string, ans *Answer) error {
 // refusal it answers what the other yard is told of one that came from
 // there: RefusedNoSuchAsk for an ask that is none, RefusedAskDeclined,
 // RefusedAskAnswered and RefusedAskTakenBack for one that takes no further
-// answer, RefusedNotAsk for a decline without its words, "" for an answer
-// that does not fit the ask.
+// answer, RefusedNotAsk for a decline without its words, RefusedOptionEnded
+// for a late pick, "" for an answer that does not fit the ask.
 func answerable(id string, notes []Note, ans Answer, at time.Time, actor string, mayAnswer func(to string) error) (string, error) {
 	var askNote *Note
 	for i := range notes {
@@ -973,7 +981,7 @@ func answerable(id string, notes []Note, ans Answer, at time.Time, actor string,
 	case ans.Option == 0 && !ans.Later && !ans.Decline && ans.Words == "":
 		return "", fmt.Errorf("ask %d wants words: yardr bead answer %s %d --words - with the words on stdin", ans.Ask, id, ans.Ask)
 	}
-	return "", nil
+	return askEnded(ask, ans, at)
 }
 
 func boolCount(b bool) int {
@@ -981,101 +989,6 @@ func boolCount(b bool) int {
 		return 1
 	}
 	return 0
-}
-
-// declinedLine is a declined ask's end as every view shows it. Only a
-// secret ask is declined without words. Who and why are one line, as
-// letters only, so neither starts a line of its own where it is shown.
-func declinedLine(a ResolvedAnswer) string {
-	if a.Answer.Words == "" {
-		return fmt.Sprintf("%s declined to give it", OneLine(a.Note.Author))
-	}
-	return fmt.Sprintf("%s declined to decide this: %s", OneLine(a.Note.Author), OneLine(a.Answer.Words))
-}
-
-// takenBackLine is a taken-back ask's end as every view shows it: who took
-// it back and why, never as an answer of the person asked. One line, as
-// letters only, so neither starts a line of its own where it is shown.
-func takenBackLine(a ResolvedAnswer) string {
-	return fmt.Sprintf("taken back by %s: %s", OneLine(a.Note.Author), OneLine(a.Answer.Words))
-}
-
-// TakeBackAsk ends an open or put-aside ask with an answer note by actor.
-// It removes the ask from the person's open decisions and shows it as
-// "taken back by <actor>: <reason>". The ask takes no further answers.
-//
-// The asker, the operator, or a stage ask's crew addressee may take it back.
-// A bead@peer names a question another yard asked, which is taken back
-// there. Copies in other yards are settled in the same write (settleCopies).
-//
-// From a session's or a crew member's pane, paneAuthor binds the actor to
-// that session or crew member. A caller with ExpectTakeBackTurn takes back
-// only the turn it read.
-func (s *Store) TakeBackAsk(ctx context.Context, id string, seq uint64, reason, actor string) error {
-	reason = strings.TrimSpace(reason)
-	switch {
-	case seq == 0:
-		return fmt.Errorf("taking an ask back needs the ask: yardr bead ask --take-back %s <ask> - with why on stdin", id)
-	case reason == "":
-		return fmt.Errorf("taking ask %d back needs a reason, which the person reads in its place: yardr bead ask --take-back %s %d - with why on stdin", seq, id, seq)
-	case strings.Contains(id, "@"):
-		// A bead's handle never holds an "@" (validID).
-		return fmt.Errorf("ask %d on %s was asked in another yard, and is taken back there by whoever asked it", seq, id)
-	}
-	unlock := s.lockAsk(id, seq)
-	defer unlock()
-	return s.writeVia(ctx, func(w *wtx) error {
-		who, err := paneAuthor(w.Tx, callerOf(ctx), actor)
-		if err != nil {
-			return err
-		}
-		actor = who
-		row, err := w.loadBead(id)
-		if err != nil {
-			return err
-		}
-		notes, err := beadNotes(w.Tx, row.UUID)
-		if err != nil {
-			return err
-		}
-		r, err := findAsk(row.ID, notes, seq, now())
-		if err != nil {
-			return err
-		}
-		if err := w.may(ctx, actor, ActTakeBackAsk, Object{Kind: KindAsk, Name: row.ID, Seq: seq, Whose: r.Note.Author}); err != nil {
-			return err
-		}
-		expect := expectedAskTurn(ctx)
-		if err := expect.check(row, r); err != nil {
-			return err
-		}
-		switch r.State {
-		case AskAnswered:
-			return fmt.Errorf("ask %d is answered already: nothing is left to take back", seq)
-		case AskDeclined:
-			return fmt.Errorf("ask %d was declined: %s", seq, declinedLine(*r.Current))
-		case AskTakenBack:
-			return fmt.Errorf("ask %d is taken back already: %s", seq, takenBackLine(*r.Current))
-		}
-		ans := Answer{Ask: seq, Words: reason, TakeBack: true}
-		text, err := json.Marshal(ans)
-		if err != nil {
-			return err
-		}
-		if _, err = w.addNoted(row, NoteAnswer, string(text), actor); err != nil {
-			return err
-		}
-		// A mapping card taken back ends without an answer: what it
-		// held goes with it, as it does when its bead closes. A settle
-		// takes its cards back beside its own delivery (takeBackStage
-		// in retireMappingCards), never through here.
-		if r.Ask.Identity != nil {
-			if err := w.dropHeld(row.UUID); err != nil {
-				return err
-			}
-		}
-		return w.settleCopies(row, ans, nil, "")
-	})
 }
 
 // AskState is what an ask waits for: nothing yet, a pick that stands, a
@@ -1126,6 +1039,7 @@ type ResolvedAsk struct {
 	// never the raw text.
 	AskErr  error
 	Answers []ResolvedAnswer
+	Uses    []ResolvedAnswer // of a pick (UseAsk): no answer, so no state and no turn
 	State   AskState
 	// Current is the answer the state comes from, nil when open.
 	Current *ResolvedAnswer
@@ -1159,6 +1073,10 @@ func ResolveAsks(notes []Note, now time.Time) []ResolvedAsk {
 				if err != nil || a.Ask != n.Seq {
 					continue
 				}
+				if a.Used != "" {
+					r.Uses = append(r.Uses, ResolvedAnswer{Note: m, Answer: a})
+					continue
+				}
 				r.Answers = append(r.Answers, ResolvedAnswer{Note: m, Answer: a})
 				switch {
 				case a.TakeBack:
@@ -1185,13 +1103,13 @@ func ResolveAsks(notes []Note, now time.Time) []ResolvedAsk {
 }
 
 // laterBack reports whether a put-aside ask has come back: its 24 hours
-// are over, or the asker wrote on the bead after it was put aside.
+// are over, or the asker wrote on the bead after it was put aside, a use aside.
 func laterBack(asker string, notes []Note, later Note, now time.Time) bool {
 	if !now.Before(later.At.Add(LaterFor)) {
 		return true
 	}
 	return slices.ContainsFunc(notes, func(n Note) bool {
-		return n.Author == asker && n.Seq > later.Seq
+		return n.Author == asker && n.Seq > later.Seq && !isUse(n)
 	})
 }
 
@@ -1305,7 +1223,7 @@ func (r ResolvedAsk) lines(cat Catalogue, mark func(string) string) []string {
 	switch {
 	case r.Ask.Run != nil && r.State == AskAnswered:
 	case r.Ask.Run != nil:
-		out = append(out, fmt.Sprintf("  when you approve, the yard runs this as %s, and nothing else:", OneLine(r.Ask.To)),
+		out = append(out, r.Ask.Run.approveLine(OneLine(r.Ask.To)),
 			"      "+strings.ReplaceAll(NoteLetters(r.Ask.Run.Command()), "\n", "\n      "))
 		if r.Ask.Run.Description != "" {
 			out = append(out, "  what the command does: "+OneLine(NoteLetters(r.Ask.Run.Description)))
@@ -1319,7 +1237,7 @@ func (r ResolvedAsk) lines(cat Catalogue, mark func(string) string) []string {
 				out = append(out, packPlanFileLines(o)...)
 			}
 		}
-		out = append(out, "  "+strings.ReplaceAll(NoteLetters(r.Ask.Run.TakenBack()), "\n", "\n  "))
+		out = append(out, r.Ask.Run.takenBackLines()...)
 	case r.Ask.DepotPush != nil && r.State == AskAnswered:
 	case r.Ask.DepotPush != nil:
 		what := "turn push on for depot " + r.Ask.DepotPush.Depot
@@ -1369,7 +1287,7 @@ func (r ResolvedAsk) lines(cat Catalogue, mark func(string) string) []string {
 				out = append(out, fmt.Sprintf("  %s approved, ran: %s", by, strings.ReplaceAll(NoteLetters(c.Answer.Ran.CommandOf(r.Ask.Run)), "\n", "\n  ")))
 			}
 			out = append(out, c.Answer.Ran.resultLines()...)
-			out = append(out, "  "+strings.ReplaceAll(NoteLetters(r.Ask.Run.TakenBack()), "\n", "\n  "))
+			out = append(out, r.Ask.Run.takenBackLines()...)
 		case r.Ask.DepotPush != nil && c.Answer.Ran != nil:
 			what := "depot-push " + OneLine(r.Ask.DepotPush.Depot)
 			if r.Ask.DepotPush.Off {
@@ -1402,6 +1320,9 @@ func (r ResolvedAsk) lines(cat Catalogue, mark func(string) string) []string {
 		c := *r.Current
 		c.Note.Author = ViaMark(who(c.Note.Author), c.Note.Via)
 		out = append(out, "  "+takenBackLine(c))
+	}
+	for _, u := range r.Uses {
+		out = append(out, fmt.Sprintf("  used %s by %s: %s", u.Note.At.Local().Format(useLayout), OneLine(ViaMark(who(u.Note.Author), u.Note.Via)), strings.ReplaceAll(NoteLetters(u.Answer.Used), "\n", "\n        ")))
 	}
 	switch {
 	case r.State == AskDeclined, r.State == AskTakenBack, r.movedBead():
@@ -1450,7 +1371,7 @@ func blocks(cat Catalogue, notes []Note, now time.Time, home string, mark func(s
 	claimed := map[uint64]bool{}
 	for _, r := range resolved {
 		byAsk[r.Note.Seq] = r
-		for _, a := range r.Answers {
+		for _, a := range slices.Concat(r.Answers, r.Uses) {
 			claimed[a.Note.Seq] = true
 		}
 	}

@@ -10,12 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -196,10 +198,41 @@ func jwtServer(t *testing.T, st store.API, jwks *jwksStub, header string, users 
 	for _, f := range set {
 		f(&cfg)
 	}
-	if err := srv.UseJWT(context.Background(), cfg); err != nil {
+	if len(cfg.Users) > 0 {
+		setJWTUsers(t, st, cfg.Users)
+	}
+	// The view follows the yard's web_jwt_users until the context ends: the
+	// test's, so that it ends with the test and not with the process.
+	if err := srv.UseJWT(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	return srv, home
+}
+
+// setJWTUsers gives the view's initial config the setting it follows, as
+// the CLI does when it reads JWT mode from a yard.
+func setJWTUsers(t *testing.T, st store.API, users map[string]string) {
+	t.Helper()
+	emails := make([]string, 0, len(users))
+	for email := range users {
+		emails = append(emails, email)
+	}
+	sort.Strings(emails)
+	pairs := make([]string, 0, len(emails))
+	for _, email := range emails {
+		pairs = append(pairs, email+"="+users[email])
+	}
+	all, err := st.Settings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := all[store.OperatorSetting]
+	if actor == "" {
+		actor = "jwt-test"
+	}
+	if err := st.SetSetting(context.Background(), store.WebJWTUsersSetting, strings.Join(pairs, ","), actor); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // serveJWT serves a yard in JWT mode against the stub's keys, carrying the
@@ -230,11 +263,12 @@ func jwtFixture(t *testing.T, jwks *jwksStub, header string, users map[string]st
 	t.Helper()
 	home := t.TempDir()
 	st := storetest.Open(t, filepath.Join(home, "yard.db"))
+	setJWTUsers(t, st, users)
 	srv, err := web.NewServer(st, home, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.UseJWT(context.Background(), web.JWTConfig{
+	if err := srv.UseJWT(t.Context(), web.JWTConfig{
 		Issuer: jwtTestIssuer, Audience: jwtTestAudience,
 		JWKSURL: jwks.ts.URL, Header: header, Users: users,
 	}); err != nil {
@@ -428,6 +462,161 @@ func TestJWTRemovedUserRefused(t *testing.T) {
 	if r := jwtGet(t, f.ts, "/", header, sam); r.status != 200 {
 		t.Errorf("who is still a user: status %d, want 200: %s", r.status, r.body)
 	}
+}
+
+// followerKey marks the context UseJWT was given, which its follower of
+// web_jwt_users reads under, so that a store can fail the follower's reads
+// and no request's.
+type followerKey struct{}
+
+// usersStore is a store whose reads of web_jwt_users the test bends: raw
+// replaces the setting's value with one SetSetting would refuse, since it
+// checks the shape and no write leaves a value that does not parse, and
+// failRead fails the follower's next read of the settings.
+type usersStore struct {
+	store.API
+	raw         atomic.Pointer[string]
+	failRead    atomic.Bool
+	clearOnHead atomic.Bool
+}
+
+func (u *usersStore) Head(ctx context.Context) (uint64, error) {
+	if ctx.Value(followerKey{}) != nil && u.clearOnHead.CompareAndSwap(true, false) {
+		if err := u.API.SetSetting(ctx, store.WebJWTUsersSetting, "", "ada"); err != nil {
+			return 0, err
+		}
+	}
+	return u.API.Head(ctx)
+}
+
+func (u *usersStore) Settings(ctx context.Context) (map[string]string, error) {
+	if ctx.Value(followerKey{}) != nil && u.failRead.CompareAndSwap(true, false) {
+		return nil, errors.New("yardr server: connection refused")
+	}
+	all, err := u.API.Settings(ctx)
+	if raw := u.raw.Load(); raw != nil && err == nil {
+		all[store.WebJWTUsersSetting] = *raw
+	}
+	return all, err
+}
+
+// syncLog is a log the test reads while the view writes it.
+type syncLog struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (l *syncLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *syncLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// The email table follows the yard's web_jwt_users while the view runs, with
+// no restart: an address a change maps is honoured on its next request, one a
+// change takes out is refused on its next, and a cleared setting shuts the
+// door. A read the yard did not answer is asked again, and a value that does
+// not parse leaves the table as it was, saying so with no address in it.
+func TestJWTUsersFollowTheSetting(t *testing.T) {
+	t.Parallel()
+	keys := mustJWTTestKeys(t)
+	jwks := newJWKStub(t, jwksDoc(t, rsaJWK("a", &keys.a.PublicKey)))
+	ctx := context.Background()
+	home := t.TempDir()
+	// Through the socket where YARDR_TEST_RPC says so, as the view reads the
+	// yard it serves.
+	st := &usersStore{API: storetest.NewIn(t, home)}
+	must(t, st.SetSetting(ctx, store.OperatorSetting, "ada", "ada"))
+	for _, name := range []string{"jo", "sam"} {
+		must(t, func() error { _, err := st.AddUser(ctx, name, "ada"); return err }())
+	}
+	const (
+		jo, sam = "jo@example.net", "sam@example.net"
+		joOnly  = jo + "=jo"
+		joSam   = jo + "=jo," + sam + "=sam"
+	)
+	// The view starts as the serve command starts it: with the table the
+	// setting says.
+	must(t, st.SetSetting(ctx, store.WebJWTUsersSetting, joOnly, "ada"))
+	// A clear after the CLI read its config but before the follower takes its
+	// head is the empty table the first reload must apply.
+	st.clearOnHead.Store(true)
+	var logs syncLog
+	srv, err := web.NewServer(st, home, slog.New(slog.NewTextHandler(&logs, nil)))
+	must(t, err)
+	must(t, srv.UseJWT(context.WithValue(t.Context(), followerKey{}, true), web.JWTConfig{
+		Issuer: jwtTestIssuer, Audience: jwtTestAudience, JWKSURL: jwks.ts.URL,
+		Users: map[string]string{jo: "jo"},
+	}))
+	ts := httptest.NewServer(srv)
+	t.Cleanup(func() { shut(ts) })
+	f := &fixture{t: t, client: testClient(t), st: st, ts: ts, home: home}
+
+	get := func(email string) resp {
+		t.Helper()
+		return f.get("/", web.DefaultJWTHeader, signRSA(t, keys.a, "a", jwtClaims(email)))
+	}
+	// becomes waits for the follower, which comes to a change in its own
+	// time, to bring email's request to want.
+	becomes := func(email string, want int) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for got := get(email).status; got != want; got = get(email).status {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s's request is still %d, want %d", email, got, want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	set := func(value string) {
+		t.Helper()
+		must(t, st.SetSetting(ctx, store.WebJWTUsersSetting, value, "ada"))
+	}
+
+	becomes(jo, 403)
+	set(joOnly)
+	becomes(jo, 200)
+	if r := get(sam); r.status != http.StatusForbidden || !strings.Contains(r.body, store.WebJWTUsersSetting) {
+		t.Fatalf("an address the table does not map: status %d, want 403 naming the setting: %s", r.status, r.body)
+	}
+	// An invite maps an address.
+	set(joSam)
+	becomes(sam, 200)
+	becomes(jo, 200)
+	// A change takes it out.
+	set(joOnly)
+	becomes(sam, 403)
+	// The yard does not answer the follower's read: it asks again.
+	st.failRead.Store(true)
+	set(joSam)
+	settle(t, "the follower did not say its read failed", func() bool { return strings.Contains(logs.String(), "asking again") })
+	becomes(sam, 200)
+	// A value that does not parse leaves the table as it was: sam stays, though
+	// the setting the store holds names jo alone, and jo is not shut out.
+	broken := jo
+	st.raw.Store(&broken)
+	set(joOnly)
+	settle(t, "the follower did not say the value does not parse", func() bool { return strings.Contains(logs.String(), "does not parse") })
+	if joNow, samNow := get(jo).status, get(sam).status; joNow != 200 || samNow != 200 {
+		t.Errorf("a value that does not parse: jo %d, sam %d, want the table as it was, 200 each", joNow, samNow)
+	}
+	if strings.Contains(logs.String(), "example.net") {
+		t.Errorf("the log names an address:\n%s", logs.String())
+	}
+	// A setting cleared shuts the door on every address, and a mapping set
+	// after it opens it again.
+	st.raw.Store(nil)
+	set("")
+	becomes(jo, 403)
+	becomes(sam, 403)
+	set(joOnly)
+	becomes(jo, 200)
 }
 
 // A token with no key id takes the key when exactly one is cached.
@@ -668,42 +857,6 @@ func TestUseJWTFollowsJWKSRedirectToRouter(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "router") {
 		t.Fatalf("UseJWT = %v, want the fetch attempted at the router", err)
-	}
-}
-
-// An hour's keys are replaced on a request; when the fetch fails the old
-// ones keep serving, and the next hour fetches again.
-func TestJWTHourlyRefresh(t *testing.T) {
-	t.Parallel()
-	keys := mustJWTTestKeys(t)
-	jwks := newJWKStub(t, jwksDoc(t, rsaJWK("a", &keys.a.PublicKey)))
-	ts, srv := serveJWT(t, jwks, "", map[string]string{jwtTestEmail: "mckean"})
-	jwks.setDoc(jwksDoc(t, rsaJWK("b", &keys.b.PublicKey)))
-	srv.AgeJWTKeys(2 * time.Hour)
-	if got := jwtGet(t, ts, "/", web.DefaultJWTHeader, signRSA(t, keys.b, "b", jwtClaims(jwtTestEmail))); got.status != 200 {
-		t.Fatalf("status %d, want 200: %s", got.status, got.body)
-	}
-	if n := jwks.fetches.Load(); n != 2 {
-		t.Fatalf("fetched %d times, want 2 (start and the hour)", n)
-	}
-	// The old key is gone with the old set: rotation by replacement.
-	if got := jwtGet(t, ts, "/", web.DefaultJWTHeader, signRSA(t, keys.a, "a", jwtClaims(jwtTestEmail))); got.status != 401 {
-		t.Fatalf("the retired key: status %d, want 401", got.status)
-	}
-
-	jwks.breakWith(http.StatusInternalServerError)
-	srv.AgeJWTKeys(2 * time.Hour)
-	if got := jwtGet(t, ts, "/", web.DefaultJWTHeader, signRSA(t, keys.b, "b", jwtClaims(jwtTestEmail))); got.status != 200 {
-		t.Fatalf("a failed refresh: status %d, want 200 from cache: %s", got.status, got.body)
-	}
-	if n := jwks.fetches.Load(); n != 3 {
-		t.Fatalf("fetched %d times, want 3 (start, the hour, the failed hour)", n)
-	}
-	if got := jwtGet(t, ts, "/", web.DefaultJWTHeader, signRSA(t, keys.b, "b", jwtClaims(jwtTestEmail))); got.status != 200 {
-		t.Fatalf("after a failed refresh: status %d, want 200: %s", got.status, got.body)
-	}
-	if n := jwks.fetches.Load(); n != 3 {
-		t.Fatalf("fetched %d times, want still 3: the failed hour waits out its hour", n)
 	}
 }
 
@@ -1107,10 +1260,11 @@ func TestJWTStreamEndsAtExpiry(t *testing.T) {
 
 // The gateway's authentication time is kept beside the token's user and
 // expiry, and it alone makes a session fresh: an operator whose time falls
-// inside the gateway's window and after the card's challenge. A token with
-// no time is never fresh, however new the token is, and neither is one whose
-// time is unreadable, ahead of the clock beyond its skew, or a member's. An
-// unset window is no window, and a view outside JWT mode has no gateway.
+// inside the gateway's window and no earlier than the second the card's
+// challenge was raised in. A token with no time is never fresh, however new
+// the token is, and neither is one whose time is unreadable, ahead of the
+// clock beyond its skew, or a member's. An unset window is no window, and a
+// view outside JWT mode has no gateway.
 func TestJWTFreshSession(t *testing.T) {
 	t.Parallel()
 	keys := mustJWTTestKeys(t)
@@ -1130,8 +1284,9 @@ func TestJWTFreshSession(t *testing.T) {
 	must(t, err)
 	outside.ActAs("jo")
 
-	// A gateway writes whole seconds, so a challenge can fall on the very
-	// second of a sign-in.
+	// A gateway writes whole seconds, so a challenge can fall in the very
+	// second of a sign-in, which answers it though the second's start is
+	// before the challenge.
 	now := time.Now()
 	at := func(d time.Duration) time.Time { return time.Unix(now.Add(d).Unix(), 0) }
 	signedIn := at(-time.Minute)
@@ -1168,7 +1323,8 @@ func TestJWTFreshSession(t *testing.T) {
 		// The same fresh time against a challenge before it and after it.
 		{"after the challenge", srv, "jo@example.net", authTime(signedIn), signedIn.Add(-time.Second), true},
 		{"before the challenge", srv, "jo@example.net", authTime(signedIn), signedIn.Add(time.Second), false},
-		{"at the challenge", srv, "jo@example.net", authTime(signedIn), signedIn, false},
+		{"at the challenge", srv, "jo@example.net", authTime(signedIn), signedIn, true},
+		{"in the challenge's second", srv, "jo@example.net", authTime(signedIn), signedIn.Add(700 * time.Millisecond), true},
 		{"no challenge raised", srv, "jo@example.net", authTime(signedIn), time.Time{}, false},
 		{"a member's fresh time", srv, "sam@example.net", authTime(signedIn), signedIn.Add(-time.Minute), false},
 		{"a fresh time, no window set", unset, "jo@example.net", authTime(signedIn), signedIn.Add(-time.Minute), false},

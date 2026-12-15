@@ -22,11 +22,13 @@ import (
 	"unicode/utf8"
 )
 
-// Rejections. The receiver answers ErrUnauthorized with 401 and
-// ErrBadRequest with 400; neither leaves an event.
+// Rejections. The receiver answers ErrUnauthorized with 401,
+// ErrBadRequest with 400, and ErrUnavailable, a check it could not make
+// (no keys to check a token against), with 503, so the sender retries.
 var (
 	ErrUnauthorized = errors.New("unauthorized")
 	ErrBadRequest   = errors.New("bad request")
+	ErrUnavailable  = errors.New("unavailable")
 )
 
 // MaxText bounds Envelope.Text: enough to decide whether to look closer,
@@ -113,7 +115,8 @@ type Adapter interface {
 	// the raw body, using the hook's secret. It returns the source's
 	// delivery id, used to drop redeliveries ("" when the source has none,
 	// which the receiver refuses for a source whose bodies repeat).
-	// Errors wrap ErrUnauthorized or ErrBadRequest.
+	// Errors wrap ErrUnauthorized or ErrBadRequest, or ErrUnavailable when
+	// the check could not be made.
 	Verify(r *http.Request, body, secret []byte, now time.Time) (delivery string, err error)
 	// Normalize turns a verified body into an Envelope. The headers are
 	// those of the delivery: some sources name the event only there.

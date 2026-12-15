@@ -105,13 +105,16 @@ func StatusHint(status int, d *Declaration) string {
 
 // Do makes the call name of d with params, each a parameter's value as a
 // command line gives it, and credential, the value of the variable d names
-// ("" for a declaration that names none). It is the one place a declared
-// source is spoken to, and what it holds every call to is the same for
-// each: the base's own host and no other, over https (plain http only to
+// ("" for a declaration that names none). It makes a call's JSON request,
+// and what it holds every such request to is the same: the base's own host
+// and no other, over https (plain http only to
 // this machine, for a stand-in), no redirect followed, Timeout (UploadTimeout
 // where its body carries a file), and an answer that is JSON within its
 // bound. It writes nothing anywhere: the
 // request, its body and the credential are in this call's memory alone.
+// A call that answers with a file is made by doFile (DoFile and its
+// siblings) instead, which follows a checked redirect; a declaration's
+// commands and a hook routine reach the service in their own ways.
 //
 // Where the credential is the address (Credential.URL), the address a call
 // goes to is the credential's own value, held to the same rules, and no
@@ -625,6 +628,9 @@ func (c *Call) values(params map[string]string, inputs map[string][]byte, readSe
 					return nil, fmt.Errorf("parameter %s is no file that can be read", p.Name)
 				}
 				v.file = data
+			}
+			if p.JSON && !json.Valid(v.file) {
+				return nil, fmt.Errorf("parameter %s is no JSON document", p.Name)
 			}
 		case "secret-file":
 			// The path names a file the yard reads the secret from now,

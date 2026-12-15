@@ -195,7 +195,7 @@ func (w *wtx) tellAsk(ask Ask, row *beadRow, seq uint64) error {
 	switch {
 	case !on:
 		return fmt.Errorf("--default and --by are refused: the yard takes no ask's default while %s is off. "+
-			"It answers such an ask itself when its time comes and tells nobody of it, so the operator turns that on: yardr settings set %s on",
+			"It answers such an ask itself when its time comes and tells nobody of it, so the operator turns that on: yardr settings set %s on, in a terminal or on a settings set run card",
 			AskDefaultsSetting, AskDefaultsSetting)
 	case row.Status == "closed":
 		return fmt.Errorf("bead %s is closed: the yard takes a default only while its bead is open, so this ask's default would never be taken", row.ID)

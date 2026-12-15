@@ -24,7 +24,8 @@ import (
 // label prefixes that make a row, the stages its claims come from, the
 // earliest event it counts, and whose beads it keeps. A zero since counts
 // everything retained; an empty originator keeps every originator's.
-// byDepot splits each group row per depot the group's beads are in.
+// byDepot splits each group row per depot the group's beads are in, byModel
+// per model the group's sessions ran.
 type routeReportOpts struct {
 	prefixes []string
 	stages   map[string]bool
@@ -34,12 +35,17 @@ type routeReportOpts struct {
 	originator string
 	operator   string
 	byDepot    bool
+	byModel    bool
 }
 
 // routeReportRow is one GROUP/ORIGINATOR/LABEL cell of the report: the
 // closed beads one group claimed in the stages for one user, what they
 // cost. Depot names the beads' depot under --by depot and is empty
-// otherwise, when the cell spans depots. SentBack is send-backs per bead,
+// otherwise, when the cell spans depots; Model names the model the cell's
+// sessions ran under --by model, and is empty otherwise. CachedPerBead,
+// under --by model alone, is the median cache reads per bead over the beads
+// TokensPerBead reads, nil where none qualifies: the outer pointer keeps
+// the key out of --json without the split. SentBack is send-backs per bead,
 // AtLimit the beads a round limit sent to its then stage from one the
 // group claimed them in, ReviewFixed review's forward fixes per bead and
 // SecFixed the security review's; MedianWait is how long a bead was ready
@@ -54,6 +60,7 @@ type routeReportOpts struct {
 type routeReportRow struct {
 	Group         string      `json:"group"`
 	Depot         string      `json:"depot"`
+	Model         string      `json:"model"`
 	Originator    string      `json:"originator"`
 	Label         string      `json:"label"`
 	Beads         int         `json:"beads"`
@@ -65,6 +72,7 @@ type routeReportRow struct {
 	MedianWait    *string     `json:"median_wait"`
 	MedianBuild   *string     `json:"median_build"`
 	TokensPerBead *int        `json:"tokens_per_bead"`
+	CachedPerBead **int       `json:"cached_per_bead,omitempty"`
 	Tokens        int         `json:"tokens"`
 	Usage         store.Usage `json:"usage"`
 	Partial       bool        `json:"partial"`
@@ -154,6 +162,7 @@ type reportClaim struct {
 	stage   string
 	session string
 	kind    string
+	model   string
 	at      time.Time
 	seq     uint64
 }
@@ -373,12 +382,14 @@ func claimedBefore(visited []string, stages map[string]bool, fix string) bool {
 }
 
 // routeCell is one GROUP/ORIGINATOR/LABEL cell while the report sums it.
-// Under --by depot the key carries the depot too, but the cell is the
-// same shape: the beads are one depot's.
+// Under --by depot and --by model the key carries the depot and the model
+// too, but the cell is the same shape: the beads are one depot's, and the
+// sessions, failures and builds one model's.
 type routeCell struct {
 	beads       map[string]bool
 	stages      map[string]map[string]bool // bead -> stages claimed by this group
-	sessions    map[string][]string        // bead -> session ids claimed by this group
+	sessions    map[string][]string        // bead -> session ids claimed by this group, the cell's model's
+	repairs     map[string]int             // bead -> sent back + repaired, alike in each of the bead's rows
 	sendBacks   int
 	atLimit     map[string]bool // beads a round limit sent on from a claimed stage
 	reviewFixes int
@@ -392,28 +403,28 @@ type routeCell struct {
 	uncounted   int
 	pending     int
 	beadMeds    []int // new tokens per bead with counted or partial sessions
+	beadCached  []int // cache reads of the same beads
 }
 
 // bestBuilders names, per difficulty label in the cells, the group with
 // the lowest sent back + repaired per bead: the send-back and fix counts
-// summed over the group's cells for the label, across originators and
-// depots, over their beads. Only a group that claimed one of those beads
-// outside the non-builder stages, with bestMinBeads beads at least,
-// qualifies, so reviewer and shaping rows never win and tiny samples
-// never crown; ties go to more beads, then to the name. A label with no
-// winner still gets a line, saying too few beads to compare. Over the
-// report's own rows, whatever --since says; --by depot splits the rows
-// but never the best lines.
+// summed over the group's beads for the label, across originators, depots
+// and models, each bead once however many cells hold it. Only a group that
+// claimed one of those beads outside the non-builder stages, with
+// bestMinBeads beads at least, qualifies, so reviewer and shaping rows
+// never win and tiny samples never crown; ties go to more beads, then to
+// the name. A label with no winner still gets a line, saying too few beads
+// to compare. Over the report's own rows, whatever --since says; --by
+// splits the rows but never the best lines.
 func bestBuilders(cells map[string]*routeCell) []routeBest {
 	type acc struct {
-		beads     int
-		total     int
+		repairs   map[string]int // bead -> sent back + repaired
 		qualified bool
 	}
 	byLabel := map[string]map[string]*acc{}
 	for k, ce := range cells {
 		parts := strings.Split(k, "\x00")
-		group, label := parts[0], parts[3]
+		group, label := parts[0], parts[4]
 		if !strings.HasPrefix(label, "difficulty:") {
 			continue
 		}
@@ -424,11 +435,10 @@ func bestBuilders(cells map[string]*routeCell) []routeBest {
 		}
 		a := gl[group]
 		if a == nil {
-			a = &acc{}
+			a = &acc{repairs: map[string]int{}}
 			gl[group] = a
 		}
-		a.beads += len(ce.beads)
-		a.total += ce.sendBacks + ce.reviewFixes + ce.secFixes
+		maps.Copy(a.repairs, ce.repairs)
 		for bead := range ce.beads {
 			for s := range ce.stages[bead] {
 				if !slices.Contains(nonBuilderStages, s) {
@@ -452,14 +462,18 @@ func bestBuilders(cells map[string]*routeCell) []routeBest {
 		var wt, wb int
 		for _, g := range groups {
 			a := gl[g]
-			if !a.qualified || a.beads < bestMinBeads {
+			beads, total := len(a.repairs), 0
+			for _, n := range a.repairs {
+				total += n
+			}
+			if !a.qualified || beads < bestMinBeads {
 				continue
 			}
 			// Names ascend, so a tie on the metric and the beads
 			// keeps the earlier name.
-			if winner == "" || a.total*wb < wt*a.beads ||
-				(a.total*wb == wt*a.beads && a.beads > wb) {
-				winner, wt, wb = g, a.total, a.beads
+			if winner == "" || total*wb < wt*beads ||
+				(total*wb == wt*beads && beads > wb) {
+				winner, wt, wb = g, total, beads
 			}
 		}
 		if winner != "" {
@@ -472,178 +486,14 @@ func bestBuilders(cells map[string]*routeCell) []routeBest {
 	return out
 }
 
-// waitVisit is one bead's measured stay in one stage while the report
-// adds up its ready-and-unclaimed time. A visit starts at creation in the
-// stage or at the move into it and ends at the move out or the close; a
-// claim with no visit start in the log (its entry aged out of retention)
-// leaves no sample. open is the start of the running ready interval, nil
-// while the bead is claimed, held or blocked. dead says the claimed
-// session failed with no reclaim yet: the time since still accrues, but
-// only a reclaim commits it (deadSnap is what the total was at the
-// failure), because a failed event may leave the session live, still
-// working towards the move out.
-type waitVisit struct {
-	inVisit  bool
-	has      bool
-	dur      time.Duration
-	open     *time.Time
-	claimed  bool
-	session  string
-	dead     bool
-	deadSnap time.Duration
-}
-
-// waitTracker adds up, per bead and stage, the time the bead was ready
-// and unclaimed: from entering the stage, from its last blocker closing,
-// from unheld, and from the end of a session that left it in the stage,
-// until claimed, held, or a new blocker. Blocked time comes from the
-// dependency gate's own reblocked/unblocked events, which the store logs
-// on every flip (a blocker closing, reopening or moving, an until edge
-// releasing, an edge added or removed, a move into a holding stage), and
-// so holds across visits: a bead blocked in one stage is still blocked
-// when it moves, unless the move logs the opening. Held is likewise the
-// bead's, not the visit's. Only counted stages are tracked; intervals
-// clip to since, so --since reads the window's share of a longer wait.
-type waitTracker struct {
-	stages  map[string]bool
-	since   time.Time
-	current map[string]string     // bead -> stage, including stages outside the report
-	visits  map[string]*waitVisit // bead \x00 stage
-	held    map[string]bool       // bead, across its visits
-	blocked map[string]bool       // bead, across its visits
-}
-
-func newWaitTracker(stages map[string]bool, since time.Time) *waitTracker {
-	return &waitTracker{stages: stages, since: since, current: map[string]string{}, visits: map[string]*waitVisit{}, held: map[string]bool{}, blocked: map[string]bool{}}
-}
-
-func (t *waitTracker) visit(bead, stage string) *waitVisit {
-	v := t.visits[bead+"\x00"+stage]
-	if v == nil {
-		v = &waitVisit{}
-		t.visits[bead+"\x00"+stage] = v
-	}
-	return v
-}
-
-// close ends v's running ready interval at at, counting the part at or
-// after since.
-func (t *waitTracker) close(v *waitVisit, at time.Time) {
-	if v.open == nil {
-		return
-	}
-	start := *v.open
-	v.open = nil
-	if start.Before(t.since) {
-		start = t.since
-	}
-	if at.After(start) {
-		v.dur += at.Sub(start)
-	}
-}
-
-// open starts v's ready interval at at, unless the bead is claimed, held
-// or blocked.
-func (t *waitTracker) open(bead string, v *waitVisit, at time.Time) {
-	if !v.inVisit || v.claimed || t.held[bead] || t.blocked[bead] || v.open != nil {
-		return
-	}
-	v.open = &at
-}
-
-// end closes v's visit at at: a move out or the close. Time since an
-// unreclaimed failure is dropped with it: the session may have kept
-// working to the move, so only a reclaim proves the gap was a wait.
-func (t *waitTracker) end(v *waitVisit, at time.Time) {
-	t.close(v, at)
-	if v.dead {
-		v.dur, v.dead = v.deadSnap, false
-	}
-	v.inVisit, v.claimed, v.session = false, false, ""
-}
-
-// enter starts bead's visit in stage at at: created or moved there.
-func (t *waitTracker) enter(bead, stage string, at time.Time) {
-	t.current[bead] = stage
-	if !t.stages[stage] {
-		return
-	}
-	v := t.visit(bead, stage)
-	if v.inVisit {
-		t.end(v, at)
-	}
-	v.inVisit, v.has = true, true
-	t.open(bead, v, at)
-}
-
-// durations is the measured wait per bead and stage: the total, and
-// whether a visit start was seen, without which there is no sample.
-func (t *waitTracker) durations() (map[string]time.Duration, map[string]bool) {
-	dur, has := map[string]time.Duration{}, map[string]bool{}
-	for k, v := range t.visits {
-		if v.has {
-			dur[k], has[k] = v.dur, true
-		}
-	}
-	return dur, has
-}
-
-// waitClaim records bead's claim in stage with session at at: the wait
-// ends, and a reclaim commits the time since the failure. A claim with
-// no visit leaves nothing: with no start there is no sample.
-func (t *waitTracker) waitClaim(bead, stage, session string, at time.Time) {
-	if !t.stages[stage] {
-		return
-	}
-	v := t.visit(bead, stage)
-	if !v.inVisit {
-		return
-	}
-	t.close(v, at)
-	v.dead = false
-	v.claimed, v.session = true, session
-}
-
-// waitFailed records a failed session event for session at at: the
-// session stops counting as working the bead, from the first such event,
-// and the bead is ready again until the reclaim commits the gap or the
-// visit ends and drops it.
-func (t *waitTracker) waitFailed(bead, session string, at time.Time) {
-	if session == "" {
-		return
-	}
-	for k, v := range t.visits {
-		b, _, _ := strings.Cut(k, "\x00")
-		if b != bead || !v.claimed || v.session != session || v.dead {
-			continue
-		}
-		v.dead, v.deadSnap = true, v.dur
-		v.claimed, v.session = false, ""
-		t.open(b, v, at)
-	}
-}
-
-// waitVisitsOf applies f to bead's tracked visits, in stage order.
-func (t *waitTracker) waitVisitsOf(bead string, f func(*waitVisit)) {
-	var stages []string
-	for k := range t.visits {
-		if b, stage, _ := strings.Cut(k, "\x00"); b == bead {
-			stages = append(stages, stage)
-		}
-	}
-	slices.Sort(stages)
-	for _, s := range stages {
-		f(t.visits[bead+"\x00"+s])
-	}
-}
-
 // summarizeRouteEvents builds the report from the events read oldest first.
 // Beads come from the bead records, not the log: only closed beads count,
 // under the labels they have now and the user each is for, or under "-"
 // when they have none of the prefixes, and under their depot with byDepot.
 // A bead a group never claimed is in no cell; one two groups worked in one
-// stage is in each group's. A cell's wait samples are its beads' ready
-// time in the stages the group claimed them in. Notes
+// stage is in each group's, and with byModel one that two models worked is
+// in each model's, under the model the session ran. A cell's wait samples
+// are its beads' ready time in the stages the group claimed them in. Notes
 // are the bead's notes by handle, in seq order: what the fix columns
 // count. BY HARNESS counts every claim with a kind under the same stage,
 // time and originator filters, open beads included: sessions ran, not
@@ -671,6 +521,9 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 	visited := map[string][]string{}
 	sessionOf := map[string]reportClaim{}
 	usageBySession := map[string]routeSessionUsage{}
+	// reported is the model a session's agent reported where it was not the
+	// one asked for.
+	reported := map[string]string{}
 	for _, e := range evs {
 		// Crew counts belong to no bead, so they are read before the
 		// bead check, under the time filter alone.
@@ -744,11 +597,19 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 			if u, ok := usageOf(e.Data); ok {
 				usageBySession[session] = u
 			}
+		case "session_model_mismatch":
+			// The model the session ran, whatever filters its claim
+			// passes: the claim's filters decide whether it counts.
+			session, _ := e.Data["session"].(string)
+			if m, _ := e.Data["reported"].(string); session != "" && m != "" {
+				reported[session] = m
+			}
 		case "claimed":
 			group, _ := e.Data["group"].(string)
 			stage, _ := e.Data["stage"].(string)
 			session, _ := e.Data["session"].(string)
 			kind, _ := e.Data["kind"].(string)
+			model, _ := e.Data["model"].(string)
 			if group == "" || stage == "" {
 				continue
 			}
@@ -763,7 +624,7 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 					continue
 				}
 			}
-			c := reportClaim{bead: bead, group: group, stage: stage, session: session, kind: kind, at: e.At, seq: e.Seq}
+			c := reportClaim{bead: bead, group: group, stage: stage, session: session, kind: kind, model: model, at: e.At, seq: e.Seq}
 			claims = append(claims, c)
 			if session != "" {
 				sessionOf[session] = c
@@ -826,6 +687,23 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 			fixes[bead] = f
 		}
 	}
+	// splitModel is the model field of a claim's tallies and cell: under
+	// --by model the one its session ran, as its agent reported it where
+	// that was another, else as the claim says, else "-". The bead's
+	// metadata is not read: an edit after the claim would rename what a
+	// session ran. Without --by model it is empty, so the keys read alike
+	// either way.
+	splitModel := func(c reportClaim) string {
+		switch {
+		case !o.byModel:
+			return ""
+		case reported[c.session] != "":
+			return reported[c.session]
+		case c.model != "":
+			return c.model
+		}
+		return "-"
+	}
 	// Failures are the counted claims' sessions that failed, died, or got
 	// stuck: blocked at a prompt, stalled on its first prompt, gave up on
 	// it, or stopped on a harness error. Each session counts once,
@@ -847,7 +725,7 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 		}
 		if _, seen := failedAt[session]; !seen {
 			failedAt[session] = e.Seq
-			failed[c.group+"\x00"+c.bead]++
+			failed[c.group+"\x00"+c.bead+"\x00"+splitModel(c)]++
 		}
 	}
 	// The store owns this pairing rule so the report and ETA seed agree on
@@ -873,7 +751,7 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 		}
 		c := claims[pair.Claim]
 		d := x.at.Sub(c.at)
-		k := c.group + "\x00" + c.bead
+		k := c.group + "\x00" + c.bead + "\x00" + splitModel(c)
 		builds[k] = append(builds[k], d)
 		// The same pairing feeds BY HARNESS, so the two tables agree
 		// on what a claim cost.
@@ -882,6 +760,10 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 		}
 	}
 	cells := map[string]*routeCell{}
+	// claimedIn is, per group and bead, the stages the group claimed the
+	// bead in. The bead's cells share the set, so under --by model each of
+	// its rows reads the same send-backs, fixes and waits.
+	claimedIn := map[string]map[string]bool{}
 	for _, c := range claims {
 		b, ok := beads[c.bead]
 		if !ok || b.Status != "closed" {
@@ -909,20 +791,24 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 				depot = *b.Depot
 			}
 		}
+		gb := c.group + "\x00" + c.bead
+		if claimedIn[gb] == nil {
+			claimedIn[gb] = map[string]bool{}
+		}
+		claimedIn[gb][c.stage] = true
+		model := splitModel(c)
 		for _, l := range labels {
-			k := c.group + "\x00" + depot + "\x00" + org + "\x00" + l
+			k := c.group + "\x00" + depot + "\x00" + model + "\x00" + org + "\x00" + l
 			ce := cells[k]
 			if ce == nil {
-				ce = &routeCell{beads: map[string]bool{}, stages: map[string]map[string]bool{}, sessions: map[string][]string{}, atLimit: map[string]bool{}}
+				ce = &routeCell{beads: map[string]bool{}, stages: map[string]map[string]bool{}, sessions: map[string][]string{}, repairs: map[string]int{}, atLimit: map[string]bool{}}
 				cells[k] = ce
 			}
 			// A bead claimed twice in one stage counts once; a bead two
-			// groups worked counts in each group's cell.
+			// groups worked counts in each group's cell, and under --by
+			// model one that two models worked in each model's.
 			ce.beads[c.bead] = true
-			if ce.stages[c.bead] == nil {
-				ce.stages[c.bead] = map[string]bool{}
-			}
-			ce.stages[c.bead][c.stage] = true
+			ce.stages[c.bead] = claimedIn[gb]
 			// Agent claims carry a harness kind and can produce a usage
 			// result. Manual and exec claims also have session ids, but
 			// never have a count due, so they are not pending.
@@ -933,14 +819,20 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 	}
 	waitDur, waitHas := wt.durations()
 	for k, ce := range cells {
-		group := k[:strings.Index(k, "\x00")]
+		parts := strings.Split(k, "\x00")
+		group, model := parts[0], parts[2]
 		for bead := range ce.beads {
-			ce.failed += failed[group+"\x00"+bead]
-			ce.builds = append(ce.builds, builds[group+"\x00"+bead]...)
+			tally := group + "\x00" + bead + "\x00" + model
+			ce.failed += failed[tally]
+			ce.builds = append(ce.builds, builds[tally]...)
 			var wait time.Duration
 			waitOK := false
+			// repaired is the bead's sent back + repaired, which the best
+			// lines count once per bead.
+			repaired := 0
 			for s := range ce.stages[bead] {
 				ce.sendBacks += sendBacks[bead+"\x00"+s]
+				repaired += sendBacks[bead+"\x00"+s]
 				// A bead a limit sent on counts once, however many
 				// redirects it has in the window.
 				if atLimit[bead+"\x00"+s] {
@@ -959,12 +851,12 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 				ce.waits = append(ce.waits, wait)
 			}
 			// Tokens cover the counted sessions only; a bead takes
-			// part in the median only when every session it names
+			// part in the medians only when every session it names
 			// in the cell was counted, so one with a missing or
-			// pending session neither drags the median down nor
+			// pending session neither drags a median down nor
 			// passes for fully counted. A partial reading is a
 			// count, though short, and takes part.
-			beadTokens, named, counted := 0, 0, 0
+			beadTokens, beadCached, named, counted := 0, 0, 0, 0
 			for _, s := range ce.sessions[bead] {
 				if s == "" {
 					continue
@@ -981,6 +873,7 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 					ce.tokens += newTokens(u.usage)
 					ce.usage = ce.usage.Add(u.usage)
 					beadTokens += newTokens(u.usage)
+					beadCached += u.usage.CacheRead
 					if u.partial {
 						ce.partial = true
 					}
@@ -988,6 +881,7 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 			}
 			if named > 0 && counted == named {
 				ce.beadMeds = append(ce.beadMeds, beadTokens)
+				ce.beadCached = append(ce.beadCached, beadCached)
 			}
 			// Fixes from a review stage count in the cell when the
 			// group claimed the bead in a stage the bead reached
@@ -997,11 +891,14 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 			if f, ok := fixes[bead]; ok {
 				if claimedBefore(visited[bead], ce.stages[bead], "review") {
 					ce.reviewFixes += f.review
+					repaired += f.review
 				}
 				if claimedBefore(visited[bead], ce.stages[bead], "review-security") {
 					ce.secFixes += f.sec
+					repaired += f.sec
 				}
 			}
+			ce.repairs[bead] = repaired
 		}
 	}
 	keys := make([]string, 0, len(cells))
@@ -1015,8 +912,9 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 		row := routeReportRow{
 			Group:       parts[0],
 			Depot:       parts[1],
-			Originator:  parts[2],
-			Label:       parts[3],
+			Model:       parts[2],
+			Originator:  parts[3],
+			Label:       parts[4],
 			Beads:       len(ce.beads),
 			SentBack:    round1(float64(ce.sendBacks) / float64(len(ce.beads))),
 			AtLimit:     len(ce.atLimit),
@@ -1037,9 +935,13 @@ func summarizeRouteEvents(evs []store.Event, beads map[string]store.Bead, o rout
 			s := limits.Span(store.MedianDuration(ce.builds))
 			row.MedianBuild = &s
 		}
+		var cached *int
 		if len(ce.beadMeds) > 0 {
-			m := medianTokens(ce.beadMeds)
-			row.TokensPerBead = &m
+			m, c := medianTokens(ce.beadMeds), medianTokens(ce.beadCached)
+			row.TokensPerBead, cached = &m, &c
+		}
+		if o.byModel {
+			row.CachedPerBead = &cached
 		}
 		rep.Rows = append(rep.Rows, row)
 	}
@@ -1299,8 +1201,8 @@ func collectRouteReport(ctx context.Context, st store.API, o routeReportOpts) (*
 }
 
 func (a *app) routeReportCmd() *cobra.Command {
-	var prefixes []string
-	var stage, since, originator, by string
+	var prefixes, by []string
+	var stage, since, originator string
 	cmd := &cobra.Command{
 		Use:   "report",
 		Short: "What the beads of each estimate cost, per group",
@@ -1327,7 +1229,15 @@ bead with no estimate label counts under "-"; a bead that never closed
 counts nowhere. ORIGINATOR is that user, beside the group;
 --originator reads one person's beads. --by depot adds a DEPOT column
 beside GROUP, one row per depot, so two pools of one worker are compared
-within one depot.
+within one depot. --by model adds a MODEL column, one row per model the
+group's sessions ran, and a CACHED/BEAD column beside TOKENS/BEAD, so two
+models are compared bead for bead; --by depot --by model splits by both.
+A session's model is the one its agent reported where that was not the one
+asked for, else the one its claim names, else -; the bead's metadata.model
+is not read, since an edit after the claim would rename what a session ran.
+A bead two models worked counts in both rows: FAILED, MEDIAN BUILD and the
+token columns there are each model's own sessions', and SENT BACK, AT
+LIMIT, the fix columns and WAIT are the bead's and show in both.
 
 The fix columns read the beads' notes, which stay when sessions and events
 prune: a commit a review note names counts when no earlier note on the
@@ -1340,8 +1250,8 @@ per difficulty names the builder with the lowest sent back + repaired
 per bead; a group qualifies by claiming ten beads at least outside the
 stages where no builder work happens (review, review-security, critique,
 shape), so reviewer and shaping groups never win, and a label with no
-winner says too few beads to compare. --by depot splits the rows but
-never the best lines. Under the best lines, one now line per estimate
+winner says too few beads to compare. --by splits the rows but never the
+best lines. Under the best lines, one now line per estimate
 label names the yard default a bead with the label matches today and
 the depots whose own routes set it aside; it is current routing, so
 --stage, --since and --originator do not reach it.
@@ -1356,7 +1266,10 @@ the session_usage events through the claims, so --originator, --since
 and --stage apply to them as to the claims. A TOKENS cell with a
 partial, missing or pending session takes ≥: the total is then a lower
 bound. TOKENS/BEAD reads only beads all of whose sessions in the cell
-were counted or partial, and - where no bead qualifies.
+were counted or partial, and - where no bead qualifies. CACHED/BEAD, under
+--by model, is the median cache reads per bead over the same beads, by the
+same rules, and takes ≥ where the cell has a partial, missing or pending
+session.
 
 BY HARNESS prints one row per harness kind the groups ran: SESSIONS is
 its claims in the window, HOURS their claim-to-exit time summed and
@@ -1371,13 +1284,14 @@ SESSIONS its sessions, TOKENS their new tokens, UNCOUNTED the ones
 missing. Crew counts belong to no bead; --since applies, --stage and
 --originator do not.
 
---json carries, per row, the depot (empty unless --by depot), median_wait
-(null where the text shows -), tokens (and tokens_per_bead in the first
-table, null where the text shows -), usage (input, fresh_input, output,
-cache_read and cache_write summed over the counted sessions), partial
-(any session read partial), uncounted, and pending, which crew rows
-have not, and beside the rows the now lines (label, route id and groups,
-depots set aside; route null where no default matches). The
+--json carries, per row, the depot (empty unless --by depot), the model
+(empty unless --by model), median_wait (null where the text shows -),
+tokens (and tokens_per_bead in the first table, null where the text shows
+-, with cached_per_bead beside it under --by model alone), usage (input,
+fresh_input, output, cache_read and cache_write summed over the counted
+sessions), partial (any session read partial), uncounted, and pending,
+which crew rows have not, and beside the rows the now lines (label, route
+id and groups, depots set aside; route null where no default matches). The
 first line says from when the log still holds events: the report reads
 only what retention kept. It changes nothing.
 
@@ -1393,12 +1307,20 @@ them: the eta line of yardr bead show (docs/line.md).`,
 				return err
 			}
 			o := routeReportOpts{prefixes: normalizeReportPrefixes(prefixes), originator: originator}
-			switch by {
-			case "":
-			case "depot":
-				o.byDepot = true
-			default:
-				return fmt.Errorf("--by: unknown %q, only depot splits a row", by)
+			for _, split := range by {
+				var twice bool
+				switch split {
+				case "":
+				case "depot":
+					twice, o.byDepot = o.byDepot, true
+				case "model":
+					twice, o.byModel = o.byModel, true
+				default:
+					return fmt.Errorf("--by: unknown %q, only depot and model split a row", split)
+				}
+				if twice {
+					return fmt.Errorf("--by: %s is given twice", split)
+				}
 			}
 			if len(o.prefixes) == 0 {
 				return fmt.Errorf("--prefix: give at least one label prefix")
@@ -1418,94 +1340,12 @@ them: the eta line of yardr bead show (docs/line.md).`,
 				return err
 			}
 			return a.out(c.OutOrStdout(), rep, func(w io.Writer) {
-				if rep.From == nil {
-					fmt.Fprintln(w, "the event log holds no events")
-					return
-				}
-				fmt.Fprintf(w, "events since %s\n", rep.From.Local().Format("2006-01-02 15:04"))
-				rows := make([][]string, len(rep.Rows))
-				for i, r := range rep.Rows {
-					wait, median := "-", "-"
-					if r.MedianWait != nil {
-						wait = *r.MedianWait
-					}
-					if r.MedianBuild != nil {
-						median = *r.MedianBuild
-					}
-					perBead := "-"
-					if r.TokensPerBead != nil {
-						perBead = shortTokens(*r.TokensPerBead)
-					}
-					row := []string{r.Group}
-					if o.byDepot {
-						row = append(row, r.Depot)
-					}
-					row = append(row, r.Originator, r.Label, strconv.Itoa(r.Beads),
-						strconv.FormatFloat(r.SentBack, 'f', 1, 64),
-						strconv.Itoa(r.AtLimit),
-						strconv.FormatFloat(r.ReviewFixed, 'f', 1, 64),
-						strconv.FormatFloat(r.SecFixed, 'f', 1, 64),
-						strconv.Itoa(r.Failed), wait, median, perBead,
-						lowerBound(shortTokens(r.Tokens), r.Partial, r.Uncounted, r.Pending),
-						strconv.Itoa(r.Uncounted), strconv.Itoa(r.Pending))
-					rows[i] = row
-				}
-				header := "GROUP\tORIGINATOR\tLABEL\tBEADS\tSENT BACK\tAT LIMIT\tREVIEW FIXED\tSEC FIXED\tFAILED\tWAIT\tMEDIAN BUILD\tTOKENS/BEAD\tTOKENS\tUNCOUNTED\tPENDING"
-				if o.byDepot {
-					header = "GROUP\tDEPOT\tORIGINATOR\tLABEL\tBEADS\tSENT BACK\tAT LIMIT\tREVIEW FIXED\tSEC FIXED\tFAILED\tWAIT\tMEDIAN BUILD\tTOKENS/BEAD\tTOKENS\tUNCOUNTED\tPENDING"
-				}
-				table(w, header, rows)
-				for _, b := range rep.best {
-					if b.tooFew {
-						fmt.Fprintf(w, "best %s: too few beads to compare\n", b.label)
-						continue
-					}
-					fmt.Fprintf(w, "best %s: %s at %s sent back + repaired per bead (%d beads)\n",
-						b.label, b.group, strconv.FormatFloat(b.perBead, 'f', 1, 64), b.beads)
-				}
-				for _, n := range rep.Now {
-					if n.Route == nil {
-						fmt.Fprintf(w, "now %s: no default route\n", n.Label)
-						continue
-					}
-					fmt.Fprintf(w, "now %s: default %s -> %s", n.Label, n.Route.ID, n.Route.Groups)
-					if len(n.SetAside) > 0 {
-						fmt.Fprintf(w, " (own routes in %s)", strings.Join(n.SetAside, ", "))
-					}
-					fmt.Fprintln(w)
-				}
-				fmt.Fprintln(w, "BY HARNESS")
-				kinds := make([][]string, len(rep.ByKind))
-				for i, r := range rep.ByKind {
-					hours, median := "-", "-"
-					if r.Hours != nil {
-						hours = *r.Hours
-					}
-					if r.Median != nil {
-						median = *r.Median
-					}
-					stages := strings.Join(r.Stages, ", ")
-					if stages == "" {
-						stages = "-"
-					}
-					kinds[i] = []string{r.Kind, strconv.Itoa(r.Sessions), hours, median,
-						lowerBound(shortTokens(r.Tokens), r.Partial, r.Uncounted, r.Pending),
-						strconv.Itoa(r.Uncounted), strconv.Itoa(r.Pending), stages}
-				}
-				table(w, "KIND\tSESSIONS\tHOURS\tMEDIAN\tTOKENS\tUNCOUNTED\tPENDING\tSTAGES", kinds)
-				fmt.Fprintln(w, "CREW")
-				members := make([][]string, len(rep.Crew))
-				for i, r := range rep.Crew {
-					members[i] = []string{r.Member, strconv.Itoa(r.Sessions),
-						lowerBound(shortTokens(r.Tokens), r.Partial, r.Uncounted, 0),
-						strconv.Itoa(r.Uncounted)}
-				}
-				table(w, "MEMBER\tSESSIONS\tTOKENS\tUNCOUNTED", members)
+				printRouteReport(w, rep, o)
 			})
 		},
 	}
 	cmd.Flags().StringSliceVar(&prefixes, "prefix", []string{"difficulty:", "size:"}, "label prefixes to report, e.g. difficulty,size")
-	cmd.Flags().StringVar(&by, "by", "", "split each group row: depot (default: one row per group)")
+	cmd.Flags().StringArrayVar(&by, "by", nil, "split each group row: depot, model; repeat for both (default: one row per group)")
 	cmd.Flags().StringVar(&stage, "stage", "", "only this stage (default: every stage a herdr group works)")
 	cmd.Flags().StringVar(&since, "since", "", "only what is that new: 7d, 12h, 30m or RFC3339")
 	cmd.Flags().StringVar(&originator, "originator", "", "only this originator's beads (default: every originator's)")

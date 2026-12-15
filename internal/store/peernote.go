@@ -174,63 +174,44 @@ func (s *Store) PeerNote(ctx context.Context, bead, text, actor string) (*PeerNo
 	return out, err
 }
 
-// noteFlows are the repository flows that moving the beads the notes and
-// answers among msgs are for depends on, by the bead's UUID, read before
-// the write that takes them: git does not run inside one. A note for no
-// bead of the peer name has none, and neither has a bead whose flow is the
-// store's; an answer names its bead in the body.
-func (s *Store) noteFlows(ctx context.Context, name string, msgs []PeerMessage) map[string]*RepoFlows {
+// noteReads is what moving the beads the notes and answers among msgs are
+// for depends on, by the bead's UUID, read before the write that takes them:
+// git and disk do not run inside one. flows are their repository flows (none
+// for a bead whose flow is the store's), homes the store flow's stage files
+// (none for one whose flow is the repository's), and tips their branches'
+// tips, which an answer that reports a done keeps (branchTip): read for the
+// beads of answers alone, since a note reports no done and each read is a
+// git run. A note for no bead of the peer name has none; an answer names its
+// bead in the body.
+func (s *Store) noteReads(ctx context.Context, name string, msgs []PeerMessage) (map[string]*RepoFlows, map[string]*stageHome, map[string]string) {
 	var rows []*beadRow
+	answered := map[string]bool{}
 	_ = s.read(func(tx *bolt.Tx) error {
 		p, err := loadPeer(tx, name)
 		if err != nil {
 			return nil // said where the messages are taken
 		}
 		for _, m := range msgs {
-			rows = append(rows, takingRows(tx, p, m)...)
-		}
-		return nil
-	})
-	var out map[string]*RepoFlows
-	for _, row := range rows {
-		if repo, _ := s.repoFor(ctx, row.Depot, row.Type, PinnedFlow(&row.Bead)); repo != nil {
-			if out == nil {
-				out = map[string]*RepoFlows{}
+			for _, row := range takingRows(tx, p, m) {
+				rows, answered[row.UUID] = append(rows, row), answered[row.UUID] || m.Kind == PeerAsk
 			}
-			out[row.UUID] = repo
-		}
-	}
-	return out
-}
-
-// noteHomes are the store flow's stage files that moving the beads the
-// notes and answers among msgs are for depends on, by the bead's UUID,
-// read before the write that takes them: disk does not run inside one. A
-// note for no bead has none, and neither has a bead whose flow is the
-// repository's; an answer names its bead in the body.
-func (s *Store) noteHomes(ctx context.Context, name string, msgs []PeerMessage) map[string]*stageHome {
-	var rows []*beadRow
-	_ = s.read(func(tx *bolt.Tx) error {
-		p, err := loadPeer(tx, name)
-		if err != nil {
-			return nil
-		}
-		for _, m := range msgs {
-			rows = append(rows, takingRows(tx, p, m)...)
 		}
 		return nil
 	})
-	var out map[string]*stageHome
+	flows, homes, tips := map[string]*RepoFlows{}, map[string]*stageHome{}, map[string]string{}
 	for _, row := range rows {
 		repo, _ := s.repoFor(ctx, row.Depot, row.Type, PinnedFlow(&row.Bead))
+		if repo != nil {
+			flows[row.UUID] = repo
+		}
 		if home, _ := s.stageHomeBefore(&row.Bead, repo); home != nil {
-			if out == nil {
-				out = map[string]*stageHome{}
-			}
-			out[row.UUID] = home
+			homes[row.UUID] = home
+		}
+		if answered[row.UUID] {
+			tips[row.UUID] = s.branchTip(ctx, row.UUID)
 		}
 	}
-	return out
+	return flows, homes, tips
 }
 
 // takingRows are the beads moving m may move: the bead a note names in its

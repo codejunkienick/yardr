@@ -48,7 +48,7 @@ type ConnectorSetup struct {
 	Preset AskPreset `json:"preset"`
 	// Base is the region base the connector's calls go to, "" for the
 	// declarations' own. SignIn is the sign-in taken of what the
-	// connector offers, "" where it offers none.
+	// connector offers, "" where it offers none or the account is kept.
 	Base   string `json:"base,omitempty"`
 	SignIn string `json:"sign_in,omitempty"`
 	// Account is the source whose account the connector's sources take,
@@ -213,8 +213,8 @@ func (w *wtx) readConnectorSetup(argv []string) (*connectorSetupRead, error) {
 	for i, c := range carried {
 		ds[i] = decls[c.Name]
 	}
-	r.offered, _ = source.SignInOffer(pack, edge.URL, ds)
-	if r.setup.SignIn, err = source.PickSignIn(r.offered, s.SignIn); err != nil {
+	r.offered = source.SignInOffer(edge.URL, w.settingValue(HostedSetting) == "true", ds)
+	if r.setup.SignIn, err = source.PickSignIn(r.offered, s.SignIn, s.Account == AccountKeep); err != nil {
 		return nil, fmt.Errorf("connector %s: %w", pack, err)
 	}
 	if err := w.readSetupAccount(r); err != nil {
@@ -520,7 +520,7 @@ func (w *wtx) connectorSetupDoes(r *connectorSetupRead) ([]string, error) {
 		does = append(does, line)
 	}
 	if len(r.offered) > 0 {
-		does = append(does, fmt.Sprintf("the sign-in is %s, of %s.", s.SignIn, strings.Join(r.offered, " or ")))
+		does = append(does, source.SignInLine(s.SignIn, r.offered, w.settingValue(HostedSetting) == "true"))
 	}
 	if login := packLogin(r.decls, r.carried); login != nil {
 		does = append(does, loginStepLines(login.Run, login.Paste)...)

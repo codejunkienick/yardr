@@ -96,8 +96,8 @@ runner and limit, the command of an `exec` group or the agent kind and
 arguments of a `herdr` one, and the whole text of its prompt; approving adds
 the group as `group add` does. The `--set` words carry `cmd`, `args`, `dir`,
 `kind`, `prompt`, `worktrees` and `exit`: `cmd` and `args` are one word each, since a
-`--run` line is split at spaces and quotes nothing (a longer `cmd` is filed as
-a general card, described below with `group set`); `dir` and `worktrees` are a
+`--run` line is split at spaces and quotes nothing (a longer `cmd` goes
+beside the command, described below with `group set`); `dir` and `worktrees` are a
 directory under the yard's home or a depot; `kind` is one the yard knows;
 and `prompt` is the absolute path of a file under the yard's home, whose text
 `yardr bead ask` reads from the file and carries beside the command, and the
@@ -146,27 +146,25 @@ rewritten in place since, so that it no longer holds the text its name says,
 the card says so above the text it shows as the prompt now; it is no
 refusal. Nothing else rides in with them.
 
-A `cmd` of several words is filed as a general card, since no card of its own
-carries one. The yardmaster files it as it files a [rename](#renaming-a-group):
-`yardr bead ask <id> -` with `Q:`, `C:` and a `G:` line for each word of the
-command, each word whole ([chat.md](chat.md#questions-for-you)). Typed in a
-terminal, `group set assembly 'cmd=scripts/assemble --squash'` has four words,
-and the last is `cmd=scripts/assemble --squash`:
+A `cmd` of several words goes beside the command, whole, since a `--run` line
+is split at spaces: `yardr bead ask <id> -` with `Q:`, `C:`, an `R:` line of
+the command without it and an `E:` line of the `cmd` (`--run-cmd <command>`
+as a flag), which the yard takes as it stands and never splits
+([chat.md](chat.md#questions-for-you)):
 
 ```
 Q: May the assembly run its stage with --squash?
-C: Its command takes a flag, and no group set card carries two words.
-G: group
-G: set
-G: assembly
-G: cmd=scripts/assemble --squash
+C: Its command takes a flag.
+R: group set assembly
+E: scripts/assemble --squash
 ```
 
-The card shows the command whole and unchecked, without the `group set` card's
-view of the group as it stands and as it would be, and weighs `code`, as that
-card does. The operator approves or declines it. A `group add` with a longer
-`cmd` is filed the same way, with `--set` and `cmd=<command>` each a word of
-its own.
+The card is the `group set` card, with the group as it stands and as it would
+be, and the `cmd` quoted whole in its command,
+`yardr group set assembly 'cmd=scripts/assemble --squash'`. It goes beside the
+other settings of the card too, but never beside a `cmd=` in the command. A
+`group add` with a longer `cmd` is filed the same way, with an `R:` line of
+`group add <name> --runner exec ...` and the `E:` line.
 
 A group's `effort` ([Models](#models)) has a card too, which is `effort=<level>`
 in the same command: `yardr bead ask <id> -` with an `R: group set
@@ -579,6 +577,15 @@ prints them as `builders@Weekly<80,5h<90 else spare-builders`.
   window of its provider used up alike. A condition that names any window
   of the provider (`Weekly<80`, `<80`, `Weekly<100`) says which of them
   gate, and the others do not.
+
+  The machine source reports `load`, `swap`, `disk`, `mem` and `pressure`.
+  `swap` is how full the swap files are: on macOS it can stay high long after
+  memory is free, so it is not a signal of pressure and should not hold
+  builders. `pressure` is the window to use: on macOS it reads 0 at normal,
+  50 at warn and 100 at critical, so `machine.pressure<50` keeps builders
+  back at warn and critical; on Linux it is the percent of the last 10
+  seconds that some task stalled on memory. A Linux kernel without the PSI
+  file or with PSI disabled does not gate routes on `machine.pressure`.
 - **The pace instead of a number.** In place of a percentage the right
   side may be the window's target with an optional margin:
   `Weekly<target`, `Weekly<target+10`, `Weekly<target-5`. The target is
@@ -657,8 +664,13 @@ prints them as `builders@Weekly<80,5h<90 else spare-builders`.
   and nothing is tried after it. The bead gets one `quota_wait` event,
   logged once until it starts: `route`, `passed` (each group with its
   `reason` in words and the earliest `resets_at` among its windows that
-  failed), `reason` (the same on one line) and `resets_at`, the earliest
-  of them all. A source's windows may never reset, and then no `resets_at`
+  failed, and `machine` where those were all the machine's), `reason` (the
+  same on one line), `resets_at`, the earliest reset of them all, and
+  `cause`: `quota` for a provider's limit, or `machine` where the machine's
+  windows alone hold the bead. A `machine` wait gets one more event with
+  `cause` `machine_held` once it has lasted 15 minutes, or one with `quota`
+  if a provider's limit comes to hold the bead. A source's windows may never
+  reset, and then no `resets_at`
   is said. A source is asked at most once in five minutes for a route's
   conditions, however many beads are ready; the built-in machine source
   is re-read every pass, about every 30 seconds, since load moves faster
@@ -890,6 +902,20 @@ routed again, and the report shows the pattern. Nothing changes a route
 from those numbers: a person reads them and edits the routes or the
 rubric.
 
+`--by model` splits each group row per model the group's sessions ran,
+and adds a CACHED/BEAD column, the median cache reads per bead, beside
+TOKENS/BEAD; `--by depot --by model` splits by both. A session's model is
+the `reported` one of its `session_model_mismatch` event, else the model
+its `claimed` event names, else `-`. The bead's `metadata.model` is not
+read, since an edit after the claim would rename what a session ran. A
+bead two models worked counts in both rows: FAILED, the median build and
+the tokens are each model's own sessions', and send-backs, AT LIMIT, the
+fix columns and the wait are the bead's and show in both. CACHED/BEAD
+follows TOKENS/BEAD's completeness rules: only beads all of whose sessions
+in the row were counted or partial are in the median, the cell shows `-`
+where no bead qualifies, and it takes `≥` where the row has a partial,
+missing or pending session.
+
 The fix columns count the commits the review notes name new: a note of
 the `review` or the `review-security` stage — by its session's agent, or
 by whoever moved the bead out of that stage — names a commit SHA no
@@ -906,7 +932,8 @@ shapers work), so reviewer and shaping groups never win, and a label
 with no winner says too few beads to compare. Under the best lines, one
 now line per estimate label names the yard default a bead with the label
 matches today and the depots whose own routes set it aside. `--by depot`
-splits the rows only; best lines still compare each group across depots.
+and `--by model` split the rows only; best lines still compare each group
+across depots and models, counting each bead once.
 The now lines show current routing, so `--stage`, `--since` and
 `--originator` do not change them. Two edges are accepted: a re-review
 note after a merge rebase
@@ -1076,6 +1103,17 @@ before the tab is closed. A Muse or Grok session herdr names no id for is
 found by its worktree instead: the file whose metadata (Muse) or directory
 (Grok) names the worktree and which started within the session's first 15
 minutes.
+
+Some agents, Grok among them, write their count only as a turn ends, and the
+turn that moves a bead is still running when that call returns. So a session
+that ended `done` keeps its tab while herdr says its agent is `working`, for
+two minutes past its end at most. The next stage starts at once all the same.
+A bead back in the stage that session worked is the exception: the tab is
+closed first, since the new agent takes the same name. So a session that moves
+its bead within its own stage is still cut off, and a Grok one loses that
+count. A person who moves or closes a bead while its agent works ends the
+session `done` too, and the agent goes on for those two minutes; hold or
+release the bead to stop it at once.
 
 When the session has stopped, its handle holds a `count_due` (`stopped_at`)
 until the next pass reads the count and records it in one write: `usage` on the
@@ -1330,12 +1368,12 @@ for it is idle to herdr, and its harness wakes it when the command exits. So
 when a session reaches `idle`, the pane read for `session_idle` is first
 looked at for a line of the kind's `background`
 ([what yardr knows of a kind](#what-yardr-knows-of-a-kind)), in its last 6
-lines that are not empty: what the harness draws around its input, not what
-the agent wrote further up. Claude Code's are the line that ends its turn
-and its status line (seen 13 Oct 2026, 2.1.288):
+lines that are not empty, up to the input: what the harness draws under its
+input, not what the agent wrote above it. Claude Code's is its status line (seen 13 Oct
+2026, 2.1.288), which it redraws; the line that ends its turn
+(`· 1 shell still running`) is not read, since it stays after the shell ends:
 
 ```text
-✻ Brewed for 48s · done 12:44 AM · 1 shell still running
   ⏵⏵ auto mode on · 1 shell · ← 1 agent · ↓ to manage
 ```
 
@@ -1800,10 +1838,10 @@ bead or is at its `--limit` and leaves it unclaimed. It counts from when the
 bead entered the stage and not from its last note, so a bead that is talked
 about and never moved is told of too.
 
-`waited` is of the class `attention`
-([subscriptions.md](subscriptions.md#the-class-attention)): the yardmaster
-has it in its inbox, and so does a crew member or a user that subscribes to
-the class. It is raised once for each stay in the stage. A bead that leaves
+`waited` is not of the class `attention`
+([subscriptions.md](subscriptions.md#the-class-attention)). It reaches only
+crew members or users that subscribe to it by name. It is raised once for
+each stay in the stage. A bead that leaves
 and comes back is told of again when it has waited that long anew; one that
 stays is not, however long. A group with no `wait` raises nothing, and there
 is no default.
@@ -1986,7 +2024,7 @@ it while it is open), a tab per stage with `YARDR_DEPOT` and `YARDR_DEPOT_PATH`
 in place of `YARDR_BASE`, and writes the brief to `<dir>/.yardr/briefs/`.
 The brief says to work in the directory directly, commit nothing, touch
 only what the bead names and say in the note what was produced, by path.
-Once the bead closes its briefs are removed and its workspace closed; the
+Once the bead closes and its sessions stop, its briefs and workspace go; the
 directory is left as it is, so there is nothing to `keep`. An exec group
 runs in the directory with `YARDR_DEPOT_KIND=dir` and no `YARDR_BASE`,
 `YARDR_BRANCH` or `YARDR_WORKTREE` (not even ones the daemon inherited).
@@ -2134,7 +2172,7 @@ built into the binary and read once when yardr starts:
 | `login_env` | the variables of an API key the harness runs with when they are set in its session's environment. A kind that names them gets an API key choice on the yard's first-login ask ([crew.md](crew.md#the-yard-leads-a-harnesss-login)), which writes the given key into the crew member's environment and leads no login program; a kind with none gets no such choice. Claude Code and Codex name one each | the daemon |
 | `api_key` | the dialog the harness draws on its first start with such a key set and no login, which yardr answers with the accepting answer, as it answers folder trust: `dialog`, `answers`, `cursor`, as `trust` has them, and no `env`. A kind with none is left for a person | the herdr runner, at start |
 | `onboarding` | the screens the harness draws on a start before its input is up (onboarding in a fresh home, and the offers it makes behind it), which yardr answers in turn as it answers folder trust: a list of `dialog`, `answers`, `cursor`, as `trust` has them, and no `env`; an entry with no cursor is answered with Enter alone. Each entry is answered once, under its own mark. Claude Code names three: its theme picker, its security notes and its [offer of the fullscreen renderer](#claude-code), answered "Not now"; a kind with none is left for a person | the herdr runner, at start and on later passes |
-| `background` | the lines it draws around its input while a command its agent started in the background still runs, each a `pattern`: a session whose pane shows one at its `idle` limit is not told of as idle ([above](#a-command-runs-in-the-background); Claude Code has two, Muse one) | the daemon |
+| `background` | the lines it draws under its input while a command its agent started in the background still runs, each a `pattern`: a session whose pane shows one at its `idle` limit is not told of as idle ([above](#a-command-runs-in-the-background); Claude Code and Muse have one each) | the daemon |
 | `hints` | what the kind adds to a hint of yardr's, a sentence each. `reset`: what the harness may ask before it takes the prompt given at a usage limit's reset, for the event that says the prompt [was not taken](#a-window-that-resets-within-six-hours-is-waited-for) ([Kimi](#kimi) has one; no other kind has any) | the daemon |
 | `models` | how the installed harness's models are listed, for the group form: exactly one of `run` (a command whose output lists them), `file` (a file, or a glob of files, `~` being the home) and `list` (a fixed list); for `run` and `file`, `pick`, a pattern each of whose matches is a model, its groups joined with `/`, and optional `from` and `to`, patterns of the line the read begins at (that line included) and the later line it stops before. A command that fails and prints nothing, a single file that cannot be read and a glob that matches none fail the list; a command that fails with output is read, a glob skips a file it cannot read, and nothing picked is no models. Every kind with a file names one; a kind with none lists none | the group form, the Providers call |
 | `seed` | the JSON file in a session's home (`file`) that the harness keeps its first-start state in, and the key paths yardr sets true there, each a list of keys: `trusted`, with `{dir}` for the folder, before a session starts in the home itself, where an accept of the folder-trust dialog never sticks, and `onboarded`, once a login the yard led is made. A missing file is never created, a key already true leaves the file as it was, a value on the path that is not an object refuses the seed, and a seed that fails is warned of and the start goes on. Nothing is seeded where the session's environment sets the `model` source's `home_env`. Claude Code names one | the herdr runner |
@@ -2424,8 +2462,11 @@ are exact directory paths, and pins it on the session's handle when the
 conversation's transcript began at or after the session's launch, floored to
 the second. The directory can hold other panes' conversations,
 so the pin also needs that launch's first prompt in the transcript's first
-`USER_INPUT`. A pinned id never changes, and context reads only the pinned
-transcript; an unpinned session has no reading.
+`USER_INPUT`. A sibling crew in the same directory can overwrite the entry
+with its own conversation; yardr then falls back to scanning the transcripts
+for the launch's first prompt and a start at or after the launch. A pinned
+id never changes, and context reads only the pinned transcript; an unpinned
+session has no reading.
 
 Its sessions live in a database yardr does not read
 (`~/.gemini/antigravity-cli/conversations/*.db`), so no `model_reported`
@@ -2594,12 +2635,13 @@ response gives usage for a known model.
   screen, not typed`) or by the daemon later: the prompt stays pending, no
   delivery is counted and none is lost, and one `session_harness_starting`
   on the bead (or the crew member's journal) says so, its `tail` the pane's
-  last lines. The daemon looks again every ten seconds and types the prompt
-  once the input is there. The wait has no limit of its own: a bead's
-  session that stays idle is the group's `idle` limit's (`session_idle`,
-  with the pane's last lines again), and the event is in nobody's default
-  subscription. A pane that cannot be read, and any other kind, is typed as
-  before.
+  last lines, its `kind` the harness and its `version` the one installed; the
+  daemon's log line says all three. The daemon looks again every ten seconds
+  and types the prompt once the input is there. The wait has no limit of its
+  own: a bead's session that stays idle is the group's `idle` limit's
+  (`session_idle`, with the pane's last lines again), and the event is in
+  nobody's default subscription. A pane that cannot be read, and any other
+  kind, is typed as before.
 - **How a pane is read.** yardr reads an agent's pane without moving it.
   herdr answers a text read of a pane's recent lines (`herdr pane read
   --source recent` or `recent-unwrapped`, with more `--lines` than the
@@ -2644,9 +2686,11 @@ response gives usage for a known model.
   prompt, yardr writes a `session_blocked` event (visible in `yardr watch`);
   answer it in herdr and the session carries on.
 - **Worktrees are cleaned up when the bead closes**, not when a stage ends,
-  so later stages reuse them. A worktree with uncommitted or untracked changes
-  is kept (a `workspace_kept` event says why) and `yard/<bead>` branches are
-  never deleted. Set `--set cleanup=false` on a group to keep its worktrees.
+  so later stages reuse them, and only once every session of the bead is
+  stopped: a `done` agent still finishing its turn keeps the worktree until
+  then. A worktree with uncommitted or untracked changes is kept (a
+  `workspace_kept` event says why) and `yard/<bead>` branches are never
+  deleted. Set `--set cleanup=false` on a group to keep its worktrees.
   Reopening a bead checks its branch out again.
 - **Labels.** herdr nests each workspace under its depot's node, so labels
   leave the depot out: a bead's workspace is `<group> [<train>] <bead>` (the

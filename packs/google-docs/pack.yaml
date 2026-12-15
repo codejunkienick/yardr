@@ -21,6 +21,7 @@
 # reads, each update by its name, plain by the operator and as a user
 # by that user alone.
 name: google-docs
+api: 12
 kind: source
 setup: SETUP.md
 

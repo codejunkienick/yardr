@@ -34,7 +34,8 @@ const StateDone = "done"
 //	group  the group owning the bead, or whose session the event ended
 //	actor  who acted                  state       done (see StateDone)
 //	train   the bead, or a bead it blocks or is the parent of (direct edges)
-var YardrWhereKeys = []string{"bead", "depot", "type", "label", "stage", "from", "kind", "group", "actor", "train", "state"}
+//	cause   why an event was logged
+var YardrWhereKeys = []string{"bead", "depot", "type", "label", "stage", "from", "kind", "group", "actor", "train", "state", "cause"}
 
 // deliver decides, as bead event e is logged, which crew members it reaches
 // through yardr subscriptions and why, and records that on the event as
@@ -94,6 +95,10 @@ func (w *wtx) deliver(e *Event) error {
 	}
 	if err != nil {
 		return w.endWatchesOn(e, row, err)
+	}
+	ans := answerOf(w.Tx, w.catalogue(), row, e)
+	if ans != nil && ans.used {
+		cands = nil
 	}
 	out, told := map[string]any{}, map[string]any{}
 	text := ""
@@ -160,11 +165,11 @@ func (w *wtx) deliver(e *Event) error {
 			out[c.name] = got
 		}
 	}
-	// An answer reads in words wherever it lands, and reaches its asker
-	// without subscribing. The sentence is stored on the event, so the inbox
-	// and the notification read it without another lookup; the text for
-	// mentions was already read, so it cannot match a name in it.
-	if ans := answerOf(w.Tx, w.catalogue(), row, e); ans != nil {
+	// An answer reads in words wherever it lands, and reaches its asker without
+	// subscribing; a use is only recorded. The sentence is on the event for
+	// readers to read without another lookup. Subscriptions matched the note
+	// itself, so they cannot match names in the answer sentence.
+	if ans != nil {
 		e.Data["answer"] = ans.line
 		// A sentence that names a command whose typed words carry a value or
 		// a path, a depot-push approval, or the words of a login ask taken back when the login ended,
@@ -180,7 +185,7 @@ func (w *wtx) deliver(e *Event) error {
 		if ans.session != "" {
 			e.Data["ask_session"] = ans.session
 		}
-		if ans.asker != e.Actor {
+		if ans.asker != e.Actor && !ans.used {
 			if w.Bucket(bCrew).Get([]byte(ans.asker)) != nil {
 				prev, _ := out[ans.asker].(string)
 				out[ans.asker] = best(prev, ReasonAnswered)
@@ -198,7 +203,7 @@ func (w *wtx) deliver(e *Event) error {
 		// not answered, which is the asker's alone. A stage ask's answer moves
 		// the bead in the same write, so nobody needs to act on it, and it
 		// tells no stage subscriber.
-		if ans.stage == "" && len(cands) > 0 &&
+		if ans.stage == "" && !ans.used && len(cands) > 0 &&
 			w.Bucket(bCrew).Get([]byte(ans.asker)) == nil &&
 			w.Bucket(bUsers).Get([]byte(ans.asker)) == nil {
 			staged := maps.Clone(fields)
@@ -319,6 +324,7 @@ type answeredAsk struct {
 	stage   string // the ask's stage, "" for no stage ask
 	line    string
 	held    bool // the line names a command whose typed words carry a value or a path, or the words of a login ask taken back when the login ended
+	used    bool // a use of the pick: it reads as one, and answers nobody
 }
 
 // answerOf reads the answer the noted event e added, with its ask and the
@@ -368,7 +374,7 @@ func answerOf(tx *bolt.Tx, cat Catalogue, row *beadRow, e *Event) *answeredAsk {
 	}
 	_, wordsHeld := HeldYardWords(e.Actor, ans.Words)
 	return &answeredAsk{asker: askNote.Author, session: askNote.Session, stage: ask.Stage, line: answerSentence(cat, e.Actor, row.ID, askNote.Author, ans.Ask, ask, ans, n, prev),
-		held: ans.Ran != nil && (ask.Run != nil && RunHeld(*ask.Run) || ask.DepotPush != nil) || ans.TakeBack && wordsHeld}
+		held: ans.Ran != nil && (ask.Run != nil && RunHeld(*ask.Run) || ask.DepotPush != nil) || ans.TakeBack && wordsHeld, used: ans.Used != ""}
 }
 
 // answerSentence is an answer as one line of an inbox: who, which bead and
@@ -421,6 +427,8 @@ func answerSentence(cat Catalogue, actor, bead, asker string, askSeq uint64, ask
 	case ans.Later:
 		until := n.At.Add(LaterFor).Local().Format("2006-01-02 15:04")
 		return oneLine(fmt.Sprintf("%s put aside %s ask %d %s until %s", actor, bead, askSeq, question, until))
+	case ans.Used != "":
+		return oneLine(fmt.Sprintf("%s used %s ask %d %s: %s", actor, bead, askSeq, question, ans.Used))
 	case ans.TakeBack:
 		return oneLine(fmt.Sprintf("%s took back %s ask %d %s%s", actor, bead, askSeq, question, words))
 	case ans.Decline:
@@ -508,6 +516,9 @@ func beadFields(tx *bolt.Tx, e *Event, row *beadRow, need map[string]bool) map[s
 	str := func(k string) string { s, _ := e.Data[k].(string); return s }
 	f := map[string][]string{
 		"bead": {row.ID}, "type": {row.Type}, "label": row.Labels, "kind": kindWords(e.Kind), "actor": {e.Actor},
+	}
+	if cause := str("cause"); cause != "" {
+		f["cause"] = []string{cause}
 	}
 	if row.Depot != nil {
 		f["depot"] = []string{*row.Depot}

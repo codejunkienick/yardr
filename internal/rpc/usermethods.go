@@ -9,6 +9,8 @@ import "reflect"
 func (u *UserServer) serveMethods() {
 	u.api.methods["Settings"] = method{"Settings", reflect.ValueOf(u.settings)}
 	u.api.methods["Bead"] = method{"Bead", reflect.ValueOf(u.bead)}
+	u.api.methods["AddNote"] = method{"AddNote", reflect.ValueOf(u.addNote)}
+	u.api.methods["Pages"] = method{"Pages", reflect.ValueOf(u.pages)}
 	u.api.methods["Arrivals"] = method{"Arrivals", reflect.ValueOf(u.arrivals)}
 	u.api.methods["UserAsks"] = method{"UserAsks", reflect.ValueOf(u.userAsks)}
 	u.api.methods["UserOpenAsks"] = method{"UserOpenAsks", reflect.ValueOf(u.userOpenAsks)}

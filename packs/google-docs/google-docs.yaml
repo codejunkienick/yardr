@@ -240,6 +240,13 @@ calls:
     build: [google-docs/build-edit]
     answer: { select: [documentId, replies], errors: [error.message, error.status] }
 
-# The mint runs gws on this machine; GWS_BIN may name another copy.
+# The mint runs gws on this machine; GWS_BIN may name another copy. The
+# google-docs/build-* commands run jq, with no install named: the machine's
+# package manager has it.
+# install-gws leaves it in ~/.local/bin where npm cannot write its global
+# directory, which a server's PATH need not hold: any names the mint's
+# common directories, so the yard finds gws there all the same.
 needs:
-  - { program: gws, env: GWS_BIN, install: [install-gws] }
+  - { program: gws, env: GWS_BIN, any: [~/.local/bin/gws, ~/.cargo/bin/gws, /opt/homebrew/bin/gws, /usr/local/bin/gws], install: [install-gws] }
+  - { program: jq }
+  - { program: curl }

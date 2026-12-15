@@ -1330,6 +1330,15 @@ func TestReplaceNotePage(t *testing.T) {
 	if _, err := api.ReplaceNotePage(ctx, b.ID, two.Seq, 2, store.BlobFile{Hash: freshRef.Hash, Name: "door.html"}, "sam"); err != nil {
 		t.Errorf("the second of two pages by number: %v", err)
 	}
+	// A kept page's version is never replaced in place.
+	kept, err := api.PublishPage(ctx, store.NewPage{Title: "kept", Files: []store.BlobFile{{Hash: page.Hash, Name: "p.html"}}}, "jo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.ReplaceNotePage(ctx, kept.Bead.ID, kept.Note.Seq, 0, store.BlobFile{Hash: freshRef.Hash}, "jo"); err == nil ||
+		!strings.Contains(err.Error(), "a page's version is kept: publish a new one") {
+		t.Errorf("ReplaceNotePage on a kept page = %v, want version-kept refusal", err)
+	}
 }
 
 // MailBlob answers a blob a mail names to the mail's sender or recipient,

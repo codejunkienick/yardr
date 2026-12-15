@@ -311,7 +311,7 @@ func TestReadEmbeddedPackCarriesPresets(t *testing.T) {
 	if len(r.Presets) != 3 || r.Presets[0].Name != "read" || r.Presets[1].Name != "drafts" || r.Presets[2].Name != "everything" {
 		t.Fatalf("the google-mail presets = %+v", r.Presets)
 	}
-	want := [][]string{{"read"}, {"read", "draft"}, {"read", "draft", "draft_edit"}}
+	want := [][]string{{"read", "attachment_file"}, {"read", "attachment_file", "draft"}, {"read", "attachment_file", "draft", "draft_edit"}}
 	for i, p := range r.Presets {
 		if len(p.Grants) != 1 || p.Grants[0].Source != "google-mail" {
 			t.Fatalf("preset %s grants %+v", p.Name, p.Grants)
@@ -333,7 +333,7 @@ func TestPresetReaderFor(t *testing.T) {
 	pr, err := read("google-mail", "drafts")
 	if err != nil || pr.Pack != "google-mail" || pr.Preset != "drafts" ||
 		!strings.HasPrefix(pr.Label, "embedded in yardr ") ||
-		strings.Join(pr.Calls, ",") != "read,draft" {
+		strings.Join(pr.Calls, ",") != "read,attachment_file,draft" {
 		t.Fatalf("google-mail drafts = %+v, %v", pr, err)
 	}
 	// A pack of two sources answers each source's calls alone.
@@ -651,10 +651,10 @@ func TestPackApplyTelegramCard(t *testing.T) {
 	}
 }
 
-// Each google pack applies by one card: mail, drive, docs with slides,
-// calendar and sheets each fit the card's line limit, where the one google
-// pack's 75 lines did not. The count per pack is pinned, so a
-// declaration that grows past the limit fails here and not at a
+// Each google pack applies by one card: mail, drive, drive-shared, docs
+// with slides, calendar and sheets each fit the card's line limit, where
+// the one google pack's 75 lines did not. The count per pack is pinned,
+// so a declaration that grows past the limit fails here and not at a
 // person's card.
 func TestPackApplyGoogleCardsFit(t *testing.T) {
 	ctx := context.Background()
@@ -675,8 +675,9 @@ func TestPackApplyGoogleCardsFit(t *testing.T) {
 		sources []string
 		lines   int
 	}{
-		{"google-mail", []string{"google-mail"}, 20},
-		{"google-drive", []string{"google-drive"}, 30},
+		{"google-mail", []string{"google-mail"}, 23},
+		{"google-drive", []string{"google-drive"}, 36},
+		{"google-drive-shared", []string{"google-drive-shared"}, 14},
 		{"google-docs", []string{"google-docs", "google-slides"}, 33},
 		{"google-calendar", []string{"google-calendar"}, 16},
 		{"google-sheets", []string{"google-sheets"}, 14},

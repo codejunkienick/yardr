@@ -119,7 +119,7 @@ const SignInWithin = time.Hour
 
 // SigningIn reports whether beads hold an open sign-in of user to the harness
 // kind at now: their own login is being made, by the person, and no one else
-// can log in a session that sits at its login screen on it.
+// can log in a session that is not logged in on it.
 func SigningIn(beads []Bead, user, kind string, now time.Time) bool {
 	_, ok := SigningInBead(beads, user, kind, now)
 	return ok

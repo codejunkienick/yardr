@@ -987,6 +987,7 @@ func drainMini(t *testing.T, st *store.Store, home, dir string) {
 // is left alone and fails nothing, and so is one the pack no longer carries
 // that its last import installed (dropped, which a card never prunes).
 func TestCarryDepotPack(t *testing.T) {
+	t.Parallel()
 	st, home, bead, dir := depotYard(t)
 	writeMiniPack(t, dir, "build v2\n", "review v2\n")
 	ask := packAskOf("mini")
@@ -1439,6 +1440,7 @@ func carryTakenBesideOwn(t *testing.T) {
 // the named depot. A pack that fits is a whole card; each pack too large
 // for one is a summary.
 func TestCarryFirstInstallFromItsAsk(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		pack    string
 		summary bool

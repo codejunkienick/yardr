@@ -282,7 +282,7 @@ func TestBeadAskRunAndApprove(t *testing.T) {
 	in := strings.NewReader("1\n")
 	_, errOut, err := gated(t, y, false, in, b.ID, "1", "--approve")
 	wantGate := "ask 1 is weighty (trust), and a command with no terminal to type its number at cannot approve it. " +
-		"Approve it in footplate, or in a terminal on the yard's machine: yardr bead answer " + b.ID + " 1 --approve"
+		"Approve it in footplate, or in a terminal on the yard's machine: " + yardrAt(y.home) + " bead answer " + b.ID + " 1 --approve"
 	if err == nil || err.Error() != wantGate || in.Len() != 2 || errOut != "" {
 		t.Fatalf("weighty approval without a terminal = %v, input left %d, stderr %q", err, in.Len(), errOut)
 	}
@@ -882,11 +882,14 @@ func TestRunListIsTheCLIs(t *testing.T) {
 		"yardr user identity <user> --source <source> [--id <id>] [--key <key>]": {
 			"user identity ada --source crm --id u1",
 		},
+		"yardr crew identity <crew> --source <source> [--id <id>] [--key <key>]": {
+			"crew identity yardmaster --source crm --id u2",
+		},
 		"yardr settings set <key> <value>": {"settings set max_sessions 20"},
 		"yardr peer rename <old> <new>":    {"peer rename airy north"},
 		"yardr up":                         {"up"},
 		"yardr depot test <depot>":         {"depot test web"},
-		"yardr depot add <name> --clone <url> [--kind git] [--base <branch>]": {"depot add shed --clone file:///repos/shed.git"},
+		"yardr depot add <name> --clone <url> [--kind git] [--base <branch>] | yardr depot add <name> --kind dir": {"depot add shed --clone file:///repos/shed.git", "depot add notes --kind dir"},
 		"yardr flow set <name>": {"flow set code"},
 		"yardr flow set-stage <flow> <stage> [--digest <sha256|none>]": {"flow set-stage code review"},
 		"yardr flow copy-repo <depot> [<place>]":                       {"flow copy-repo web", "flow copy-repo web type/issue"},
@@ -1269,7 +1272,7 @@ func TestRunListIsTheCLIs(t *testing.T) {
 				}
 				continue
 			}
-			if use == "yardr depot add <name> --clone <url> [--kind git] [--base <branch>]" {
+			if use == "yardr depot add <name> --clone <url> [--kind git] [--base <branch>] | yardr depot add <name> --kind dir" {
 				ctx := context.Background()
 				// A depot add approval is carried out by the server after
 				// it, as an up's is, so there is no typed state to compare
@@ -2344,8 +2347,8 @@ func TestBeadAskRunSourceAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"its limits command [aiquokka, {provider}, --json] says what the subscription of agy as agy, claude as claude, codex as codex, grok as grok, kimi as kimi, muse as muse still carries.",
-		"command file aiquokka: [aiquokka, {provider}, --json] (limits.command",
+		"its limits command [aiquokka, {provider}, --no-refresh, --json] says what the subscription of agy as agy, claude as claude, codex as codex, copilot as copilot, grok as grok, kimi as kimi, muse as muse still carries.",
+		"command file aiquokka: [aiquokka, {provider}, --no-refresh, --json] (limits.command",
 	} {
 		if !strings.Contains(shown, want) {
 			t.Errorf("prime lacks %q:\n%s", want, shown)

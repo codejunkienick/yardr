@@ -19,8 +19,8 @@ import (
 
 // memberEdge is a stand-in edge that records, for each member report,
 // whether the yard user and the mapping stood at the moment it heard
-// the report, and that a test can take down (no answer at all) and
-// bring back at the same address.
+// the report, and that a test can take down (no answer at all, to a
+// report or a read of states) and bring back at the same address.
 type memberEdge struct {
 	edge *standin.Edge
 	st   *store.Store
@@ -31,7 +31,7 @@ type memberEdge struct {
 }
 
 func (m *memberEdge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == edgelink.MemberAddPath || r.URL.Path == edgelink.MemberRemovePath {
+	if r.URL.Path == edgelink.MemberAddPath || r.URL.Path == edgelink.MemberRemovePath || r.URL.Path == edgelink.MemberStatePath {
 		m.mu.Lock()
 		down := m.down
 		m.mu.Unlock()
@@ -45,6 +45,8 @@ func (m *memberEdge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+	}
+	if r.URL.Path == edgelink.MemberAddPath || r.URL.Path == edgelink.MemberRemovePath {
 		_, userErr := m.st.GetUser(context.Background(), "eve")
 		all, _ := m.st.Settings(context.Background())
 		m.mu.Lock()
@@ -98,7 +100,9 @@ func inviteAsk(command string) store.Ask {
 
 // Approving an invite and carrying it out makes the user and the
 // mapping before the edge hears the report, and the card reads as
-// carried out only once the report lands.
+// carried out only once the report lands, with its result saying whether
+// the edge mailed, in the words of the invite design (3.3) for each thing
+// the edge says of it.
 func TestCarryInviteReportsAfterUserAndMapping(t *testing.T) {
 	ctx := context.Background()
 	st, _, bead, edge, wrapped, c, _ := teammateCarrierYard(t)
@@ -127,11 +131,48 @@ func TestCarryInviteReportsAfterUserAndMapping(t *testing.T) {
 	if calls := wrapped.calls(); len(calls) != 1 || calls[0] != "/member/add user=true mapping=true" {
 		t.Fatalf("at the report the yard stood as %v, want the user and the mapping already standing", calls)
 	}
-	if rec := carryState(t, st, bead, seq); rec.State != store.CarryDone {
+	// The stand-in says nothing of mail here, as an edge from before the
+	// field does: the result still says the edge took the report, and
+	// says it did not say.
+	const took = "user eve added as a member, eve@example.net is mapped to them, and the edge took the member add\n"
+	if rec := carryState(t, st, bead, seq); rec.State != store.CarryDone || rec.Result != took+"the edge did not say whether it sent mail." {
 		t.Fatalf("the record = %+v", rec)
 	}
-	if lines := resolvedLines(t, st, bead, seq); !strings.Contains(lines, "approved, ran: yardr user invite eve") {
+	if lines := resolvedLines(t, st, bead, seq); !strings.Contains(lines, "approved, ran: yardr user invite eve") || !strings.Contains(lines, "the edge did not say whether it sent mail.") {
 		t.Fatalf("the carried-out card reads:\n%s", lines)
+	}
+
+	// Each thing the edge says of mail reads in the result in the design's
+	// words. The edge gives its time in a zone no yard sits in, and the
+	// words read it in the yard's, as HH:MM.
+	mailed := time.Date(2026, 12, 9, 10, 12, 0, 0, time.FixedZone("edge", 13*3600+37*60))
+	hhmm := mailed.Local().Format("15:04")
+	for _, tc := range []struct {
+		name, mail string
+		mailed     time.Time
+		want       string
+	}{
+		{"sent", "sent", mailed, "the edge mailed eve@example.net a link to set a password, at " + hhmm + "."},
+		{"sent with no time", "sent", time.Time{}, "the edge mailed eve@example.net a link to set a password."},
+		{"account", "account", time.Time{}, "the edge sent no mail: eve@example.net has an account there already. They sign in with it and find the invite waiting on the edge's page; tell them."},
+		{"recent", "recent", mailed, "the edge had mailed eve@example.net at " + hhmm + ", so it sent no second; that link is still good. If they cannot find it, they can ask for another on the edge's sign-in page."},
+		{"recent with no time", "recent", time.Time{}, "the edge had mailed eve@example.net, so it sent no second; that link is still good. If they cannot find it, they can ask for another on the edge's sign-in page."},
+		{"active", "active", time.Time{}, "the edge sent no mail: eve@example.net already accepted this invite and nothing waits for them to accept. They can pair a device."},
+		{"none", "none", time.Time{}, "the edge sent no mail and does not say why; ask the service operator."},
+		{"a word it has no sentence for", "queued", mailed, "the edge did not say whether it sent mail."},
+	} {
+		stm, _, beadm, edgem, _, cm, _ := teammateCarrierYard(t)
+		edgem.Behave(func(b *standin.EdgeBehaviour) { b.MemberMail, b.MemberMailed = tc.mail, tc.mailed })
+		seqm := askApprove(t, stm, beadm, inviteAsk("user invite eve --email eve@example.net"))
+		if did, err := cm.carryNext(ctx); err != nil || !did {
+			t.Fatalf("carryNext (%s) = %v, %v", tc.name, did, err)
+		}
+		if rec := carryState(t, stm, beadm, seqm); rec.State != store.CarryDone || rec.Result != took+tc.want {
+			t.Errorf("the edge saying %s: the record = %+v, want the result %q", tc.name, rec, took+tc.want)
+		}
+		if lines := resolvedLines(t, stm, beadm, seqm); !strings.Contains(lines, tc.want) {
+			t.Errorf("the edge saying %s: the card reads:\n%s\nwant %q", tc.name, lines, tc.want)
+		}
 	}
 
 	// An operator invite makes an operator, never marked.
@@ -143,9 +184,16 @@ func TestCarryInviteReportsAfterUserAndMapping(t *testing.T) {
 	if u, err := st2.GetUser(ctx, "eve"); err != nil || !u.IsOperator() || u.OwnLoginOnly {
 		t.Fatalf("the operator invite made %+v, %v", u, err)
 	}
-	// A member invited with crew-talk is not marked.
-	st3, _, bead3, _, _, c3, _ := teammateCarrierYard(t)
-	askApprove(t, st3, bead3, inviteAsk("user invite eve --email eve@example.net --crew-talk yes"))
+	// A member invited with crew-talk is not marked. This one is filed by
+	// InviteTeammate, a device's filing call, and approved as any card is.
+	st3, _, _, _, _, c3, _ := teammateCarrierYard(t)
+	filed, err := st3.InviteTeammate(ctx, "eve", "eve@example.net", "", true, false, "yardmaster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st3.ApproveAsk(ctx, filed.Bead, filed.Ask, "mckean", true, nil, 0); err != nil {
+		t.Fatal(err)
+	}
 	if did, err := c3.carryNext(ctx); err != nil || !did {
 		t.Fatalf("carryNext (crew-talk) = %v, %v", did, err)
 	}
@@ -197,7 +245,7 @@ func TestCarryInviteEdgeDownLeavesYardWritesAndRetries(t *testing.T) {
 func TestCarryUninviteReportsBeforeUserGoes(t *testing.T) {
 	ctx := context.Background()
 	st, home, bead, edge, wrapped, c, srv := teammateCarrierYard(t)
-	if err := st.InviteTeammate(ctx, "eve", "eve@example.net", store.RoleMember, false, "mckean"); err != nil {
+	if err := st.WriteInvite(ctx, "eve", "eve@example.net", store.RoleMember, false, "mckean"); err != nil {
 		t.Fatal(err)
 	}
 	yard, err := store.Load(config.At(home).PeerKey())
@@ -207,7 +255,7 @@ func TestCarryUninviteReportsBeforeUserGoes(t *testing.T) {
 	settings, _ := st.Settings(ctx)
 	edgeRow, _, _ := store.EdgeOf(settings)
 	client := &edgelink.Client{URL: srv.URL, HTTP: srv.Client()}
-	if err := client.MemberAdd(ctx, edgeRow.Key, yard, edgelink.MemberAdd{YardHandle: "mckean", YardName: "edgeyard", Email: "eve@example.net", YardUser: "eve", InvitedBy: "mckean", YardKey: store.Public(yard)}); err != nil {
+	if _, err := client.MemberAdd(ctx, edgeRow.Key, yard, edgelink.MemberAdd{YardHandle: "mckean", YardName: "edgeyard", Email: "eve@example.net", YardUser: "eve", InvitedBy: "mckean", YardKey: store.Public(yard)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.AddDevice(ctx, "eve", "phone", "mckean"); err != nil {
@@ -242,7 +290,7 @@ func TestCarryUninviteReportsBeforeUserGoes(t *testing.T) {
 func TestCarryUninviteEdgeDownStillRemovesAndRetries(t *testing.T) {
 	ctx := context.Background()
 	st, _, bead, edge, wrapped, c, _ := teammateCarrierYard(t)
-	if err := st.InviteTeammate(ctx, "eve", "eve@example.net", store.RoleMember, false, "mckean"); err != nil {
+	if err := st.WriteInvite(ctx, "eve", "eve@example.net", store.RoleMember, false, "mckean"); err != nil {
 		t.Fatal(err)
 	}
 	seq := askApprove(t, st, bead, inviteAsk("user uninvite eve"))
@@ -371,7 +419,7 @@ func TestCarryMemberRefusalFailsWithEdgeWords(t *testing.T) {
 	}
 
 	st4, _, bead4, edge4, _, c4, _ := teammateCarrierYard(t)
-	if err := st4.InviteTeammate(ctx, "eve", "eve@example.net", store.RoleMember, false, "mckean"); err != nil {
+	if err := st4.WriteInvite(ctx, "eve", "eve@example.net", store.RoleMember, false, "mckean"); err != nil {
 		t.Fatal(err)
 	}
 	edge4.Behave(func(b *standin.EdgeBehaviour) {
@@ -445,7 +493,7 @@ func TestCarryInviteOwedRetryKeepsOperatorsRemoval(t *testing.T) {
 func TestCarryUninviteOwedRetryKeepsNewUser(t *testing.T) {
 	ctx := context.Background()
 	st, _, bead, edge, wrapped, c, _ := teammateCarrierYard(t)
-	if err := st.InviteTeammate(ctx, "eve", "eve@example.net", store.RoleMember, false, "mckean"); err != nil {
+	if err := st.WriteInvite(ctx, "eve", "eve@example.net", store.RoleMember, false, "mckean"); err != nil {
 		t.Fatal(err)
 	}
 	seq := askApprove(t, st, bead, inviteAsk("user uninvite eve"))

@@ -82,8 +82,8 @@ type yardState struct {
 	// Crew is how many the yard has; Failing those that do not start.
 	Crew    int           `json:"crew"`
 	Failing []failingCrew `json:"failing"`
-	// Login are the crew at their harness's login screen: their session
-	// runs, and the harness is not logged in.
+	// Login are the crew whose session runs and whose harness is not logged
+	// in: at its login screen, or answering a nudge that it is not.
 	Login []loginCrew `json:"login,omitempty"`
 	Held  []string    `json:"held"`
 	// Cycles are the beads that block each other in a circle, each as
@@ -143,8 +143,8 @@ type failingCrew struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-// loginCrew is a crew member at its harness's login screen: the kind it runs
-// on and the line of the screen the daemon saw.
+// loginCrew is a crew member whose harness is not logged in: the kind it
+// runs on and the line the daemon saw, its login screen's or a nudge's.
 type loginCrew struct {
 	Name string `json:"name"`
 	For  string `json:"for,omitempty"` // the conversation's user, "" for the line session's
@@ -405,7 +405,7 @@ func readState(ctx context.Context, cfg *config.Config, st store.API, crew []sto
 	state.Yardmaster = &yardmasterState{Name: yardmaster}
 	for _, r := range crew {
 		login := func(user string, cs store.CrewSession) {
-			// At its login screen with a session that runs: the
+			// Not logged in with a session that runs: the
 			// yardmaster's own line says it runs, and this one says its
 			// harness is not logged in.
 			if line, _ := cs.Handle[dispatch.HarnessLoginKey].(string); cs.Live() && line != "" {

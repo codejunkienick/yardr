@@ -43,6 +43,8 @@ type HealthDaemon struct {
 
 type HealthView struct {
 	Build string `json:"build"`
+	// As is the view's fixed acting user (--as), empty in JWT mode or without --as.
+	As string `json:"as,omitempty"`
 }
 
 // describeServer is the server probe /health reads; tests replace it.
@@ -55,7 +57,11 @@ var describeServer = server.Describe
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	home := config.At(s.home)
-	data := Health{Status: "ok", View: HealthView{Build: version.Current()}}
+	view := HealthView{Build: version.Current()}
+	if s.jwt == nil {
+		view.As = s.As()
+	}
+	data := Health{Status: "ok", View: view}
 	whole := true
 	if info, answers := describeServer(ctx, home); answers {
 		data.Server.Build = info.Revision

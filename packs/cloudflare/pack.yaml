@@ -1,17 +1,20 @@
 # Cloudflare as a connector of kind source: the integration, imported into
 # the yard and into no depot. What Cloudflare is here: the declared
-# source cloudflare, which lists the account, its zones, its Workers
-# scripts and its Email Routing rules and addresses as wrangler reads
-# them, and uploads Workers, puts their secrets and makes or edits
-# Email Routing rules as wrangler writes them, each write on its own
-# card.
+# source cloudflare, which reads the account, its zones, its Workers
+# scripts, its Email Routing rules and addresses, a zone's DNS records,
+# an account's tunnels and their published application routes, and a
+# zone's cache rules, and uploads Workers, puts their secrets and makes
+# or edits Email Routing rules as wrangler writes them, makes or edits
+# DNS records, and sets a tunnel's routes and a zone's cache rules,
+# each write on its own card. No preset grants the DNS, tunnel or cache
+# writes: each is proposed and approved alone.
 #
 #   yardr connector apply cloudflare
 #
 # The source is named cloudflare: yardr knows Cloudflare as this connector
 # alone.
 name: cloudflare
-api: 2
+api: 13
 kind: source
 setup: SETUP.md
 
@@ -24,10 +27,10 @@ sources:
 # and terminal connector apply ignores them.
 presets:
   read:
-    about: List accounts, zones, Workers scripts and Email Routing rules and addresses; change nothing
+    about: List accounts, zones, Workers scripts, Email Routing rules and addresses, DNS records, tunnels and their routes, and cache rules; change nothing
     grants:
       cloudflare: [read]
   deploy:
-    about: Read as read does, and upload Workers, put Worker secrets and make or edit Email Routing rules
+    about: Read as read does, and upload Workers, put Worker secrets and make or edit Email Routing rules; it covers no DNS, tunnel or cache rule write, each of which goes on its own card
     grants:
       cloudflare: [read, worker_upload, worker_secret, email_rule, email_rule_edit]

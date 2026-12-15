@@ -187,7 +187,7 @@ func TestAskDefaultRefusals(t *testing.T) {
 			mod: func(a *Ask) { a.By = y.byIn(90 * time.Minute) }, want: []string{"ask_default_min 2h"}},
 		{name: "a time too far ahead", mod: func(a *Ask) { a.By = y.byIn(31 * 24 * time.Hour) }, want: []string{"more than 30d ahead"}},
 		{name: "the setting off", setup: func() { set(AskDefaultsSetting, "off") },
-			want: []string{"ask_defaults is off", "yardr settings set ask_defaults on"}},
+			want: []string{"ask_defaults is off", "yardr settings set ask_defaults on", "or on a settings set run card"}},
 		{name: "the setting never set", setup: func() { set(AskDefaultsSetting, "") }, want: []string{"ask_defaults is off"}},
 		{name: "a closed bead", setup: func() {
 			if _, err := y.CloseBead(y.ctx, y.bead, "done", Expect{}, "yardmaster"); err != nil {

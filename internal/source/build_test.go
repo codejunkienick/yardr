@@ -118,6 +118,21 @@ calls:
 	runEmpty := strings.Replace(runTestDeclaration, "run: [mail/imap, search]", "run: []", 1)
 	runWords := strings.Replace(runTestDeclaration, "run: [mail/imap, search]", "run: mail/imap search", 1)
 	runUpdate := strings.Replace(runTestDeclaration, "    kind: read\n    about: Find", "    kind: update\n    about: Find", 1)
+	// A check is answered in JSON, so a call that answers with a file is no
+	// check, whether a command writes the file or a request fetches it.
+	runFileCheck := `name: mail
+base: http://127.0.0.1:1143
+check: attachment
+calls:
+  attachment:
+    kind: read
+    run: [mail/imap, attachment]
+    answer: { file: true }
+`
+	requestFileCheck := strings.Replace(runFileCheck, "run: [mail/imap, attachment]", "request: { method: GET, path: /attachment }", 1)
+	// Most file calls take an id as well: the check is told what the call is
+	// before what it takes, or the refusal of a file would never show.
+	fileCheckWithParam := strings.Replace(runFileCheck, "    kind: read\n", "    kind: read\n    params: { id: { type: string } }\n", 1)
 	for name, tc := range map[string]struct {
 		text string
 		want string
@@ -137,6 +152,9 @@ calls:
 		"run command in a word":   {runWords, "want a list of strings"},
 		"run update":              {runUpdate, "a call that names run is a read"},
 		"run check with a param":  {runCheckDeclaration, "check: search needs a parameter: the check is a call without any"},
+		"run file check":          {runFileCheck, "check: attachment answers with a file: the check is answered in JSON, and a file call writes a file"},
+		"request file check":      {requestFileCheck, "check: attachment answers with a file: the check is answered in JSON, and a file call writes a file"},
+		"file check with a param": {fileCheckWithParam, "check: attachment answers with a file: the check is answered in JSON, and a file call writes a file"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Parse("test.yaml", []byte(tc.text))

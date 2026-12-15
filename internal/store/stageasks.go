@@ -80,23 +80,25 @@ func (s *Store) stageHomeBefore(pre *Bead, repo *RepoFlows) (*stageHome, error) 
 // Broken is why the section is broken, a parse error or an outcome that
 // does not resolve under f; nil with no error when the stage has no
 // template. Fatal is changedMeanwhile when home is stale, the flow it was
-// read for is not f: the write is tried again with fresh files.
+// read for is not f: the write is tried again with fresh files. A card of
+// moves keeps the `summary:` lines of the flow's stages, and no first sentence.
 func stageTemplate(f *Flow, src *FlowSource, repo *RepoFlows, home *stageHome, stage string) (tmpl *AskTemplate, broken, fatal error) {
 	if f == nil {
 		return nil, nil, nil
 	}
-	var sf *StageFile
+	var file func(string) *StageFile
 	if src.InStore() {
 		if home == nil || home.flow != f.Name {
 			return nil, nil, changedMeanwhile(errNeedRepo)
 		}
-		sf = home.files[stage]
+		file = func(st string) *StageFile { return home.files[st] }
 	} else {
 		if repo == nil {
 			return nil, nil, changedMeanwhile(errNeedRepo)
 		}
-		sf = repo.StageFile(f.Name, stage)
+		file = func(st string) *StageFile { return repo.StageFile(f.Name, st) }
 	}
+	sf := file(stage)
 	if sf == nil {
 		return nil, nil, nil
 	}
@@ -109,6 +111,14 @@ func stageTemplate(f *Flow, src *FlowSource, repo *RepoFlows, home *stageHome, s
 	}
 	if err := tmpl.Check(f, stage); err != nil {
 		return nil, err, nil
+	}
+	if tmpl.Kind == AskMoves {
+		tmpl.summaries = map[string]string{}
+		for _, st := range f.Stages {
+			if line, _ := file(st).split(); line != "" {
+				tmpl.summaries[st] = cutOnWord(line, SummaryMax)
+			}
+		}
 	}
 	return tmpl, nil, nil
 }
@@ -167,17 +177,17 @@ func movesOf(f *Flow, stage string, row *beadRow, back string) []AskTemplateOpti
 						countNoun(o.Max, "round"), o.To, o.Then)
 				}
 			}
-			out = append(out, AskTemplateOption{Outcome: o.Name, Consequence: consequence})
+			out = append(out, AskTemplateOption{Outcome: o.Name, Consequence: consequence, goes: now.Goes})
 			destinations = append(destinations, now.Goes)
 		}
 	} else {
 		destinations = f.Next(stage)
 		for _, to := range destinations {
-			out = append(out, AskTemplateOption{Outcome: to, Consequence: goes(to), move: moveTo + to})
+			out = append(out, AskTemplateOption{Outcome: to, Consequence: goes(to), move: moveTo + to, goes: to})
 		}
 	}
 	if back != "" && !slices.Contains(destinations, back) {
-		out = append(out, AskTemplateOption{Outcome: back, Consequence: goes(back), move: moveTo + back})
+		out = append(out, AskTemplateOption{Outcome: back, Consequence: goes(back), move: moveTo + back, goes: back})
 	}
 	return out
 }
@@ -190,7 +200,7 @@ func movesOf(f *Flow, stage string, row *beadRow, back string) []AskTemplateOpti
 // the same advance is this one, so it is listed once. A card that is a hand
 // question's own does not come through here: its options are the asker's.
 func answerFirst(t *AskTemplate, back string) {
-	first := AskTemplateOption{Outcome: back, move: moveTo + back,
+	first := AskTemplateOption{Outcome: back, move: moveTo + back, goes: back,
 		Consequence: fmt.Sprintf("Answer: the bead goes back to %s, which goes on with your words as the answer.", back)}
 	options := []AskTemplateOption{first}
 	for _, o := range t.Options {
@@ -200,6 +210,18 @@ func answerFirst(t *AskTemplate, back string) {
 	}
 	t.Options = options
 	t.Recommend, t.Why = 1, fmt.Sprintf("It answers the question %s asked; the bead goes on from there.", back)
+}
+
+// retryFirst puts the move back to failed, the stage whose failed outcome
+// brought the bead here, first on t, a card of moves, worded as trying again.
+// It recommends nothing: the yard cannot tell whether what failed is fixed.
+// A flow that lists no such move gets none: the card offers the flow's moves.
+func retryFirst(t *AskTemplate, failed string) {
+	if i := slices.IndexFunc(t.Options, func(o AskTemplateOption) bool { return o.fires() == moveTo+failed }); i >= 0 {
+		retry := t.Options[i]
+		retry.Consequence = "Try again: the bead goes back to " + failed + ", which runs its step again."
+		t.Options = slices.Insert(slices.Delete(t.Options, i, i+1), 0, retry)
+	}
 }
 
 // stageAsk builds the ask to puts on entering stage, to who, with entry
@@ -362,13 +384,15 @@ func questionQuote(notes []Note, actor string) []string {
 // question says that stage asks it, in place of the template's, and a line
 // after the header says where the work stands: which group (else the actor)
 // asked at which stage and, where the bead carries a finish note, that the
-// change is built and its tests passed. A template that accepts: a head has its
-// line after those (headLine). The template's own lines stand word for word
-// after them: its authors write literal text, and nothing in it is filled in.
-// It is a copy, since the template is the stage file's and every member's card
-// is built from it, and the header is frozen into each card as it is put,
-// whatever the bead and its notes become.
-func (t *AskTemplate) framed(row *beadRow, notes []Note, quoteBy, group, back string, dir bool) *AskTemplate {
+// change is built and its tests passed. Where failed is set instead, the stage
+// whose failed outcome brought the bead here, the question says it failed and
+// the line which group (else the actor) reported that. A template that accepts:
+// a head has its line after those (headLine). The template's own lines stand
+// word for word after them: its authors write literal text, and nothing in it
+// is filled in. It is a copy, since the template is the stage file's and every
+// member's card is built from it, and the header is frozen into each card as it
+// is put, whatever the bead and its notes become.
+func (t *AskTemplate) framed(row *beadRow, notes []Note, quoteBy, group, back, failed string, dir bool) *AskTemplate {
 	card := *t
 	title := OneLine(row.Title)
 	card.Question = fmt.Sprintf("%s — %s: %s", t.Question, row.ID, title)
@@ -385,6 +409,9 @@ func (t *AskTemplate) framed(row *beadRow, notes []Note, quoteBy, group, back st
 			stands += " The change is built and its tests passed."
 		}
 		card.Context = append(card.Context, stands)
+	} else if failed != "" {
+		card.Question = fmt.Sprintf("%s failed before the bead went on — %s: %s", failed, row.ID, title)
+		card.Context = append(card.Context, fmt.Sprintf("Failed at %s by %s.", failed, OneLine(cmp.Or(group, quoteBy))))
 	}
 	var quote []string
 	if quoteBy != "" {
@@ -399,7 +426,7 @@ func (t *AskTemplate) framed(row *beadRow, notes []Note, quoteBy, group, back st
 	// now, and freezes it with the card (stagehead.go).
 	if t.Accepts != "" {
 		card.head = headOf(&row.Bead)
-		card.Context = append(card.Context, headLine(&row.Bead))
+		card.Context = append(card.Context, headLine(&row.Bead, card.askHead()))
 	}
 	card.Context = append(card.Context, t.Context...)
 	return &card
@@ -426,7 +453,8 @@ func (t *AskTemplate) framed(row *beadRow, notes []Note, quoteBy, group, back st
 // question of options that stands on the bead (handQuestion, absorb): the
 // question's own options are the card's where they named their moves, else
 // the stage's card quotes them, and the question is taken back once the cards
-// are put.
+// are put. A card of moves put by a failed outcome offers the way back to the
+// stage that failed first (retryFirst).
 func (w *wtx) putStageAsks(row *beadRow, stage string, entry uint64, f *Flow, tmpl *AskTemplate, broken error) error {
 	if broken != nil {
 		return w.event(row.UUID, badTemplateEvent, stageAskAuthor, map[string]any{
@@ -458,7 +486,7 @@ func (w *wtx) putStageAsks(row *beadRow, stage string, entry uint64, f *Flow, tm
 	// two on one bead for one decision. withdrawMoves keeps the same when
 	// the ask comes after the card.
 	var question *ResolvedAsk
-	var back string
+	var back, failed string
 	if tmpl.Kind == AskMoves {
 		if question = handQuestion(notes); question == nil && handAskStands(notes) {
 			return nil
@@ -472,9 +500,16 @@ func (w *wtx) putStageAsks(row *beadRow, stage string, entry uint64, f *Flow, tm
 	// question or failed entry quotes the sending session's note instead
 	// of the finish line (framed): the entry event carries the outcome
 	// and who reported it, and any other entry quotes as before.
-	quoteBy, outcome, group, err := reportedEntry(w.Tx, entry)
+	quoteBy, outcome, group, from, err := reportedEntry(w.Tx, entry)
 	if err != nil {
 		return err
+	}
+	// The stage whose failed outcome brought the bead to a card of moves, kept
+	// while the flow sends it here, or past its limit (then), as askingStage does.
+	if outcome == failedOutcome && tmpl.Kind == AskMoves && from != stage {
+		if o, _ := f.Outcome(from, failedOutcome); o.To == stage || o.Then == stage {
+			failed = from
+		}
 	}
 	// A question asked of the person is put on the issue the bead tracks too
 	// (queueAskComments), once a person has the card. An own question below
@@ -496,13 +531,22 @@ func (w *wtx) putStageAsks(row *beadRow, stage string, entry uint64, f *Flow, tm
 	if question != nil {
 		var own bool
 		if tmpl, own = absorb(tmpl, question.Ask); own {
-			notes, quoteBy, back = nil, "", ""
+			notes, quoteBy, back, failed = nil, "", "", ""
 		}
 	}
 	if back != "" {
 		answerFirst(tmpl, back)
+	} else if failed != "" {
+		retryFirst(tmpl, failed)
 	}
-	card := tmpl.framed(row, notes, quoteBy, group, back, depot.IsDir())
+	// What each option's stage is for, once the first option has its own words.
+	// A question's own options have no stage here: they say what its asker wrote.
+	for i, o := range tmpl.Options {
+		if line := tmpl.summaries[o.goes]; line != "" {
+			tmpl.Options[i].Consequence = strings.TrimSuffix(o.Consequence, ".") + ": " + line
+		}
+	}
+	card := tmpl.framed(row, notes, quoteBy, group, back, failed, depot.IsDir())
 	// Whether a card went to a person: a crew member's is not the person's
 	// question yet, and FallThroughStageAsk tells the issue when it is.
 	person := false
@@ -741,13 +785,14 @@ func (r ResolvedAsk) movedBead() bool {
 
 // stagePick is the pick that carries a stage ask's move: the advance to a
 // stage that yardr bead advance makes, with the flow's refusal where it
-// refuses, or the outcome Done reports. A person answers it, so the
-// session's holds on an agent's report are not asked (donePick's safe).
-func stagePick(move string) func(f *Flow, b *beadRow, data map[string]any) (string, error) {
+// refuses, or the outcome Done reports, which keeps tip as Done does. A
+// person answers it, so the session's holds on an agent's report are not
+// asked (donePick's safe).
+func stagePick(move, tip string) func(f *Flow, b *beadRow, data map[string]any) (string, error) {
 	if to, ok := strings.CutPrefix(move, moveTo); ok {
 		return advancePick(to, nil)
 	}
-	return donePick(move, nil)
+	return withTip(donePick(move, nil), tip)
 }
 
 // moveWords says a stage ask's move in a refusal's words.
@@ -887,7 +932,7 @@ func (w *wtx) checkStageMove(row *beadRow, move string, repo *RepoFlows) error {
 	if err != nil {
 		return err
 	}
-	to, err := stagePick(move)(f, row, map[string]any{})
+	to, err := stagePick(move, "")(f, row, map[string]any{})
 	if err != nil {
 		return err
 	}

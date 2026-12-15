@@ -16,15 +16,16 @@ import (
 	"yardr.dev/yardr/internal/store"
 )
 
-// A yard connected to an edge tells it of its previews, apps and watches, on
-// the signed call the edge reads at /preview/report (edgelink.PreviewReport),
-// and keeps the host the edge answers with on the preview's row, which is the
-// address a person opens it at. The edge's cache of them is disposable and
-// this registry is the source, so the supervisor does not report as a preview
-// changes, which it could not do for the changes it does not make (approve,
-// stop and forget arrive on the socket and write the row themselves): it
-// compares the registry with what the edge was last told, and reports the
-// difference. A row that is gone is reported forgotten.
+// A yard connected to an edge tells it of its previews, apps, watches and kept
+// pages, on the signed call the edge reads at /preview/report
+// (edgelink.PreviewReport), and keeps the host the edge answers with on the
+// preview's row, which is the address a person opens it at. The edge's cache of
+// them is disposable and this registry is the source, so the supervisor does
+// not report as a preview changes, which it could not do for the changes it
+// does not make (approve, stop and forget arrive on the socket, and a page's
+// row is made and dropped by publish and erase): it compares the registry with
+// what the edge was last told, and reports the difference. A row that is gone
+// is reported forgotten.
 //
 // The calls are made by a goroutine of their own, woken after every
 // reconcile: one call to a slow edge takes seconds, and the reaper and the
@@ -125,7 +126,8 @@ func (s *Supervisor) keepReported(ctx context.Context) {
 }
 
 // reportOf is p as the edge is told of it, and whether the edge is told of its
-// state at all. A watch binds no port, so its row has none to report.
+// state at all. A watch and a page bind no port, so their rows have none to
+// report.
 func reportOf(p store.Preview) (edgelink.PreviewReport, bool) {
 	switch p.State {
 	case store.PreviewApproved, store.PreviewRunning, store.PreviewStopped:
@@ -310,7 +312,10 @@ func (s *Supervisor) dropAddresses(ctx context.Context, rows []store.Preview) {
 // setAddress writes the host and state detail the row p ought to hold, if they
 // differ from what it does, only while it has the state it was read in, and
 // logs an event so that the Previews page redraws with it. A field that is not
-// changed is not written, so a change made to it since p was read stands.
+// changed is not written, so a change made to it since p was read stands. A
+// page's row is on no Previews page and is named by its page's id, which a
+// reader of the events who may not see the page must not learn, so it logs
+// none.
 func (s *Supervisor) setAddress(ctx context.Context, p store.Preview, host, detail string) {
 	upd := store.PreviewUpdate{ExpectedState: p.State}
 	if host != p.Host {
@@ -324,6 +329,9 @@ func (s *Supervisor) setAddress(ctx context.Context, p store.Preview, host, deta
 	}
 	if _, err := s.Store.UpdatePreview(ctx, p.App, upd); err != nil {
 		s.Log.Debug("preview: the edge's answer is not kept", "app", p.App, "err", err)
+		return
+	}
+	if p.Kind == store.PreviewKindPage {
 		return
 	}
 	said := host

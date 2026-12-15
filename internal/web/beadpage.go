@@ -71,11 +71,16 @@ type BeadPage struct {
 	// says so and, while the bead is open, offers Change (askdefault.go).
 	// Empty without --as.
 	Taken []store.BeadAsk `json:"taken_by_default,omitempty"`
+	// Aside are the asks to that user they put aside, oldest first, which come
+	// back on their own: the page draws a card for each, which says when and
+	// answers early as an open one does (askaside.go). They are no wait, so the
+	// page does not say the bead waits for them. Empty without --as.
+	Aside []store.BeadAsk `json:"put_aside,omitempty"`
 	// HeldPayloads are identity card bodies visible only to the addressed person.
 	HeldPayloads map[uint64][]string `json:"-"`
 	// LoginCodes are the sign-in codes the yard holds in memory for the
-	// viewer's open code asks, by ask: never in the page's JSON, and read
-	// again on every load, so a copy goes stale with the login.
+	// viewer's open and put-aside code asks, by ask: never in the page's JSON,
+	// and read again on every load, so a copy goes stale with the login.
 	LoginCodes map[uint64]string `json:"-"`
 	// site is where the page's cards stand, for the ask partial: the yard
 	// and who the viewing user may write to. Set where the page carries
@@ -150,6 +155,9 @@ func (p BeadPage) Self() string { return "/beads/" + url.PathEscape(p.Bead.ID) }
 // (store.FoldMoves). The JSON keeps the full list; only the buttons fold.
 func (p BeadPage) FoldMoves() bool { return store.FoldMoves(p.Moves) }
 
+// IsKeptPage reports whether the bead is a published page (store.TypePage).
+func (p BeadPage) IsKeptPage() bool { return p.Bead != nil && p.Bead.Type == store.TypePage }
+
 // BeadFlow is the flow governing a bead and where it comes from.
 type BeadFlow struct {
 	Name   string `json:"name"`
@@ -195,7 +203,7 @@ func (s *Server) respondBead(w http.ResponseWriter, r *http.Request, d *BeadPage
 // from.
 func (s *Server) beadPage(ctx context.Context, id, hostport string) (*BeadPage, error) {
 	as := s.acting(ctx)
-	d := &BeadPage{As: as, Notes: []store.Note{}, Sessions: []store.Session{}, RunBase: s.runBase(hostport)}
+	d := &BeadPage{As: as, Notes: []store.Note{}, Sessions: []store.Session{}, RunBase: s.runBase(ctx, hostport)}
 	var err error
 	if d.Head, err = s.st.Head(ctx); err != nil {
 		return nil, err
@@ -204,6 +212,12 @@ func (s *Server) beadPage(ctx context.Context, id, hostport string) (*BeadPage, 
 	// socket's Bead reads it. The core lets everyone see every bead,
 	// so today every page reads as before.
 	if err := s.st.May(ctx, as, store.ActSee, store.Object{Kind: store.KindBead, Name: id}); err != nil {
+		return nil, fmt.Errorf("bead %s: %w", id, store.ErrNotFound)
+	}
+	// A published page bead is visible at the boundary only to a leg-holder.
+	if ok, err := s.st.KeptPageCanSee(ctx, as, id); err != nil {
+		return nil, err
+	} else if !ok {
 		return nil, fmt.Errorf("bead %s: %w", id, store.ErrNotFound)
 	}
 	b, err := s.st.GetBead(ctx, id)
@@ -302,6 +316,9 @@ func (s *Server) beadPage(ctx context.Context, id, hostport string) (*BeadPage, 
 	if err != nil {
 		return nil, err
 	}
+	if notes, err = s.filterPointerNotes(ctx, as, notes); err != nil {
+		return nil, err
+	}
 	slices.SortStableFunc(notes, func(a, b store.Note) int { return cmp.Compare(a.Seq, b.Seq) })
 	d.Notes = append(d.Notes, notes...)
 	// The terminal reads a note's words as letters (store.NoteLetters),
@@ -339,7 +356,12 @@ func (s *Server) beadPage(ctx context.Context, id, hostport string) (*BeadPage, 
 	// the notes log draws the words the store reads from the stored notes,
 	// not from the letters above. A view that acts has the card above and
 	// one that does not has these words alone, so both read them here.
-	d.AskNotes = readAsks(store.DrawnAsks(ctx, s.st, b.ID, notes, time.Now()), d.Marks)
+	operator := s.isOperator(ctx)
+	drawn := store.DrawnAsks(ctx, s.st, b.ID, notes, time.Now())
+	d.AskNotes = readAsks(drawn, d.Marks, operator)
+	if !operator {
+		memberNotes(d.Notes, drawn)
+	}
 	// The page draws each note's files below its words: an image, a page's
 	// links, a file's download link; one the yard no longer holds is a
 	// line saying so, never a broken icon or link. The board above the
@@ -351,7 +373,7 @@ func (s *Server) beadPage(ctx context.Context, id, hostport string) (*BeadPage, 
 			if f.IsPage() {
 				d.Board = append(d.Board, BoardEntry{File: f, Note: n, N: i + 1})
 			}
-			if _, err := s.st.NoteBlob(ctx, f.Hash); err != nil {
+			if _, err := s.blobPresent(ctx, as, f.Hash); err != nil {
 				if !errors.Is(err, store.ErrNotFound) {
 					return nil, err
 				}
@@ -367,7 +389,7 @@ func (s *Server) beadPage(ctx context.Context, id, hostport string) (*BeadPage, 
 		return nil, err
 	}
 	d.Sessions = append(d.Sessions, own...)
-	if d.History, err = History(ctx, s.st, b.ID, s.acting(ctx)); err != nil {
+	if d.History, err = s.beadHistory(ctx, b.ID, s.acting(ctx)); err != nil {
 		return nil, err
 	}
 	// The bead's estimate and its cards', over one shared queue snapshot.

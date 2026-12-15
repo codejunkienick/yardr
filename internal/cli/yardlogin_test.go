@@ -21,14 +21,18 @@ import (
 // started while the stand-in has no login shows its login screen until it
 // is started again, as Claude Code's does when it was logged in elsewhere.
 type standInPanes struct {
-	dir     string // the stand-in's, where it writes logged-in
+	yard    store.API // where a start is recorded, as herdr records one
+	dir     string    // the stand-in's, where it writes logged-in
 	mu      sync.Mutex
 	n       int
 	atLogin map[string]bool
 	prompts []string
 }
 
-func (p *standInPanes) StartCrew(_ context.Context, r store.CrewMember, _ string) (map[string]any, error) {
+func (p *standInPanes) StartCrew(ctx context.Context, r store.CrewMember, user string) (map[string]any, error) {
+	if err := p.yard.CrewStartingFor(ctx, r.Name, user, map[string]any{"agent": r.Name}); err != nil {
+		return nil, err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.n++
@@ -112,7 +116,7 @@ func TestYardLeadsStandInLogin(t *testing.T) {
 		}()
 		return &dispatch.LoginLeader{Needs: needsR, Answers: ansW, Wait: func() error { return <-ended }}, nil
 	}
-	pane := &standInPanes{dir: dir, atLogin: map[string]bool{}}
+	pane := &standInPanes{yard: st, dir: dir, atLogin: map[string]bool{}}
 	d := &dispatch.Dispatcher{Store: st, Runners: map[string]dispatch.Runner{"panes": pane}, PromptSettle: -1, PromptWait: -1,
 		LeadLogin: lead, HarnessInstalled: func(kind string) bool { return kind == "claude" }}
 	passCtx, stop := context.WithCancel(ctx)

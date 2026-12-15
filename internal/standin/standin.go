@@ -14,6 +14,9 @@
 // And it is a customer system under /crm/, for a declared source whose
 // calls a session makes with yardr call: see Server.crm.
 //
+// Chat is Google as a Chat app meets it, for the google-chat connector, behind
+// an egress proxy of its own so that the connector runs as it ships.
+//
 // Edge is another kind: yardr's own edge, as a yard calls it, written for the
 // calls internal/edgelink makes.
 package standin

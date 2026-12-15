@@ -95,6 +95,58 @@ func TestLoginScreenHoldsNudgeAndTellsOnce(t *testing.T) {
 	}
 }
 
+// A login that expires under a running crew session shows no login screen:
+// each nudge is answered with the not-logged-in line, and the session stops.
+// It is marked and led as the screen is, asked once however many mails come,
+// and the mark goes once the error is gone, with no screen to leave.
+func TestExpiredLoginInRunningCrewIsLedOnce(t *testing.T) {
+	t.Parallel()
+	s, f, d, _ := loginSetup(t)
+	f.login, f.input = "", "" // logged in at start
+	ctx := context.Background()
+	must(t, d.Reconcile(ctx))
+	must(t, d.Reconcile(ctx))
+
+	f.show("❯ check your inbox\n  ⎿  Not logged in · Please run /login\n\n❯ ")
+	must(t, s.Mail(ctx, "yardmaster", "are you there?", "chris"))
+	for range 3 {
+		must(t, d.Reconcile(ctx))
+	}
+	must(t, s.Mail(ctx, "yardmaster", "still there?", "chris"))
+	for range 3 {
+		must(t, d.Reconcile(ctx))
+	}
+	r, err := s.GetCrew(ctx, "yardmaster")
+	must(t, err)
+	if !r.LoginScreen || !r.LoginLed {
+		t.Errorf("Crew says login_screen %v, login_led %v, want both", r.LoginScreen, r.LoginLed)
+	}
+	if evs := crewLogins(t, s); len(evs) == 0 || evs[len(evs)-1].Data["login_screen"] != true {
+		t.Errorf("crew_login events = %+v, want the last with login_screen", evs)
+	}
+	asks := openAsks(t, s)
+	if len(asks) != 1 {
+		t.Fatalf("open asks = %d, want the one login offered", len(asks))
+	}
+	if said := strings.Join(asks[0].Ask.Context, " "); strings.Contains(said, "screen") {
+		t.Errorf("the ask says %q, of a screen the pane does not show", said)
+	}
+
+	// Logged in by other means: the pane shows no error, and the mark goes.
+	f.show("❯ ")
+	for range 3 {
+		must(t, d.Reconcile(ctx))
+	}
+	if r, err = s.GetCrew(ctx, "yardmaster"); err != nil {
+		t.Fatal(err)
+	} else if r.LoginScreen || r.Handle[dispatch.HarnessErrorKey] != nil {
+		t.Errorf("after the login: login_screen %v, error mark %v, want neither", r.LoginScreen, r.Handle[dispatch.HarnessErrorKey])
+	}
+	if evs := crewLogins(t, s); len(evs) == 0 || evs[len(evs)-1].Data["login_screen"] != false {
+		t.Errorf("crew_login events after the login = %+v, want the last without login_screen", evs)
+	}
+}
+
 // Claude's selected login option can make herdr report idle. The crew state
 // and one attention event must still be recorded when no inbox message is
 // waiting to cause a nudge.

@@ -14,6 +14,29 @@ type crewStatusEvents struct {
 	events []store.Event
 }
 
+func TestInlineNudgeMailAnswerMark(t *testing.T) {
+	t.Parallel()
+	page := &store.InboxPage{Total: 1, Events: []store.Event{{
+		Seq: 343190, Kind: "mail", Actor: "mckean",
+		Data: map[string]any{
+			"text": "link?", "answered": float64(343156),
+			"answered_preview": "Check this now: footplate-ios-947y's title…",
+		},
+	}}}
+	got, ok := inlineNudgeMail(page)
+	want := "yardr: 343190 mail from mckean re 343156 (\"Check this now: footplate-ios-947y's title…\"): link?"
+	if !ok || got != want {
+		t.Fatalf("inlineNudgeMail = %q, %v; want %q, true", got, ok, want)
+	}
+
+	delete(page.Events[0].Data, "answered_preview")
+	got, ok = inlineNudgeMail(page)
+	want = "yardr: 343190 mail from mckean re 343156: link?"
+	if !ok || got != want {
+		t.Fatalf("without preview: inlineNudgeMail = %q, %v; want %q, true", got, ok, want)
+	}
+}
+
 func (s crewStatusEvents) EventsOfKind(_ context.Context, kind string, limit int) ([]store.Event, error) {
 	if kind != "crew_status" {
 		return nil, nil

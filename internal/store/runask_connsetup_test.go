@@ -209,10 +209,11 @@ func TestConnectorSetupRefusals(t *testing.T) {
 	const otherMint = "#!/bin/sh\n# mint a token, another release\n"
 	const account = "ACME_ACCOUNT=ops@example.com\n"
 	for _, c := range []struct {
-		name, command, want                                            string
+		name, actor, command, want                                     string
 		templated                                                      bool
 		carried, accountSource, accountDecl, mint, file, setting, says string
 	}{
+		{name: "operator asks themselves", actor: "mckean", command: "pack setup acme --crew yardmaster --preset read --account acmeold", want: "yardr connector setup acme --crew yardmaster --preset read --account acmeold needs no approval: run it yourself"},
 		{name: "no preset", command: "pack setup acme --crew yardmaster --account acmeold", want: "it names no preset"},
 		{name: "an unknown preset", command: "pack setup acme --crew yardmaster --preset everything --account acmeold", want: "connector acme has no preset everything: it has read, drafts, deploy"},
 		{name: "no account", command: "pack setup acme --crew yardmaster --preset read", want: "it names no account"},
@@ -246,7 +247,7 @@ func TestConnectorSetupRefusals(t *testing.T) {
 			}
 			command = "pack setup acme --crew yardmaster --preset read --account " + c.accountSource
 		}
-		seq, err := y.AddAsk(y.ctx, y.bead, setupRunAsk(command), "yardmaster")
+		seq, err := y.AddAsk(y.ctx, y.bead, setupRunAsk(command), or(c.actor, "yardmaster"))
 		if c.want != "" {
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("%s: filing = %v, want it to say %q", c.name, err, c.want)
@@ -394,6 +395,133 @@ func TestConnectorSetupGateTriesTheAccount(t *testing.T) {
 	// A key of its own is never taken from another source.
 	if _, err := y.AddAsk(y.ctx, y.bead, setupRunAsk("pack setup acme --crew yardmaster --preset read --account other"), "yardmaster"); err == nil || !strings.Contains(err.Error(), "never shared with another source") {
 		t.Errorf("taking a key of its own from another source = %v", err)
+	}
+}
+
+// A setup that keeps the account its source holds takes no sign-in unless one
+// is named, on a yard connected to an edge where the connector offers a
+// choice: the setup reads none and its card says the sign-in stays as it is, so
+// each source keeps the mint it has. A sign-in named beside keep is taken as it
+// is without keep, and a setup that takes its account from another source still
+// takes the first choice. Where no edge is connected nothing is offered, and
+// the card of a kept account says nothing of a sign-in.
+func TestConnectorSetupKeepTakesNoSignIn(t *testing.T) {
+	t.Parallel()
+	y, key := runYard(t)
+	acme := newAcmePack()
+	// The edge mints for a source whose one account input is no secret and
+	// whose declaration names the scopes it must see granted.
+	acme.text = strings.Replace(acmeDecl, "  mint: [ACME_ACCOUNT]\n",
+		"  mint: [{ name: ACME_ACCOUNT, secret: false }]\n  mint_scopes: [https://acme.example.com/auth/mail]\n", 1)
+	y.setAcmePack(acme)
+	const account = "ACME_ACCOUNT=ops@example.com\n"
+	plantAcmeAs(t, y, "acme", acme.text, acmeMint, account)
+	plantAcmeAs(t, y, "acmeold", acme.text, acmeMint, account)
+	edge := Edge{URL: "https://edge.example.net", Key: key, Handle: "jo", Name: "shed"}
+	if err := y.SetSetting(y.ctx, EdgeSetting, edge.String(), "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		stays = "the sign-in stays as it is (the account is kept); --sign-in yardr or gws changes it."
+		yardr = "the sign-in is yardr, of yardr or gws."
+		gws   = "the sign-in is gws, of yardr or gws."
+	)
+	for _, c := range []struct{ name, flags, signIn, line string }{
+		{"keep, none named", "--account keep", "", stays},
+		{"keep, yardr named", "--account keep --sign-in yardr", source.SignInYardr, yardr},
+		{"keep, gws named", "--account keep --sign-in gws", source.SignInGWS, gws},
+		{"another source's account, none named", "--account acmeold", source.SignInYardr, yardr},
+	} {
+		run := y.asked(t, y.ask(t, setupRunAsk("pack setup acme --crew yardmaster --preset read "+c.flags), "yardmaster")).Ask.Run
+		if does := strings.Join(run.Does, "\n"); !strings.Contains(does, c.line) {
+			t.Errorf("%s: the card says\n%s\nwant it to say %q", c.name, does, c.line)
+		}
+		if setup, err := y.ConnectorSetupOf(y.ctx, run.Argv, "mckean"); err != nil || setup.SignIn != c.signIn {
+			t.Errorf("%s: the setup = %+v, %v, want the sign-in %q", c.name, setup, err, c.signIn)
+		}
+	}
+	if err := y.SetSetting(y.ctx, EdgeSetting, "", "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	run := y.asked(t, y.ask(t, setupRunAsk("pack setup acme --crew yardmaster --preset drafts --account keep"), "yardmaster")).Ask.Run
+	if does := strings.Join(run.Does, "\n"); strings.Contains(does, "the sign-in") {
+		t.Errorf("with no edge connected, the card says\n%s\nwant no word of a sign-in", does)
+	}
+	if setup, err := y.ConnectorSetupOf(y.ctx, run.Argv, "mckean"); err != nil || setup.SignIn != "" {
+		t.Errorf("with no edge connected, the setup = %+v, %v, want no sign-in", setup, err)
+	}
+
+	// On a hosted yard the same connector offers gws first and yardr second
+	// when connected to an edge, and gws alone with no edge address; a kept
+	// account with no --sign-in still takes none.
+	if err := y.SetSetting(y.ctx, HostedSetting, "true", "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	if err := y.SetSetting(y.ctx, EdgeSetting, edge.String(), "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		hostedFollows  = " You sign in to Google in your own browser with a client of your own, and paste back the address your browser could not open into a secret card the yardmaster asks for."
+		hostedStays    = "the sign-in stays as it is (the account is kept); --sign-in gws or yardr changes it."
+		hostedGWS      = "the sign-in is gws, of gws or yardr." + hostedFollows
+		hostedYardr    = "the sign-in is yardr, of gws or yardr."
+		hostedGWSAlone = "the sign-in is gws." + hostedFollows
+		hostedStaysGWS = "the sign-in stays as it is (the account is kept); --sign-in gws changes it."
+	)
+	for _, c := range []struct{ name, flags, signIn, line string }{
+		{"hosted another source's account, none named", "--account acmeold", source.SignInGWS, hostedGWS},
+		{"hosted explicit yardr", "--account acmeold --sign-in yardr", source.SignInYardr, hostedYardr},
+		{"hosted keep, none named", "--account keep", "", hostedStays},
+		{"hosted keep, gws named", "--account keep --sign-in gws", source.SignInGWS, hostedGWS},
+		{"hosted keep, yardr named", "--account keep --sign-in yardr", source.SignInYardr, hostedYardr},
+	} {
+		run := y.asked(t, y.ask(t, setupRunAsk("pack setup acme --crew yardmaster --preset read "+c.flags), "yardmaster")).Ask.Run
+		if does := strings.Join(run.Does, "\n"); !strings.Contains(does, c.line) {
+			t.Errorf("%s: the card says\n%s\nwant it to say %q", c.name, does, c.line)
+		}
+		if setup, err := y.ConnectorSetupOf(y.ctx, run.Argv, "mckean"); err != nil || setup.SignIn != c.signIn {
+			t.Errorf("%s: the setup = %+v, %v, want the sign-in %q", c.name, setup, err, c.signIn)
+		}
+	}
+	// A hosted yard with no edge address still offers gws alone and refuses yardr.
+	if err := y.SetSetting(y.ctx, EdgeSetting, "", "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	run = y.asked(t, y.ask(t, setupRunAsk("pack setup acme --crew yardmaster --preset read --account acmeold"), "yardmaster")).Ask.Run
+	if does := strings.Join(run.Does, "\n"); !strings.Contains(does, hostedGWSAlone) {
+		t.Errorf("hosted without edge, the card says\n%s\nwant %q", does, hostedGWSAlone)
+	}
+	if setup, err := y.ConnectorSetupOf(y.ctx, run.Argv, "mckean"); err != nil || setup.SignIn != source.SignInGWS {
+		t.Errorf("hosted without edge, the setup = %+v, %v, want gws", setup, err)
+	}
+	if _, err := y.AddAsk(y.ctx, y.bead, setupRunAsk("pack setup acme --crew yardmaster --preset read --sign-in yardr --account acmeold"), "yardmaster"); err == nil || !strings.Contains(err.Error(), "the card offers the sign-in gws: --sign-in takes one of them") {
+		t.Errorf("hosted without edge, --sign-in yardr = %v, want single-choice refusal", err)
+	}
+	// A gws-only connector (no mint_scopes, needs gws, like Gmail) on a hosted
+	// yard with an edge offers gws alone, takes it with no --sign-in, keeps the
+	// mint with --account keep, and refuses --sign-in yardr.
+	if err := y.SetSetting(y.ctx, EdgeSetting, edge.String(), "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	acme.text = strings.Replace(acmeDecl, "  mint: [ACME_ACCOUNT]\n", "  mint: [{ name: ACME_ACCOUNT, secret: false }]\n", 1) + "needs:\n  - { program: gws }\n"
+	plantAcmeAs(t, y, "acme", acme.text, acmeMint, account)
+	plantAcmeAs(t, y, "acmeold", acme.text, acmeMint, account)
+	run = y.asked(t, y.ask(t, setupRunAsk("pack setup acme --crew yardmaster --preset read --account acmeold"), "yardmaster")).Ask.Run
+	if does := strings.Join(run.Does, "\n"); !strings.Contains(does, hostedGWSAlone) {
+		t.Errorf("hosted gws-only, the card says\n%s\nwant %q", does, hostedGWSAlone)
+	}
+	if setup, err := y.ConnectorSetupOf(y.ctx, run.Argv, "mckean"); err != nil || setup.SignIn != source.SignInGWS {
+		t.Errorf("hosted gws-only, the setup = %+v, %v, want gws", setup, err)
+	}
+	keepRun := y.asked(t, y.ask(t, setupRunAsk("pack setup acme --crew yardmaster --preset read --account keep"), "yardmaster")).Ask.Run
+	if does := strings.Join(keepRun.Does, "\n"); !strings.Contains(does, hostedStaysGWS) {
+		t.Errorf("hosted gws-only keep, the card says\n%s\nwant %q", does, hostedStaysGWS)
+	}
+	if setup, err := y.ConnectorSetupOf(y.ctx, keepRun.Argv, "mckean"); err != nil || setup.SignIn != "" {
+		t.Errorf("hosted gws-only keep, the setup = %+v, %v, want no sign-in", setup, err)
+	}
+	if _, err := y.AddAsk(y.ctx, y.bead, setupRunAsk("pack setup acme --crew yardmaster --preset read --sign-in yardr --account acmeold"), "yardmaster"); err == nil || !strings.Contains(err.Error(), "the card offers the sign-in gws: --sign-in takes one of them") {
+		t.Errorf("hosted gws-only, --sign-in yardr = %v, want single-choice refusal", err)
 	}
 }
 

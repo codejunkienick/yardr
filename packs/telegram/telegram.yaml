@@ -140,3 +140,10 @@ hear:
   # type=message beside it: the chat's other Updates (edits, member
   # changes) are noise nobody asked to hear.
   subscribe: { type: message }
+
+# telegram/normalize and telegram/thread run jq, with no install named: the
+# machine's package manager has it.
+needs:
+  - { program: jq }
+  - { program: curl }
+  - { program: file }

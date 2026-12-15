@@ -63,7 +63,7 @@ var allowSerial = map[string]string{
 	"TestDaemonWithoutYard":                                 "t.Setenv",
 	"TestDefaultClaudeAccount":                              "t.Setenv",
 	"TestDefaultOperator":                                   "assign:loginName,noLogin,t.Setenv",
-	"TestDefaultOperatorBlockedLookup":                      "assign:osUserLookup,t.Setenv",
+	"TestDefaultOperatorBlockedLookup":                      "assign:osUserLookup,stub:config.UserLookupTimeout,t.Setenv",
 	"TestDefaultPackSetting":                                "t.Chdir",
 	"TestDepotInitPackWritesNothingUnasked":                 "setInteractive,stubAsk",
 	"TestDocsListNamesEveryPage":                            "noHome",
@@ -86,6 +86,7 @@ var allowSerial = map[string]string{
 	"TestDoctorLoginShellFinds":                             "answeredTools,stub:loginShell,stub:loginShellTimeout",
 	"TestDoctorLoginShellFindsHarnessForNewYard":            "answeredTools,stub:loginShell",
 	"TestDoctorMissingDependency":                           "answeredTools",
+	"TestDoctorNamesJqForTheEmbeddedGoogleMail":             "t.Setenv",
 	"TestDoctorNamesMissingPackPrograms":                    "t.Setenv",
 	"TestDoctorNamesForeignFolderLogin":                     "t.Setenv",
 	"TestDoctorNamesTheHerdrSession":                        "fakeTools,otherShell,stub:herdrServer",
@@ -104,13 +105,16 @@ var allowSerial = map[string]string{
 	"TestDownDeclineStopsInspectionServer":                  "downYard,stub:ask,stub:interactive,stub:serverRunning",
 	"TestDownDoesNotAskAboutIdleAgents":                     "downYard",
 	"TestDownFailsWhenOptionalServiceCannotStop":            "downYard,stub:signalStop",
+	"TestDownIsRefusedFromAnAgentsPane":                     "downYardOwned,stub:callerWait,stubServices",
 	"TestDownLoginRemovesNothingBeforeItStops":              "downYard,stubServices",
 	"TestDownSaysWhatItCouldNotStop":                        "downYard",
+	"TestDownStopsAServerThatAnswersNothing":                "downYard,stub:connect,stub:serverRunning,stub:signalStop,stub:stopServer,stubServices",
 	"TestDownStopsAStartThatWasUnderway":                    "downYard",
 	"TestDownStopsCrewConversationSessions":                 "downYard",
 	"TestDownStopsTheYardsAgents":                           "downYard",
 	"TestDownWithHerdrsServerDown":                          "downYard,stub:herdrServer",
 	"TestEnvironmentNamesTheSessionOutsideAWorktree":        "t.Chdir",
+	"TestExecuteGivesTheDaemonItsKeeping":                   "noHome,stub:diskkeep.DaemonKeeping,stub:os.Args,stub:os.Stdout",
 	"TestFakeToolsVersionTimeout":                           "fakeTools",
 	"TestHandOverAsSomeoneWhoIsNoUser":                      "setupYard,stubChat,stubFocus,stubPane",
 	"TestHandOverReportsAViewThatFails":                     "setupYard,stub:runChat,stubPane",
@@ -165,6 +169,7 @@ var allowSerial = map[string]string{
 	"TestInitWithoutLoginName":                              "noLogin",
 	"TestInstallDownload":                                   "stub:versionTimeout",
 	"TestInstallMakesTheLogPrivate":                         "stubLookPath,stubServices",
+	"TestKeptPageCLILifecycleAndJSON":                       "t.Chdir",
 	"TestKillStrayLeavesAReusedPidAlone":                    "assign:strayDescribe,assign:strayKill",
 	"TestLeadStandInGatedFreesAHeldGateWhenItsTestEnds":     "leadStandInGated",
 	"TestLimitsGroupReadsTheGroupsLogin":                    "t.Setenv",
@@ -254,6 +259,7 @@ var allowSerial = map[string]string{
 	"TestPeerPairWithoutATerminal":                          "pairYards,setInteractive",
 	"TestPreflightOffersToInstallHerdr":                     "offerEnv",
 	"TestPreflightSaysWhereToGet":                           "answeredTools,stubAsk",
+	"TestPrimeCrewNamesTheYardHome":                         "t.Setenv",
 	"TestPurgeAsksForTheYardsNameInATerminal":               "purgeYard,stub:ask,stub:interactive",
 	"TestPurgeDeletesTheHomeAndKeepsTheWork":                "purgeYard",
 	"TestPurgeIsTheOperators":                               "purgeYard",
@@ -424,6 +430,7 @@ var allowSerial = map[string]string{
 	"TestWebStartAs":                                          "stub:answers,stub:spawn",
 	"TestWebStartHost":                                        "stub:answers,stub:spawn",
 	"TestWebStop":                                             "running,stubWeb",
+	"TestWeighedHintBareInDefaultHome":                        "t.Setenv",
 	"TestWhatNoAnswerMeans":                                   "stub:tryTimeout",
 	"TestWorktreeLeavesTheBeadsOwnEnvironmentAlone":           "t.Chdir",
 	"TestYardLeadsStandInLogin":                               "fakeTools,noHome,stub:tryHarnessCall",
@@ -458,25 +465,40 @@ func (f *parFacts) union(g parFacts) {
 	}
 }
 
-// parStateRoot is the package variable an assignment target writes through,
-// including a field, map entry or pointer rooted at that variable. locals
-// distinguishes a local that shadows a package variable with the same name.
-func parStateRoot(expr ast.Expr, pkgVars map[string]bool, locals map[*ast.Ident]bool) string {
-	switch e := expr.(type) {
-	case *ast.Ident:
-		if e.Name != "_" && pkgVars[e.Name] && !locals[e] {
-			return e.Name
+// parAssigned is the package state an assignment target writes: a package
+// variable of this directory's packages, through a field, map entry or
+// pointer, or a variable of an imported package, dotted. locals distinguishes
+// a local that shadows a package variable or an import with the same name.
+func parAssigned(expr ast.Expr, imports map[string]bool, pkgVars map[string]bool, locals map[*ast.Ident]bool) string {
+	root := expr
+	var sel []string
+	for {
+		switch e := root.(type) {
+		case *ast.SelectorExpr:
+			sel = append([]string{e.Sel.Name}, sel...)
+			root = e.X
+		case *ast.IndexExpr:
+			root = e.X
+		case *ast.SliceExpr:
+			root = e.X
+		case *ast.StarExpr:
+			root = e.X
+		case *ast.ParenExpr:
+			root = e.X
+		default:
+			goto found
 		}
-	case *ast.SelectorExpr:
-		return parStateRoot(e.X, pkgVars, locals)
-	case *ast.IndexExpr:
-		return parStateRoot(e.X, pkgVars, locals)
-	case *ast.SliceExpr:
-		return parStateRoot(e.X, pkgVars, locals)
-	case *ast.StarExpr:
-		return parStateRoot(e.X, pkgVars, locals)
-	case *ast.ParenExpr:
-		return parStateRoot(e.X, pkgVars, locals)
+	}
+found:
+	id, ok := root.(*ast.Ident)
+	if !ok || id.Name == "_" {
+		return ""
+	}
+	if imports[id.Name] && !locals[id] {
+		return id.Name + "." + strings.Join(sel, ".")
+	}
+	if pkgVars[id.Name] && !locals[id] {
+		return id.Name
 	}
 	return ""
 }
@@ -607,7 +629,7 @@ func parEnvironmentFact(f parFacts) bool {
 
 // parCollect reads fn's own facts. A method sharing a helper's name merges
 // with it at the caller's, so the reachability stays conservative.
-func parCollect(fn *ast.FuncDecl, pkgVars map[string]bool) parFacts {
+func parCollect(fn *ast.FuncDecl, imports map[string]bool, pkgVars map[string]bool) parFacts {
 	f := parFacts{calls: map[string]bool{}, sels: map[string]bool{}, assigns: map[string]bool{}, stubVars: map[string]bool{}}
 	locals := parLocals(fn)
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -618,7 +640,7 @@ func parCollect(fn *ast.FuncDecl, pkgVars map[string]bool) parFacts {
 				f.calls[fun.Name] = true
 				if fun.Name == "stub" && len(n.Args) >= 2 {
 					if u, ok := n.Args[1].(*ast.UnaryExpr); ok && u.Op == token.AND {
-						if name := parStateRoot(u.X, pkgVars, locals); name != "" {
+						if name := parAssigned(u.X, imports, pkgVars, locals); name != "" {
 							f.stubVars[name] = true
 						}
 					}
@@ -634,7 +656,7 @@ func parCollect(fn *ast.FuncDecl, pkgVars map[string]bool) parFacts {
 				return true
 			}
 			for _, lhs := range n.Lhs {
-				if name := parStateRoot(lhs, pkgVars, locals); name != "" {
+				if name := parAssigned(lhs, imports, pkgVars, locals); name != "" {
 					f.assigns[name] = true
 				}
 			}
@@ -643,12 +665,15 @@ func parCollect(fn *ast.FuncDecl, pkgVars map[string]bool) parFacts {
 				return true
 			}
 			for _, lhs := range []ast.Expr{n.Key, n.Value} {
-				if name := parStateRoot(lhs, pkgVars, locals); name != "" {
+				if lhs == nil {
+					continue
+				}
+				if name := parAssigned(lhs, imports, pkgVars, locals); name != "" {
 					f.assigns[name] = true
 				}
 			}
 		case *ast.IncDecStmt:
-			if name := parStateRoot(n.X, pkgVars, locals); name != "" {
+			if name := parAssigned(n.X, imports, pkgVars, locals); name != "" {
 				f.assigns[name] = true
 			}
 		}
@@ -896,6 +921,18 @@ func parLoad(sources map[string][]byte) (map[string]parFacts, error) {
 		if !strings.HasSuffix(file, "_test.go") {
 			continue
 		}
+		imports := map[string]bool{}
+		for _, imp := range f.Imports {
+			if imp.Name != nil {
+				if imp.Name.Name == "_" || imp.Name.Name == "." {
+					continue
+				}
+				imports[imp.Name.Name] = true
+				continue
+			}
+			path := strings.Trim(imp.Path.Value, `"`)
+			imports[path[strings.LastIndex(path, "/")+1:]] = true
+		}
 		for _, d := range f.Decls {
 			fd, ok := d.(*ast.FuncDecl)
 			if !ok || fd.Body == nil {
@@ -904,7 +941,7 @@ func parLoad(sources map[string][]byte) (map[string]parFacts, error) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				got := parCollect(fd, pkgVars)
+				got := parCollect(fd, imports, pkgVars)
 				mu.Lock()
 				defer mu.Unlock()
 				if old, ok := own[fd.Name.Name]; ok {
@@ -1045,6 +1082,27 @@ func TestParallelWriteAfterShadowScope(t *testing.T) {
 	state.n++
 }
 
+func TestParallelStubOSArgs(t *testing.T) {
+	t.Parallel()
+	stub(t, &os.Args, []string{"yardr"})
+}
+
+func TestParallelAssignOSStdout(t *testing.T) {
+	t.Parallel()
+	var w *os.File
+	os.Stdout = w
+}
+
+func TestSerialStubOSArgs(t *testing.T) {
+	stub(t, &os.Args, []string{"yardr"})
+}
+
+func TestParallelLocalOSShadow(t *testing.T) {
+	t.Parallel()
+	os := struct{ Stdout int }{}
+	os.Stdout = 1
+}
+
 func TestSerialOK(t *testing.T) { stubIt(t) }
 
 func TestParallelOK(t *testing.T) { t.Parallel() }
@@ -1062,13 +1120,16 @@ func TestSerialUnmarked(t *testing.T) {}
 		t.Fatal(err)
 	}
 	got := parCheck(own, map[string]string{"TestSerialOK": "", "TestGone": "stale",
-		"TestSerialUmaskOK": "syscall.Umask", "TestSerialUnmarked": "stale seam"})
+		"TestSerialStubOSArgs": "stub:os.Args",
+		"TestSerialUmaskOK":    "syscall.Umask", "TestSerialUnmarked": "stale seam"})
 	want := []string{
 		"TestNestedParallelBad calls t.Parallel but reaches package state (assign:stateMap) in its own body",
+		"TestParallelAssignOSStdout calls t.Parallel but reaches package state (assign:os.Stdout) in its own body",
 		"TestParallelBad calls t.Parallel but reaches the process environment (t.Setenv or os.Setenv) via stubIt",
 		"TestParallelBadViaHelper calls t.Parallel but reaches package state (assign:state) in its own body",
 		"TestParallelNestedShadowDoesNotHidePackageWrite calls t.Parallel but reaches package state (assign:state) in its own body",
 		"TestParallelShortInitializer calls t.Parallel but reaches package state (assign:state) in its own body",
+		"TestParallelStubOSArgs calls t.Parallel but reaches package state (stub:os.Args) in its own body",
 		"TestParallelUnsetenvBad calls t.Parallel but reaches the process environment (os.Unsetenv) in its own body",
 		"TestParallelVarInitializer calls t.Parallel but reaches package state (assign:state) in its own body",
 		"TestParallelWriteAfterShadowScope calls t.Parallel but reaches package state (assign:state) in its own body",

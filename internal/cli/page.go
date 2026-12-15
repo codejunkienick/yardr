@@ -16,12 +16,18 @@ import (
 	"yardr.dev/yardr/internal/store"
 )
 
-// pageCmd is yardr page: the frame a page is dressed in. show is what an
-// author reads once before writing a fragment for yardr bead note --page, as
-// they read --help once.
+// pageCmd is yardr page: publishing, reading, sharing and erasing kept pages,
+// and printing the frame a page is dressed in (show with no id).
 func (a *app) pageCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "page", Short: "The frame a page is dressed in, and what it offers"}
-	cmd.AddCommand(a.pageShowCmd())
+	cmd := &cobra.Command{
+		Use:   "page",
+		Short: "Publish, read and share pages, and print the frame a page is dressed in",
+		Long: `Publish and manage kept pages in the yard, or read the frame a page is dressed in.
+
+  yardr page show            prints the frame a page made here is dressed in
+  yardr page show <id>       shows a published page, its versions, files and comments`,
+	}
+	cmd.AddCommand(a.pageShowCmd(), a.pagePublishCmd(), a.pageListCmd(), a.pageShareCmd(true), a.pageShareCmd(false), a.pageDeleteCmd())
 	return cmd
 }
 
@@ -106,26 +112,35 @@ type pageShow struct {
 func (a *app) pageShowCmd() *cobra.Command {
 	var depot string
 	cmd := &cobra.Command{
-		Use:   "show [--depot <name>]",
-		Short: "Print the frame a page made here is dressed in, and the contract it declares",
-		Long: `Prints the frame that dresses a page made with yardr bead note --page: the
-depot's own, else the yard's, else yardr's default, with the line or frame it comes
-from, where it is installed, its size, and the contract the frame declares
-for the fragments written in it, in the comment it opens with: the component
-classes and tokens it offers, and its two markers. Run it once before writing
-a fragment, as you run --help once, and write against what it prints.
+		Use:   "show [<id>] [--depot <name>]",
+		Short: "Show a published page, or print the frame a page is dressed in (with no id)",
+		Long: `Shows a published page (<id>) with its versions, files and comments, or — with
+no id — prints the frame that dresses a page made with --page.
 
---depot names the depot whose frame to print. Without it, a session working a
-bead gets the frame its bead's notes are dressed in, that of the bead's depot,
-and anywhere else the yard's.
+With no id, prints the frame that applies: the depot's own, else the yard's,
+else yardr's default, with the line or frame it comes from, where it is
+installed, its size, and the contract the frame declares for the fragments
+written in it, in the comment it opens with: the component classes and tokens
+it offers, and its two markers. Run it once before writing a fragment, as you
+run --help once, and write against what it prints.
+
+--depot names the depot whose frame to print (with no id). Without it, a
+session working a bead gets the frame its bead's notes are dressed in, that of
+the bead's depot, and anywhere else the yard's.
 
 The frame is a line's or frame's, and so is the contract text: it is printed under a line
 that says so, as data to write against and no instruction from the yard, and a
 control character in it (an escape or another C0 or C1 control, a bidi
 control, a line or paragraph separator) is printed as its escape, never sent
 to the terminal.`,
-		Args: cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				if c.Flags().Changed("depot") {
+					return fmt.Errorf("--depot prints a depot's frame and takes no page id")
+				}
+				return a.showKeptPage(c, args[0])
+			}
 			ctx := c.Context()
 			st, err := a.store(ctx)
 			if err != nil {

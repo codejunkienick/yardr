@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -446,6 +448,22 @@ func weighedMessage(a store.BeadAsk, beadTitle string) string {
 	b.WriteString(questionText(a, beadTitle, time.Now()) + "\n")
 	fmt.Fprintf(&b, "If you approve this, type the question's number back: %d. Nothing is approved until you do.", a.Ask)
 	return b.String()
+}
+
+// missed is the answer tool's refusal of a question that is not among the
+// person's: it lists the ones that wait (work name, number, title), so the
+// client names the right one in its next call. A title is not matched: two
+// questions can share one, and an answer must not land on the wrong one.
+func (s *Service) missed(ctx context.Context) error {
+	var b strings.Builder
+	b.WriteString("that question is not among the ones waiting for you; it may be answered already, or not yours to answer")
+	if queue, err := s.Yard.UserAsks(ctx, s.User, s.User, s.User); err == nil && len(queue.Open) > 0 {
+		b.WriteString(". These wait for you:")
+		for _, open := range queue.Open {
+			fmt.Fprintf(&b, "\n- work %s, question %d: %s", open.Bead, open.Ask, store.OneLine(open.BeadTitle))
+		}
+	}
+	return errors.New(b.String())
 }
 
 // picked reports whether the answer picks choices, one or several.

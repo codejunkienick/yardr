@@ -456,6 +456,7 @@ func (y *peerYard) holdSettle(t *testing.T) (*store.Bead, *hangingGit) {
 	// A commit the store's cache has not read: the next resolve of the
 	// depot's flows runs git, which the shim below holds.
 	commitFiles(t, dir, map[string]string{".yardr/flows/alt.flow": "build -> review\nreview terminal\n"})
+	moveTo(t, dir, b.ID) // the branch the return's done keeps the tip of
 	git := hangGit(t, dir)
 	re := y.outbox(t)[0].ID
 	body, _ := json.Marshal(map[string]any{"v": 1, "bead": "web-0wzb", "outcome": "done"})
@@ -489,6 +490,10 @@ func TestPeerBeadReturnSettlesOffTheWrite(t *testing.T) {
 		adv := y.kindEvents(t, b.ID, "advanced")
 		if len(adv) != 1 || adv[0].Actor != "peer:north" || adv[0].Data["outcome"] != "done" || adv[0].Data["from"] != "build" || adv[0].Data["to"] != "review" {
 			t.Fatalf("advanced = %+v", adv)
+		}
+		// The return reports a done, and keeps the branch's tip as Done does.
+		if tip := runGit(t, depotPath(t, y.api, "web"), "rev-parse", store.Branch(b.ID)); got.Metadata["tip"] != tip || adv[0].Data["tip"] != tip {
+			t.Fatalf("the returned bead's tip is %v, on its move %v, want %s", got.Metadata["tip"], adv[0].Data["tip"], tip)
 		}
 		if away := got.Away(); away.Outcome != "done" || !strings.HasPrefix(away.Line(), "was at north") {
 			t.Fatalf("the bead after its return = %+v, %q", got, away.Line())

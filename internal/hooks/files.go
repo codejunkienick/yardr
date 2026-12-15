@@ -78,20 +78,10 @@ func (d Declared) File(ctx context.Context, ref FileRef, dir string, max int64, 
 	if err != nil {
 		return nil, err
 	}
-	// Only what the command wrote where it was told is read: a path
-	// anywhere but directly in dir, or a link, is no file of this fetch.
-	if !filepath.IsAbs(path) || filepath.Dir(filepath.Clean(path)) != filepath.Clean(dir) {
-		return nil, fmt.Errorf("thread.file of source %s answered a path outside the directory it was given", d.D.Name)
-	}
-	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("thread.file of source %s answered no file it wrote", d.D.Name)
-	}
-	if st.Size() > max {
-		return nil, fmt.Errorf("%d bytes, over the limit of %d", st.Size(), max)
-	}
-	if st.Size() != n {
-		return nil, fmt.Errorf("thread.file of source %s said %d bytes and wrote %d", d.D.Name, n, st.Size())
+	// The rule that holds what the command wrote is source's, since a call's
+	// command that answers with a file is held to it too (source.RunFile).
+	if err := source.CheckWritten("thread.file of source "+d.D.Name, path, dir, n, max); err != nil {
+		return nil, err
 	}
 	return os.ReadFile(path)
 }

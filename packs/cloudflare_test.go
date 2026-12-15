@@ -22,14 +22,17 @@ import (
 const (
 	cfAccount = "0123456789abcdef0123456789abcdef"
 	cfZone    = "fedcba9876543210fedcba9876543210"
+	cfTunnel  = "f70ff985-a4ef-4643-bbbc-4a0ed4fc8415"
+	cfRecord  = "00112233445566778899aabbccddeeff"
 	cfTokenID = "tok123abc"
 	cfToken   = "cf-test-token"
 )
 
 // The cloudflare pack is one declared source of kind source with a
 // read preset and a deploy preset: its declaration, parsed as the
-// yard parses it, names the token's variable and the four update
-// calls the deploy preset grants.
+// yard parses it, names the token's variable and its update calls,
+// of which the deploy preset grants four and no preset grants the
+// DNS, tunnel and cache rule writes.
 func TestCloudflarePackDeclaresItsSource(t *testing.T) {
 	sub, err := fs.Sub(packs.FS, "cloudflare")
 	if err != nil {
@@ -64,7 +67,8 @@ func TestCloudflarePackDeclaresItsSource(t *testing.T) {
 	if d.Check != "verify" {
 		t.Errorf("check %q, want verify", d.Check)
 	}
-	updates := map[string]bool{"worker_upload": true, "worker_secret": true, "email_rule": true, "email_rule_edit": true}
+	updates := map[string]bool{"worker_upload": true, "worker_secret": true, "email_rule": true, "email_rule_edit": true,
+		"dns_record": true, "dns_record_edit": true, "tunnel_config_set": true, "cache_rules_set": true}
 	var names []string
 	for _, c := range d.Calls {
 		names = append(names, c.Name)
@@ -75,9 +79,26 @@ func TestCloudflarePackDeclaresItsSource(t *testing.T) {
 			t.Errorf("call %s is %s, want read", c.Name, c.Kind)
 		}
 	}
-	want := []string{"verify", "token", "accounts", "zones", "workers", "email_rules", "email_addresses", "worker_upload", "worker_secret", "email_rule", "email_rule_edit"}
+	want := []string{"verify", "token", "accounts", "zones", "workers", "email_rules", "email_addresses", "dns_records", "tunnels", "tunnel_config", "cache_rules", "worker_upload", "worker_secret", "email_rule", "email_rule_edit", "dns_record", "dns_record_edit", "tunnel_config_set", "cache_rules_set"}
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("calls = %v, want %v", names, want)
+	}
+	if dns, ok := d.Call("dns_records"); !ok || dns.Answer.Max != 1048576 {
+		t.Errorf("dns_records answer max = %v, want 1048576", dns)
+	}
+	// cache_rules_set sends back whole what cache_rules read, so its file
+	// takes as much as the read answers: a smaller bound would refuse a
+	// zone's full ruleset.
+	read, _ := d.Call("cache_rules")
+	set, _ := d.Call("cache_rules_set")
+	var rulesMax int
+	for _, p := range set.Params {
+		if p.Name == "rules" {
+			rulesMax = p.Max
+		}
+	}
+	if read == nil || rulesMax < read.Answer.Max {
+		t.Errorf("cache_rules_set rules max = %d, want at least cache_rules' answer max", rulesMax)
 	}
 	// Every file the pack ships is named, so the pack's digest covers
 	// it and an apply installs it: pack.yaml, the setup notes, each
@@ -115,6 +136,7 @@ type cloudflareStandin struct {
 	t            *testing.T
 	mu           sync.Mutex
 	last         string
+	query        string
 	auth         string
 	body         string
 	contentType  string
@@ -125,7 +147,7 @@ type cloudflareStandin struct {
 func (s *cloudflareStandin) handler(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
-	s.last, s.auth = r.Method+" "+r.URL.Path, r.Header.Get("Authorization")
+	s.last, s.query, s.auth = r.Method+" "+r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization")
 	s.body, s.contentType = string(raw), r.Header.Get("Content-Type")
 	scopes := s.scopes
 	s.mu.Unlock()
@@ -176,12 +198,28 @@ func (s *cloudflareStandin) handler(w http.ResponseWriter, r *http.Request) {
 	case "GET /accounts/" + cfAccount + "/email/routing/addresses":
 		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":[{"id":"addr1","email":"ada@example.com","verified":"2026-10-29T00:00:00Z","created":"2026-10-29T00:00:00Z"}],`+
 			`"result_info":{"page":1,"per_page":20,"total_pages":1,"count":1,"total_count":1}}`)
+	case "GET /zones/" + cfZone + "/dns_records":
+		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":[{"id":"rec1","type":"CNAME","name":"*","content":"`+cfTunnel+`.cfargotunnel.com","proxied":true}],`+
+			`"result_info":{"page":1,"per_page":1000,"total_pages":1,"count":1,"total_count":1}}`)
+	case "GET /accounts/" + cfAccount + "/cfd_tunnel":
+		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":[{"id":"`+cfTunnel+`","name":"edge"}],`+
+			`"result_info":{"page":1,"per_page":100,"total_pages":1,"count":1,"total_count":1}}`)
+	case "GET /accounts/" + cfAccount + "/cfd_tunnel/" + cfTunnel + "/configurations":
+		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{"tunnel_id":"`+cfTunnel+`","version":1,"config":{"ingress":[{"hostname":"my.example.com","service":"http://localhost:8080"},{"service":"http_status:404"}]}}}`)
+	case "GET /zones/" + cfZone + "/rulesets/phases/http_request_cache_settings/entrypoint":
+		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{"id":"rs1","name":"default","kind":"zone","phase":"http_request_cache_settings","rules":[{"id":"r1","action":"set_cache_settings","expression":"true","action_parameters":{"cache":false}}]}}`)
 	case "PUT /accounts/" + cfAccount + "/workers/scripts/mail-worker":
 		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{"id":"mail-worker","etag":"e1"}}`)
 	case "PUT /accounts/" + cfAccount + "/workers/scripts/mail-worker/secrets":
 		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{"name":"MAIL_KEY","type":"secret_text"}}`)
 	case "POST /zones/" + cfZone + "/email/routing/rules":
 		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{"id":"rule2","name":"ada@example.com to mail-worker","enabled":true,"matchers":[{"type":"literal","field":"to","value":"ada@example.com"}],"actions":[{"type":"worker","value":["mail-worker"]}]}}`)
+	case "POST /zones/" + cfZone + "/dns_records", "PATCH /zones/" + cfZone + "/dns_records/" + cfRecord:
+		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{"id":"`+cfRecord+`","type":"CNAME","name":"preview.example.com","proxied":true}}`)
+	case "PUT /accounts/" + cfAccount + "/cfd_tunnel/" + cfTunnel + "/configurations":
+		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{"tunnel_id":"`+cfTunnel+`","version":2}}`)
+	case "PUT /zones/" + cfZone + "/rulesets/phases/http_request_cache_settings/entrypoint":
+		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{"id":"rs1","phase":"http_request_cache_settings"}}`)
 	case "PUT /zones/" + cfZone + "/email/routing/rules/rule1":
 		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{"id":"rule1","name":"ada@example.com to mail-worker","enabled":true,"matchers":[{"type":"literal","field":"to","value":"ada@example.com"}],"actions":[{"type":"worker","value":["mail-worker"]}]}}`)
 	default:
@@ -194,6 +232,12 @@ func (s *cloudflareStandin) request() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.last
+}
+
+func (s *cloudflareStandin) rawQuery() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.query
 }
 
 func (s *cloudflareStandin) sent() (body, contentType string) {
@@ -232,15 +276,20 @@ func TestCloudflareCallsAgainstTheStandin(t *testing.T) {
 		call   string
 		params map[string]string
 		path   string
+		query  string
 		want   string
 	}{
-		{"verify", nil, "GET /user/tokens/verify", `"status":"active"`},
-		{"token", map[string]string{"token_id": cfTokenID}, "GET /user/tokens/" + cfTokenID, "Workers Scripts Edit"},
-		{"accounts", nil, "GET /accounts", "Ada's Account"},
-		{"zones", nil, "GET /zones", "example.com"},
-		{"workers", map[string]string{"account": cfAccount}, "GET /accounts/" + cfAccount + "/workers/scripts", "mail-worker"},
-		{"email_rules", map[string]string{"zone": cfZone}, "GET /zones/" + cfZone + "/email/routing/rules", "ada@example.com"},
-		{"email_addresses", map[string]string{"account": cfAccount}, "GET /accounts/" + cfAccount + "/email/routing/addresses", "ada@example.com"},
+		{"verify", nil, "GET /user/tokens/verify", "", `"status":"active"`},
+		{"token", map[string]string{"token_id": cfTokenID}, "GET /user/tokens/" + cfTokenID, "", "Workers Scripts Edit"},
+		{"accounts", nil, "GET /accounts", "", "Ada's Account"},
+		{"zones", nil, "GET /zones", "", "example.com"},
+		{"workers", map[string]string{"account": cfAccount}, "GET /accounts/" + cfAccount + "/workers/scripts", "", "mail-worker"},
+		{"email_rules", map[string]string{"zone": cfZone}, "GET /zones/" + cfZone + "/email/routing/rules", "", "ada@example.com"},
+		{"email_addresses", map[string]string{"account": cfAccount}, "GET /accounts/" + cfAccount + "/email/routing/addresses", "", "ada@example.com"},
+		{"dns_records", map[string]string{"zone": cfZone}, "GET /zones/" + cfZone + "/dns_records", "per_page=1000", cfTunnel + ".cfargotunnel.com"},
+		{"tunnels", map[string]string{"account": cfAccount}, "GET /accounts/" + cfAccount + "/cfd_tunnel", "is_deleted=false&per_page=100", `"name":"edge"`},
+		{"tunnel_config", map[string]string{"account": cfAccount, "tunnel": cfTunnel}, "GET /accounts/" + cfAccount + "/cfd_tunnel/" + cfTunnel + "/configurations", "", "my.example.com"},
+		{"cache_rules", map[string]string{"zone": cfZone}, "GET /zones/" + cfZone + "/rulesets/phases/http_request_cache_settings/entrypoint", "", "set_cache_settings"},
 	} {
 		res, err := source.Do(context.Background(), d, tc.call, tc.params, cfToken, store.ReadSecretFile)
 		if err != nil {
@@ -254,12 +303,28 @@ func TestCloudflareCallsAgainstTheStandin(t *testing.T) {
 		if got := standin.request(); got != tc.path {
 			t.Errorf("call %s sent %q, want %q", tc.call, got, tc.path)
 		}
+		if got := standin.rawQuery(); got != tc.query {
+			t.Errorf("call %s sent query %q, want %q", tc.call, got, tc.query)
+		}
 		if !strings.Contains(string(res.Answer), tc.want) {
 			t.Errorf("call %s answer %s lacks %q", tc.call, res.Answer, tc.want)
 		}
 		if strings.Contains(string(res.Answer), cfToken) {
 			t.Errorf("call %s answer repeats the token", tc.call)
 		}
+	}
+	// A tunnel parameter that is not a UUID is refused before any
+	// request leaves the yard, so traversal segments cannot reach the
+	// account path.
+	unused := &cloudflareStandin{t: t}
+	srvUnused := httptest.NewServer(http.HandlerFunc(unused.handler))
+	defer srvUnused.Close()
+	if _, err := source.Do(context.Background(), cloudflareDeclaration(t, srvUnused.URL), "tunnel_config", map[string]string{
+		"account": cfAccount, "tunnel": "../x"}, cfToken, store.ReadSecretFile); err == nil {
+		t.Errorf("tunnel_config with non-UUID tunnel succeeded, want a refusal")
+	}
+	if got := unused.request(); got != "" {
+		t.Errorf("tunnel_config with non-UUID tunnel sent %q, want no request", got)
 	}
 	// What a missing scope does after setup: the token read is refused
 	// (403, no answer), so the scope SETUP.md names shows by its
@@ -291,8 +356,11 @@ func TestCloudflareCallsAgainstTheStandin(t *testing.T) {
 // Every update call of the declaration, against the stand-in: the
 // upload sends the file's bytes as one part beside its metadata, the
 // secret sends the value its file holds and nothing names that value
-// but the request's body, and the rule calls send the address and the
-// Worker, the edit to the standing rule's own address.
+// but the request's body, the rule calls send the address and the
+// Worker, the edit to the standing rule's own address, the DNS calls
+// send proxied as a JSON boolean, and the tunnel and cache rule calls
+// send their JSON file as it is, as JSON, and nothing for a file that
+// is not JSON.
 func TestCloudflareUpdateCallsAgainstTheStandin(t *testing.T) {
 	standin := &cloudflareStandin{t: t, scopes: []string{"API Tokens Read", "Workers Scripts Edit", "Email Routing Addresses Read", "Email Routing Rules Edit", "Zone Read"}}
 	srv := httptest.NewServer(http.HandlerFunc(standin.handler))
@@ -378,6 +446,79 @@ func TestCloudflareUpdateCallsAgainstTheStandin(t *testing.T) {
 		if !strings.Contains(body, `"value":"ada@example.com"`) || !strings.Contains(body, `"value":["mail-worker"]`) {
 			t.Errorf("%s body %q lacks the address or the Worker", tc.call, body)
 		}
+	}
+	tunnelConfig := `{"config":{"ingress":[{"hostname":"my.example.com","service":"http://localhost:8080"},{"hostname":"preview.example.com","service":"http://localhost:8081"},{"service":"http_status:404"}]}}` + "\n"
+	tunnelFile := filepath.Join(dir, "tunnel.json")
+	cacheRules := `{"rules":[{"description":"previews: never cache","expression":"true","action":"set_cache_settings","action_parameters":{"cache":false}}]}`
+	cacheFile := filepath.Join(dir, "cache.json")
+	for path, text := range map[string]string{tunnelFile: tunnelConfig, cacheFile: cacheRules} {
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dnsParams := func(more ...string) map[string]string {
+		p := map[string]string{"zone": cfZone, "type": "CNAME", "name": "preview.example.com", "content": cfTunnel + ".cfargotunnel.com", "proxied": "true", "comment": "previews"}
+		for i := 0; i+1 < len(more); i += 2 {
+			p[more[i]] = more[i+1]
+		}
+		return p
+	}
+	dnsBody := `{"comment":"previews","content":"` + cfTunnel + `.cfargotunnel.com","name":"preview.example.com","proxied":true,"ttl":1,"type":"CNAME"}`
+	for _, tc := range []struct {
+		call        string
+		params      map[string]string
+		path        string
+		body        string
+		contentType string
+	}{
+		{"dns_record", dnsParams(), "POST /zones/" + cfZone + "/dns_records", dnsBody, "application/json"},
+		{"dns_record_edit", dnsParams("record", cfRecord), "PATCH /zones/" + cfZone + "/dns_records/" + cfRecord, dnsBody, "application/json"},
+		{"dns_record_edit", dnsParams("record", cfRecord, "proxied", "false"), "PATCH /zones/" + cfZone + "/dns_records/" + cfRecord,
+			strings.Replace(dnsBody, `"proxied":true`, `"proxied":false`, 1), "application/json"},
+		{"tunnel_config_set", map[string]string{"account": cfAccount, "tunnel": cfTunnel, "config": tunnelFile},
+			"PUT /accounts/" + cfAccount + "/cfd_tunnel/" + cfTunnel + "/configurations", tunnelConfig, "application/json"},
+		{"cache_rules_set", map[string]string{"zone": cfZone, "rules": cacheFile},
+			"PUT /zones/" + cfZone + "/rulesets/phases/http_request_cache_settings/entrypoint", cacheRules, "application/json"},
+	} {
+		res, err := source.Do(context.Background(), d, tc.call, tc.params, cfToken, store.ReadSecretFile)
+		if err != nil || !res.OK() {
+			t.Errorf("%s: %v, %+v", tc.call, err, res)
+			continue
+		}
+		if got := standin.request(); got != tc.path {
+			t.Errorf("%s sent %q, want %q", tc.call, got, tc.path)
+		}
+		if body, contentType := standin.sent(); body != tc.body || contentType != tc.contentType {
+			t.Errorf("%s sent %q (%s), want %q (%s)", tc.call, body, contentType, tc.body, tc.contentType)
+		}
+	}
+	// A configuration that is not JSON is refused before anything is
+	// sent, the parameter named: half a document would replace every
+	// route the tunnel has.
+	notJSON := filepath.Join(dir, "half.json")
+	if err := os.WriteFile(notJSON, []byte(`{"config":{"ingress":[`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := standin.request()
+	if _, err := source.Do(context.Background(), d, "tunnel_config_set", map[string]string{
+		"account": cfAccount, "tunnel": cfTunnel, "config": notJSON}, cfToken, store.ReadSecretFile); err == nil ||
+		!strings.Contains(err.Error(), "parameter config is no JSON document") {
+		t.Errorf("tunnel_config_set with a file that is not JSON: err %v, want a refusal naming config", err)
+	}
+	if got := standin.request(); got != before {
+		t.Errorf("tunnel_config_set with a file that is not JSON sent %q", got)
+	}
+	// A record's body names its comment, so a record with none is refused
+	// before anything is sent.
+	noComment := dnsParams()
+	delete(noComment, "comment")
+	before = standin.request()
+	if _, err := source.Do(context.Background(), d, "dns_record", noComment, cfToken, store.ReadSecretFile); err == nil ||
+		!strings.Contains(err.Error(), "comment") {
+		t.Errorf("dns_record with no comment: err %v, want a refusal naming comment", err)
+	}
+	if got := standin.request(); got != before {
+		t.Errorf("dns_record with no comment sent %q", got)
 	}
 	tooLongAddress := strings.Repeat("a", 88) + "@x.y"
 	if _, err := source.Do(context.Background(), d, "email_rule", map[string]string{

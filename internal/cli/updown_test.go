@@ -1,9 +1,13 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +21,10 @@ import (
 
 	"yardr.dev/yardr/internal/config"
 	"yardr.dev/yardr/internal/dispatch"
+	"yardr.dev/yardr/internal/peer"
+	"yardr.dev/yardr/internal/rpc"
 	"yardr.dev/yardr/internal/scripttest"
+	"yardr.dev/yardr/internal/server"
 	"yardr.dev/yardr/internal/store"
 )
 
@@ -108,7 +115,15 @@ func (p *paneRunner) Nudge(_ context.Context, h map[string]any, text string) err
 // and counts the stops of the yard's server.
 func downYard(t *testing.T, status map[string]string, beads ...string) (home string, st store.API, panes *paneRunner, ids map[string]string, a func(json bool) *app, serverStops *int) {
 	t.Helper()
-	home, st, _ = statusYard(t, "")
+	home, st, _, panes, ids, a, serverStops = downYardOwned(t, status, beads...)
+	return
+}
+
+// downYardOwned is downYard with the owning store too, for a test that serves
+// the yard on a socket of its own.
+func downYardOwned(t *testing.T, status map[string]string, beads ...string) (home string, st store.API, own *store.Store, panes *paneRunner, ids map[string]string, a func(json bool) *app, serverStops *int) {
+	t.Helper()
+	home, st, own, _ = statusYardOwned(t, "")
 	testYard(t, st, home)
 	ctx := context.Background()
 	panes = &paneRunner{status: status, fail: map[string]bool{}}
@@ -139,7 +154,7 @@ func downYard(t *testing.T, status map[string]string, beads ...string) (home str
 		ids[name] = b.ID
 		dispatched(t, st, b.ID, name)
 	}
-	return home, st, panes, ids, func(json bool) *app {
+	return home, st, own, panes, ids, func(json bool) *app {
 		a := appOn(st)
 		a.actor = "me"
 		a.json = json
@@ -616,6 +631,323 @@ func TestDownStopsAStartThatWasUnderway(t *testing.T) {
 	if rep := downJSON(t, a(true)); rep.Confirm || len(rep.Agents) != 0 {
 		t.Fatalf("a pane that is gone: %+v", rep)
 	}
+}
+
+// From the pane of an agent, of a bead or of the crew, down stops nothing and
+// exits 1, and so does uninstall. From a person's terminal it stops the yard,
+// and so it does where the server does not say who is asking: it does not
+// answer the question, or cannot tell. The guard is against an agent's
+// ordinary mistake, and never the operator's way out. The calls go over a
+// socket of the yard's, so the server reads who is asking off it, as a yard's
+// server does.
+func TestDownIsRefusedFromAnAgentsPane(t *testing.T) {
+	ps, err := peer.Describe(os.Getpid())
+	if err != nil {
+		t.Skipf("this process cannot be described: %v", err)
+	}
+	// handle makes this process's shell the pane of the agent named.
+	handle := func(agent string) map[string]any {
+		return map[string]any{"agent": agent, "tab": agent + ":t1", "shell_pid": os.Getpid(), "shell_start": ps.Start}
+	}
+	for _, c := range []struct {
+		name string
+		// pane is the kind of caller this process is made, as the store says.
+		pane store.CallerKind
+		// answer answers CallerKind in the server's place; nil to let it.
+		answer func(http.ResponseWriter, <-chan struct{})
+		// warns is what stderr says where down goes on unchecked.
+		warns string
+	}{
+		{name: "a person's terminal", pane: store.CallerPerson},
+		{name: "a bead's pane", pane: store.CallerBead},
+		{name: "a crew member's pane", pane: store.CallerCrew},
+		{name: "a server that does not answer the question", pane: store.CallerPerson,
+			answer: func(_ http.ResponseWriter, release <-chan struct{}) { <-release },
+			warns:  "yardr down: the caller was not checked: yardr server: "},
+		{name: "a server that cannot tell who asks", pane: store.CallerPerson,
+			answer: func(w http.ResponseWriter, _ <-chan struct{}) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"result": store.CallerUnknown})
+			},
+			warns: "yardr down: the caller was not checked: the server sees an unidentified socket peer"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			home, _, own, panes, ids, _, serverStops := downYardOwned(t, map[string]string{"yardmaster": "idle", "busy": "working"}, "busy")
+			// The yard's own lock says who is its daemon, so that the writes
+			// down makes once it holds the lock are served as the daemon's.
+			own.SetDaemonChecker(config.DaemonChecker(home))
+			switch c.pane {
+			case store.CallerBead:
+				sessions, err := own.ListSessions(ctx, store.SessionFilter{Bead: ids["busy"]})
+				if err != nil || len(sessions) != 1 {
+					t.Fatalf("sessions of the bead: %v, %v", sessions, err)
+				}
+				if err := own.SetHandle(ctx, sessions[0].ID, handle("busy")); err != nil {
+					t.Fatal(err)
+				}
+			case store.CallerCrew:
+				if err := own.CrewStarted(ctx, "yardmaster", handle("yardmaster")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kind, err := own.CallerOf(store.WithCaller(ctx, os.Getpid())); err != nil || kind != c.pane {
+				t.Fatalf("this process is %v, %v: want %v", kind, err, c.pane)
+			}
+
+			release := make(chan struct{})
+			real := rpc.Handler(own, nil)
+			sock := filepath.Join(shortDir(t, "yd"), "s")
+			ln, err := net.Listen("unix", sock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := &http.Server{ConnContext: rpc.ConnContext, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if c.answer != nil && r.URL.Path == "/call/CallerKind" {
+					c.answer(w, release)
+					return
+				}
+				real.ServeHTTP(w, r)
+			})}
+			go srv.Serve(ln)
+			t.Cleanup(func() { close(release); srv.Close() })
+			client := rpc.NewClient(sock)
+			testYard(t, client, home)
+			// yardr runs one command of the yard's on that client, with what
+			// it warns of on stderr.
+			yardr := func(args ...string) (string, error) {
+				t.Helper()
+				a := appOn(client)
+				a.actor = "me"
+				cmd := a.rootCmd()
+				var errs bytes.Buffer
+				cmd.SetErr(&errs)
+				_, err := run(t, cmd, args...)
+				return errs.String(), err
+			}
+			if c.name == "a server that does not answer the question" {
+				stub(t, &callerWait, 50*time.Millisecond)
+			}
+
+			errs, err := yardr("down", "--yes", "--handoff-wait", "0")
+			if c.pane == store.CallerPerson {
+				if err != nil || !slices.Equal(slices.Sorted(slices.Values(panes.stopped)), []string{"busy", "yardmaster"}) || *serverStops != 1 {
+					t.Fatalf("down: %v, stopped %v, the server %d times\n%s", err, panes.stopped, *serverStops, errs)
+				}
+				queued(t, own, ids["busy"])
+				if c.warns == "" && strings.Contains(errs, "not checked") || c.warns != "" && !strings.Contains(errs, c.warns) {
+					t.Errorf("stderr, want %q:\n%s", c.warns, errs)
+				}
+				return
+			}
+			refused := func(cmd string, err error) {
+				t.Helper()
+				want := "yardr " + cmd + " is the operator's: run it in your own terminal (this is " + c.pane.String() + ")"
+				if err == nil || err.Error() != want || exitCode(err) != 1 {
+					t.Errorf("%s: %v (exit %d), want %q and exit 1", cmd, err, exitCode(err), want)
+				}
+			}
+			refused("down", err)
+			stubServices(t, "darwin")
+			_, err = yardr("uninstall", "--yes", "--handoff-wait", "0")
+			refused("uninstall", err)
+			if live, err := own.Sessions(ctx, false); err != nil || len(live) != 1 || len(panes.stopped)+len(panes.nudged)+*serverStops != 0 {
+				t.Errorf("a refused down left %d sessions (%v), stopped %v, nudged %v, the server %d times", len(live), err, panes.stopped, panes.nudged, *serverStops)
+			}
+			if r, err := own.GetCrew(ctx, "yardmaster"); err != nil || !r.Live() {
+				t.Errorf("the yardmaster after a refused down: %+v, %v", r, err)
+			}
+		})
+	}
+}
+
+// A server that runs and answers nothing cannot be asked what the yard
+// started. down stops the daemon and then it by their pids, and reads the yard
+// through a new server, where it stops the agents as a plain down does. Where
+// the server does not stop, down says which kill ends it and stops nothing
+// else, and uninstall, which goes through down, says the same.
+func TestDownStopsAServerThatAnswersNothing(t *testing.T) {
+	ctx := context.Background()
+	const pid = "4242"
+	didNotStop := errors.New("yardr server (pid " + pid + ") did not stop")
+	// hung is downYard with a daemon that holds its lock and a server that
+	// answers nothing: the first connect fails as server.Connect does, and
+	// stopServer answers stops (nil stops it).
+	hung := func(t *testing.T, stops error) (home string, st store.API, panes *paneRunner, connects, serverStops *int, yardr func(args ...string) (string, string, error)) {
+		t.Helper()
+		home, st, panes, _, a, serverStops := downYard(t, map[string]string{"yardmaster": "idle", "busy": "working"}, "busy")
+		cfg := config.At(home)
+		if err := os.WriteFile(cfg.DBPath(), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		unlock, err := lockDaemon(cfg.DaemonLock(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(unlock)
+		stub(t, &signalStop, func(int) error { unlock(); return nil })
+		stub(t, &serverRunning, func(context.Context, *config.Config) bool { return false })
+		stub(t, &stopServer, func(*config.Config) error { *serverStops++; return stops })
+		connects = new(int)
+		stub(t, &connect, func(context.Context, *config.Config) (store.API, error) {
+			if *connects++; *connects == 1 {
+				return nil, fmt.Errorf("%w within 30s; see %s", server.ErrNoAnswer, cfg.LogFile())
+			}
+			return st, nil
+		})
+		// yardr is one run of the yard's that has no store yet.
+		return home, st, panes, connects, serverStops, func(args ...string) (string, string, error) {
+			t.Helper()
+			x := a(false)
+			x.st = nil
+			cmd := x.rootCmd()
+			var errs bytes.Buffer
+			cmd.SetErr(&errs)
+			out, err := run(t, cmd, args...)
+			return out, errs.String(), err
+		}
+	}
+	daemonLine := fmt.Sprintf("daemon          stopped (pid %d)\n", os.Getpid())
+
+	t.Run("a server that stops", func(t *testing.T) {
+		_, st, panes, connects, serverStops, yardr := hung(t, nil)
+		out, errs, err := yardr("down", "--yes", "--handoff-wait", "0")
+		if err != nil {
+			t.Fatalf("down: %v\n%s%s", err, errs, out)
+		}
+		wantText(t, errs,
+			"the yard server answered nothing; it was stopped, and the yard is read again\n",
+			fmt.Sprintf("the daemon was stopped with it (pid %d): ", os.Getpid()))
+		wantText(t, out, daemonLine, "agents          stopped 2: ", "server          stopped (pid 4711)\n", "is down.")
+		// The server that answered nothing, then the one that read the yard.
+		slices.Sort(panes.stopped)
+		if *connects != 2 || *serverStops != 2 || !slices.Equal(panes.stopped, []string{"busy", "yardmaster"}) {
+			t.Fatalf("%d connects, %d server stops, stopped %v", *connects, *serverStops, panes.stopped)
+		}
+		if live, err := st.Sessions(ctx, false); err != nil || len(live) != 0 {
+			t.Fatalf("sessions after down: %v, %v", live, err)
+		}
+	})
+
+	t.Run("an agent at work and nobody to ask", func(t *testing.T) {
+		home, _, panes, _, serverStops, yardr := hung(t, nil)
+		out, errs, err := yardr("down", "--handoff-wait", "0")
+		var refused errDownRefused
+		if !errors.As(err, &refused) || !strings.Contains(err.Error(), "no agent was stopped. To stop them all the same: "+hereAt(home, "yardr down --yes")) {
+			t.Fatalf("down: %v\n%s%s", err, errs, out)
+		}
+		// The new server is left: one ran when down began.
+		if len(panes.stopped) != 0 || *serverStops != 1 || !strings.Contains(errs, "the daemon was stopped with it") {
+			t.Fatalf("stopped %v, %d server stops\n%s", panes.stopped, *serverStops, errs)
+		}
+	})
+
+	// A pidfile that is gone is a server that ended while down waited.
+	t.Run("a pidfile gone with the server", func(t *testing.T) {
+		_, _, panes, connects, _, yardr := hung(t, nil)
+		ended := false
+		stub(t, &stopServer, func(*config.Config) error {
+			if ended {
+				return nil
+			}
+			ended = true
+			return errors.New("no yardr server is running")
+		})
+		out, errs, err := yardr("down", "--yes", "--handoff-wait", "0")
+		if err != nil || *connects != 2 || len(panes.stopped) != 2 {
+			t.Fatalf("down: %v, %d connects, stopped %v\n%s%s", err, *connects, panes.stopped, errs, out)
+		}
+	})
+
+	// A program that is asked to confirm is told of the daemon stopped.
+	t.Run("a program asked first", func(t *testing.T) {
+		_, _, panes, _, _, yardr := hung(t, nil)
+		out, errs, err := yardr("down", "--json")
+		var rep downReport
+		if jerr := json.Unmarshal([]byte(out), &rep); err != nil || jerr != nil {
+			t.Fatalf("down --json: %v %v\n%s%s", err, jerr, errs, out)
+		}
+		daemon, srv := rep.Parts[0], rep.Parts[slices.IndexFunc(rep.Parts, func(p yardPart) bool { return p.Part == partServer })]
+		if !rep.Confirm || len(rep.Agents) != 2 || len(panes.stopped) != 0 ||
+			!daemon.Stopped || daemon.PID != os.Getpid() || !srv.Running {
+			t.Fatalf("down --json: %s", out)
+		}
+	})
+
+	// A --purge refused after that says what was not done, not that nothing
+	// was stopped.
+	t.Run("a purge refused after it", func(t *testing.T) {
+		for want, flags := range map[string][]string{
+			"does not name this yard":    {"--purge=someone-elses", "--yes", "--actor", "Jo"},
+			"may delete the yard's home": {"--purge=anything", "--yes", "--actor", "web-1-new"},
+		} {
+			_, _, panes, _, serverStops, yardr := hung(t, nil)
+			out, errs, err := yardr(append([]string{"uninstall", "--handoff-wait", "0"}, flags...)...)
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "No agent was stopped and nothing was deleted.") {
+				t.Errorf("uninstall %v: %v\n%s%s", flags, err, errs, out)
+			}
+			if len(panes.stopped) != 0 || *serverStops != 1 {
+				t.Errorf("uninstall %v: stopped %v, %d server stops", flags, panes.stopped, *serverStops)
+			}
+		}
+	})
+
+	t.Run("a server that does not stop", func(t *testing.T) {
+		home, st, panes, connects, serverStops, yardr := hung(t, didNotStop)
+		if err := os.WriteFile(config.At(home).PIDFile(), []byte(pid+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		kill := "kill -KILL " + pid + ", then: " + hereAt(home, "yardr down")
+		out, errs, err := yardr("down", "--yes", "--handoff-wait", "0")
+		if !errors.Is(err, errCheckFailed) {
+			t.Fatalf("down: %v\n%s%s", err, errs, out)
+		}
+		wantText(t, out, daemonLine,
+			"server          NOT "+didNotStop.Error()+"; the agents were not read\n",
+			"                  "+kill+"\n",
+			"is not down: see NOT above.\n")
+		if strings.Contains(out, "agents          ") || strings.Contains(errs, "read again") {
+			t.Errorf("down speaks of agents it did not read:\n%s%s", errs, out)
+		}
+		live, err := st.Sessions(ctx, false)
+		if err != nil || len(live) != 1 || len(panes.stopped)+len(panes.nudged) != 0 || *connects != 1 || *serverStops != 1 {
+			t.Fatalf("%d sessions (%v), stopped %v, %d connects, %d server stops", len(live), err, panes.stopped, *connects, *serverStops)
+		}
+
+		*connects = 0
+		out, _, _ = yardr("down", "--json")
+		var rep downReport
+		if err := json.Unmarshal([]byte(out), &rep); err != nil {
+			t.Fatalf("down --json: %v\n%s", err, out)
+		}
+		i := slices.IndexFunc(rep.Parts, func(p yardPart) bool { return p.Part == partServer })
+		if rep.Down || rep.Confirm || len(rep.Agents) != 0 || i < 0 || !rep.Parts[i].Running || rep.Parts[i].Do != kill {
+			t.Fatalf("down --json: %s", out)
+		}
+
+		*connects = 0
+		stubServices(t, "darwin")
+		out, errs, err = yardr("uninstall", "--yes", "--purge=anything", "--handoff-wait", "0")
+		if !errors.Is(err, errCheckFailed) || !strings.Contains(out, kill) || !strings.Contains(out, "Not all of it is done") || strings.Contains(out, "Not touched") {
+			t.Fatalf("uninstall: %v\n%s%s", err, errs, out)
+		}
+		wantText(t, out, "home            NOT not deleted: ")
+	})
+
+	t.Run("neither stops", func(t *testing.T) {
+		home, _, panes, _, _, yardr := hung(t, didNotStop)
+		if err := os.WriteFile(config.At(home).PIDFile(), []byte(pid+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stub(t, &signalStop, func(int) error { return errors.New("permission denied") })
+		out, errs, err := yardr("down", "--yes", "--handoff-wait", "0")
+		if !errors.Is(err, errCheckFailed) || len(panes.stopped) != 0 {
+			t.Fatalf("down: %v, stopped %v\n%s%s", err, panes.stopped, errs, out)
+		}
+		wantText(t, out,
+			fmt.Sprintf("daemon          NOT stop the daemon (pid %d): permission denied\n", os.Getpid()),
+			hereAt(home, "yardr daemon stop --wait 2m, then: ")+hereAt(home, "yardr down")+"\n",
+			"server          NOT "+didNotStop.Error())
+	})
 }
 
 // upYard is a yard as init leaves it with herdr on PATH, whose server

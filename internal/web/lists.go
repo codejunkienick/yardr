@@ -225,14 +225,18 @@ func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
 
 // Config is /config: the hub of the yard's configuration pages, a sheet of
 // the pages Settings' list names, with Peers and Telemetry for the operator,
-// and for the operator the yardmaster's delegation switch. It is a snapshot,
-// with no live part of its own.
+// and for the operator the yardmaster's delegation switch and the Shell cards
+// switch. It is a snapshot, with no live part of its own.
 type Config struct {
 	Links []ConfigLink `json:"links"`
 	// Delegation is the yardmaster's delegation switch as it reads, the name
 	// of its step ("off", "mail" or "timed"), drawn with a button for each
 	// other step for an operator alone (delegation.go).
 	Delegation string `json:"delegation,omitempty"`
+	// ShellCards is the Shell cards switch as it reads, drawn for an operator
+	// alone, with its control where this window can change it
+	// (shellcards.go).
+	ShellCards *ShellCards `json:"shell_cards,omitempty"`
 	// Error is why a POST did not write, back on the redrawn page.
 	Error string `json:"error,omitempty"`
 	Head  uint64 `json:"head"`
@@ -250,18 +254,19 @@ type ConfigLink struct {
 var (
 	groupsLink    = ConfigLink{Title: "Groups", Path: "/groups", Blurb: "who works a stage"}
 	routesLink    = ConfigLink{Title: "Routes", Path: "/routes", Blurb: "which group a stage sends its beads to, first match wins"}
+	peopleLink    = ConfigLink{Title: "People", Path: "/people", Blurb: "who is on the yard, and who is invited"}
 	peersLink     = ConfigLink{Title: "Peers", Path: "/peers", Blurb: "the yards this one is linked with"}
 	limitsLink    = ConfigLink{Title: "Limits", Path: "/limits", Blurb: "what the subscriptions the yard burns still carry"}
 	telemetryLink = ConfigLink{Title: "Telemetry", Path: "/telemetry", Blurb: "the yard's opt-in telemetry switch"}
 )
 
 // settingsLinks are the pages of Settings but Config and Pair device, in the
-// order of its list: Peers and Telemetry stand for the operator alone, so no
-// page stands that its reader is refused.
+// order of its list: People, Peers and Telemetry stand for the operator alone,
+// so no page stands that its reader is refused.
 func settingsLinks(operator bool) []ConfigLink {
 	links := []ConfigLink{groupsLink, routesLink}
 	if operator {
-		links = append(links, peersLink)
+		links = append(links, peopleLink, peersLink)
 	}
 	links = append(links, limitsLink)
 	if operator {
@@ -288,6 +293,7 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request, why string) {
 			return
 		}
 		out.Delegation = delegationSwitch(settings)
+		out.ShellCards = s.shellCardsRow(settings)
 	}
 	out.Error = why
 	s.respond(w, r, Page{Template: "config", Kind: "table", Title: "Config", Data: out, head: head})

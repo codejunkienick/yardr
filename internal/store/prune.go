@@ -130,6 +130,9 @@ func (s *Store) Prune(ctx context.Context, keep Retention, actor string) (*Prune
 				break
 			}
 		}
+		if err := s.pruneErasedPages(cutoff); err != nil {
+			return res, err
+		}
 	}
 	if keep.HookPayloads > 0 {
 		cutoff := now().Add(-keep.HookPayloads)

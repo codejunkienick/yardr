@@ -106,7 +106,8 @@ func TestMailReplyAnswersThread(t *testing.T) {
 	t.Parallel()
 	api, _ := replyYard(t)
 	ctx := context.Background()
-	if err := api.Mail(ctx, "ada", "when is the freeze over?", "jo"); err != nil {
+	original := "Check this now: " + strings.Repeat("x", 70) + "\nsecond line"
+	if err := api.Mail(ctx, "ada", original, "jo"); err != nil {
 		t.Fatal(err)
 	}
 	seq := replySeq(t, api)
@@ -115,7 +116,9 @@ func TestMailReplyAnswersThread(t *testing.T) {
 	}
 	jo, err := api.UserInbox(ctx, "jo", 0, "jo")
 	if err != nil || len(jo.Mail) != 1 || jo.Mail[0].From != "ada" ||
-		jo.Mail[0].Text != "Friday." || jo.Mail[0].Answered != seq {
+		jo.Mail[0].Text != "Friday." || jo.Mail[0].Answered != seq ||
+		jo.Mail[0].AnsweredPreview != "Check this now: "+strings.Repeat("x", 44)+"…" ||
+		strings.Contains(jo.Mail[0].AnsweredPreview, "\n") {
 		t.Fatalf("jo's inbox = %+v, %v", jo, err)
 	}
 	letters, _, err := api.Conversation(ctx, "ada", "jo", 0, 0, 0)
@@ -123,8 +126,8 @@ func TestMailReplyAnswersThread(t *testing.T) {
 		t.Fatalf("the conversation = %+v, %v", letters, err)
 	}
 	plain, _ := json.Marshal(letters[0])
-	if strings.Contains(string(plain), "answered") {
-		t.Errorf("plain mail carries an answered key: %s", plain)
+	if strings.Contains(string(plain), `"answered":`) || strings.Contains(string(plain), `"answered_preview":`) {
+		t.Errorf("plain mail carries an answer field: %s", plain)
 	}
 	reply, _ := json.Marshal(letters[1])
 	if !strings.Contains(string(reply), `"answered":`) {

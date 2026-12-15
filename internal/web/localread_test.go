@@ -168,7 +168,7 @@ func TestLocalReadRefuses(t *testing.T) {
 	// Pages, forms, blobs and the view's other routes are not served here,
 	// and neither is what a reader of the view would guess at.
 	for _, path := range []string{
-		"/", "/talk", "/line", "/sessions/", "/previews", "/limits", "/telemetry", "/config", "/peers", "/pairing", "/pairing.png",
+		"/", "/talk", "/line", "/sessions/", "/previews", "/limits", "/telemetry", "/config", "/people", "/peers", "/pairing", "/pairing.png",
 		"/health", "/favicon.ico", "/assets/app.css", "/blobs/" + blob.Hash, "/blobs/" + blob.Hash + "/the-page.html",
 		"/beads/" + b.ID + "/fresh/1/state", "/beads/" + b.ID + "/asks/1/files/0",
 		"/api/snapshot", "/api/bead/" + b.ID, "/events/", "/depots/", "/beads/",

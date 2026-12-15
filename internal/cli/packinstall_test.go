@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +19,10 @@ import (
 
 // yardr pack install installs what a pack's declarations need that
 // the machine lacks, from the pack's own install file, and changes
-// nothing where the program already stands. The test sets the
-// process PATH, so it stays sequential, and its installs are fixture
-// programs only.
+// nothing where the program already stands. A program whose need names
+// no install is named as the operator's to install, and nothing runs
+// for it. The test sets the process PATH, so it stays sequential, and
+// its installs are fixture programs only.
 func TestPackInstall(t *testing.T) {
 	a := packApp(t)
 	requireNonInteractive(t)
@@ -30,7 +32,7 @@ func TestPackInstall(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{
 		"pack.yaml":    "name: needful\nkind: source\nsources:\n  needful:\n    declaration: needful.yaml\n",
-		"needful.yaml": "name: needful\nbase: https://needful.example.com\ncredential: { env: NEED_TOKEN }\ncalls:\n  ping: { kind: read, request: { method: GET, path: /me } }\nneeds:\n  - { program: fake-tool, env: FAKE_TOOL_BIN, install: [install-fake] }\n",
+		"needful.yaml": "name: needful\nbase: https://needful.example.com\ncredential: { env: NEED_TOKEN }\ncalls:\n  ping: { kind: read, request: { method: GET, path: /me } }\nneeds:\n  - { program: fake-tool, env: FAKE_TOOL_BIN, install: [install-fake] }\n  - { program: fake-bare }\n",
 		"install-fake": "#!/bin/sh\nset -eu\nd=${PATH%%:*}\nprintf '#!/bin/sh\\nexit 0\\n' > \"$d/fake-tool\"\nchmod +x \"$d/fake-tool\"\n",
 	}
 	for name, text := range files {
@@ -42,18 +44,44 @@ func TestPackInstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "installed fake-tool for connector needful") {
+	const bare = "fake-bare is not on this machine, and connector needful names no install for it: install it with the machine's package manager"
+	if !strings.Contains(out, "installed fake-tool for connector needful") || !strings.Contains(out, bare) {
 		t.Fatalf("the install said:\n%s", out)
 	}
 	if _, err := os.Stat(filepath.Join(bin, "fake-tool")); err != nil {
 		t.Fatalf("fake-tool does not stand in %s after the install: %v", bin, err)
 	}
+	if _, err := os.Stat(filepath.Join(bin, "fake-bare")); err == nil {
+		t.Fatalf("fake-bare stands in %s: nothing installs a program that names no install", bin)
+	}
+	// With the one it installs here, the program with no install is what is
+	// left: its line alone, never the sentence that says nothing is.
 	out, err = run(t, a.packCmd(), "install", dir)
 	if err != nil {
 		t.Fatalf("install again: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "every program it declares it needs is on this machine") {
+	if !strings.Contains(out, bare) || strings.Contains(out, "installed") || strings.Contains(out, "every program") {
 		t.Fatalf("the second install said:\n%s", out)
+	}
+	a.json = true
+	out, err = run(t, a.packCmd(), "install", dir)
+	a.json = false
+	if err != nil {
+		t.Fatalf("install --json: %v\n%s", err, out)
+	}
+	var res packInstallResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil || res.Pack != "needful" || len(res.Installed) != 0 || !slices.Equal(res.Missing, []string{"fake-bare"}) {
+		t.Fatalf("install --json = %s (%v), want fake-bare missing and nothing installed", out, err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "fake-bare"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, a.packCmd(), "install", dir)
+	if err != nil {
+		t.Fatalf("install with both: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "every program it declares it needs is on this machine") || strings.Contains(out, "names no install") {
+		t.Fatalf("the install with both programs there said:\n%s", out)
 	}
 }
 

@@ -42,6 +42,14 @@ init` sets the depot up from the yard's default line, which for a dir depot
 is `dir`, the line yardr carries for a plain directory
 ([lines.md](lines.md#the-default-line)); `--line <line>` names another.
 
+A yard with no terminal adds a new, empty dir depot on a run card instead
+([chat.md](chat.md#questions-for-you)): `yardr depot add notes --kind dir`,
+which the operator approves. The yard then makes the empty directory
+`<home>/depots/notes` and records it as a dir depot. The card names no path,
+so a folder that already stands elsewhere on the machine is added in a
+terminal, as above. The depot is then set up from the `dir` line on a `yardr
+pack apply dir --depot notes` card.
+
 It prints the plan and asks which agent, model and permissions the two new
 agent groups run with and, in a yard that lacks the groups `backlog` and
 `decisions`, who their members are (`--bind builders=claude --bind

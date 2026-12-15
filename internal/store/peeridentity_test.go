@@ -222,10 +222,10 @@ func TestPeerIdentityRefusals(t *testing.T) {
 	}
 }
 
-// One id names one speaker of the yard, a user or a crew member of a linked
-// yard. Whichever is written second is refused, by id or by key. A link that
-// has an id cannot give it to another crew member, and neither can another
-// link. The same id in another source is no clash.
+// One id names one speaker of the yard, a user, a crew member of this yard or
+// one of a linked yard. Whichever is written second is refused, by id or by
+// key. A link that has an id cannot give it to another crew member, and
+// neither can another link. The same id in another source is no clash.
 func TestPeerIdentityOneIdOneSpeaker(t *testing.T) {
 	t.Parallel()
 	y := peerIdentityYard(t)
@@ -237,14 +237,18 @@ func TestPeerIdentityOneIdOneSpeaker(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A user's id, or the key a user is known by in any case, is theirs.
+	// A user's id, or the key a user is known by in any case, is theirs, and so
+	// is a crew member's of this yard.
 	if err := y.api.SetIdentity(y.ctx, "ada", "chat", store.Identity{ID: "U1", Key: "ada-key"}, "jo"); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"U1", "ADA-key"} {
+	if err := y.api.SetIdentity(y.ctx, "clerk", "chat", store.Identity{ID: "U7", Key: "clerk-key"}, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	for id, holder := range map[string]string{"U1": "ada", "ADA-key": "ada", "U7": "crew member clerk", "CLERK-key": "crew member clerk"} {
 		_, err := y.api.SetPeerIdentity(y.ctx, "north", store.PeerIdentity{Source: "chat", ID: id, Crew: "mayor"}, "jo")
-		if err == nil || !strings.Contains(err.Error(), "peer north: "+id+" in chat names ada already: an id in a source names one speaker of the yard") {
-			t.Errorf("mapping %s, which ada has = %v", id, err)
+		if err == nil || !strings.Contains(err.Error(), "peer north: "+id+" in chat names "+holder+" already: an id in a source names one speaker of the yard") {
+			t.Errorf("mapping %s, which %s has = %v", id, holder, err)
 		}
 	}
 	// The same id in another source is another sender's.
@@ -253,14 +257,20 @@ func TestPeerIdentityOneIdOneSpeaker(t *testing.T) {
 	// A crew member's mapped id is theirs: no user is given it, by id or by
 	// key in any case.
 	y.mapPeer(t, "north", "chat", "U2", "mayor")
-	for _, id := range []store.Identity{{ID: "U2"}, {Key: "u2"}, {ID: "U3", Key: "U2"}} {
+	for id, word := range map[store.Identity]string{{ID: "U2"}: "U2", {Key: "u2"}: "u2", {ID: "U3", Key: "U2"}: "U2"} {
 		err := y.api.SetIdentity(y.ctx, "ada", "chat", id, "jo")
-		if err == nil || !strings.Contains(err.Error(), "user ada: ") || !strings.Contains(err.Error(), " in chat names mayor@north already: an id in a source names one speaker of the yard") {
+		if err == nil || !strings.Contains(err.Error(), "user ada: "+word+" in chat names mayor@north already: an id in a source names one speaker of the yard") {
 			t.Errorf("giving ada %+v, which mayor@north has = %v", id, err)
 		}
 	}
 	if u, _ := y.api.GetUser(y.ctx, "ada"); u.Identities["chat"] != (store.Identity{ID: "U1", Key: "ada-key"}) {
 		t.Fatalf("a refused identity changed ada: %+v", u.Identities)
+	}
+	// Nor is a crew member of this yard, which would drop what the mayor
+	// says as the yard's own post.
+	err = y.api.SetIdentity(y.ctx, "clerk", "chat", store.Identity{ID: "U2"}, "jo")
+	if err == nil || !strings.Contains(err.Error(), "crew member clerk: U2 in chat names mayor@north already: an id in a source names one speaker of the yard") {
+		t.Errorf("giving clerk U2, which mayor@north has = %v", err)
 	}
 	// Taking the mapping back frees the id.
 	if _, err := y.api.RemovePeerIdentity(y.ctx, "north", "mayor", "chat", "jo"); err != nil {
@@ -555,12 +565,13 @@ func TestMoveSourceRecordsMovesPeerIdentities(t *testing.T) {
 	}
 }
 
-// Folding a peer mapping into a source refuses an id a user or another
-// linked yard already holds there. Otherwise the store would make the
-// sender ambiguous after both setters had kept that id one-to-one.
+// Folding a peer mapping into a source refuses an id a user, a crew member of
+// this yard or another linked yard already holds there. Otherwise the store
+// would make the sender ambiguous after both setters had kept that id
+// one-to-one.
 func TestMoveSourceRecordsRefusesPeerIdentityClashes(t *testing.T) {
 	t.Parallel()
-	for _, other := range []string{"user", "peer"} {
+	for _, other := range []string{"user", "crew", "peer"} {
 		other := other
 		t.Run(other, func(t *testing.T) {
 			t.Parallel()
@@ -568,12 +579,18 @@ func TestMoveSourceRecordsRefusesPeerIdentityClashes(t *testing.T) {
 			if _, err := y.api.PutSource(y.ctx, "chat-declared.yaml", identitySource("chat-declared"), "jo"); err != nil {
 				t.Fatal(err)
 			}
-			wantHolder := "ada"
-			if other == "user" {
+			wantPair := "mayor@north and user ada"
+			switch other {
+			case "user":
 				if err := y.api.SetIdentity(y.ctx, "ada", "chat", store.Identity{ID: "U7"}, "jo"); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			case "crew":
+				if err := y.api.SetIdentity(y.ctx, "clerk", "chat", store.Identity{ID: "U7"}, "jo"); err != nil {
+					t.Fatal(err)
+				}
+				wantPair = "crew member clerk and mayor@north"
+			default:
 				key, _, err := yardkey.Ensure(filepath.Join(t.TempDir(), "south.key"))
 				if err != nil {
 					t.Fatal(err)
@@ -584,7 +601,7 @@ func TestMoveSourceRecordsRefusesPeerIdentityClashes(t *testing.T) {
 				if _, err := y.api.SetPeerIdentity(y.ctx, "south", store.PeerIdentity{Source: "chat", ID: "U7", Crew: "mayor"}, "jo"); err != nil {
 					t.Fatal(err)
 				}
-				wantHolder = "mayor@south"
+				wantPair = "mayor@north and mayor@south"
 			}
 			y.mapPeer(t, "north", "chat-declared", "U7", "mayor")
 
@@ -592,7 +609,7 @@ func TestMoveSourceRecordsRefusesPeerIdentityClashes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := y.api.MoveSourceRecords(y.ctx, "chat-declared", "chat", "jo"); err == nil || !strings.Contains(err.Error(), "U7 in chat would also name "+wantHolder) {
+			if _, err := y.api.MoveSourceRecords(y.ctx, "chat-declared", "chat", "jo"); err == nil || !strings.Contains(err.Error(), wantPair+" would both name one sender in chat") {
 				t.Fatalf("moving a colliding identity = %v", err)
 			}
 			if now, _ := y.api.Head(y.ctx); now != head {

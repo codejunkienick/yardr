@@ -18,11 +18,17 @@ import (
 // it is typed under: a tool is a need of a line.
 const packToolInstallForm = "yardr line install <line> --tool <tool> [--depot <depot>] -- <program> [args...]"
 
+// noInstallHint is what the operator does for a program a declaration
+// needs and names no install for: the yard names it and installs nothing.
+const noInstallHint = "install it with the machine's package manager"
+
 // packInstallResult is what yardr pack install did, for --json: the
-// pack, and the programs it installed, each now on this machine.
+// pack, the programs it installed, each now on this machine, and the
+// programs it left, which the pack names no install for.
 type packInstallResult struct {
 	Pack      string   `json:"pack"`
 	Installed []string `json:"installed"`
+	Missing   []string `json:"missing,omitempty"`
 }
 
 // packToolInstallResult is what yardr pack install --tool did, for --json.
@@ -49,7 +55,9 @@ install is an argv run without a shell, with no credential in its
 environment, for at most ` + source.InstallTimeout.String() + `, and it counts as installed only
 where the program stands after. A program that is here, by the
 variable its declaration names or on PATH, is left alone, and a connector
-that needs nothing this machine lacks changes nothing.
+that needs nothing this machine lacks changes nothing. A program whose
+declaration names no install is named as missing and left to the
+operator, who installs it with the machine's package manager.
 
 <name> is read as ` + use + ` apply reads it: a bare word is one this
 yard has imported or one yardr carries, a path with a separator is
@@ -245,6 +253,7 @@ func (a *app) packInstallRun(c *cobra.Command, arg string) error {
 		file string // the declaration file, for a relative install's bytes
 	}
 	var jobs []job
+	var missing []string // the programs whose need names no install
 	seenProg := map[string]bool{}
 	for _, d := range p.Declared {
 		if d.Declaration == nil {
@@ -255,11 +264,15 @@ func (a *app) packInstallRun(c *cobra.Command, arg string) error {
 				continue
 			}
 			seenProg[n.Program] = true
+			if len(n.Install) == 0 {
+				missing = append(missing, n.Program)
+				continue
+			}
 			jobs = append(jobs, job{decl: d.Declaration, need: n, file: d.File})
 		}
 	}
-	res := packInstallResult{Pack: p.Name, Installed: []string{}}
-	if len(jobs) == 0 {
+	res := packInstallResult{Pack: p.Name, Installed: []string{}, Missing: missing}
+	if len(jobs) == 0 && len(missing) == 0 {
 		return a.out(c.OutOrStdout(), res, func(w io.Writer) {
 			fmt.Fprintf(w, "%s %s: every program it declares it needs is on this machine\n", p.Noun(), p.Name)
 		})
@@ -293,6 +306,9 @@ func (a *app) packInstallRun(c *cobra.Command, arg string) error {
 	return a.out(c.OutOrStdout(), res, func(w io.Writer) {
 		for _, program := range res.Installed {
 			fmt.Fprintf(w, "installed %s for %s %s: it is on this machine now\n", program, p.Noun(), res.Pack)
+		}
+		for _, program := range res.Missing {
+			fmt.Fprintf(w, "%s is not on this machine, and %s %s names no install for it: %s\n", program, p.Noun(), res.Pack, noInstallHint)
 		}
 	})
 }

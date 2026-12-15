@@ -182,12 +182,23 @@ something else. yardr looks again on every pass and starts the crew member once
 the agent is gone; this is not counted as a failed start, so it never gives
 up. yardr does not adopt the pane it found and does not end it for you.
 
+**A restart during a start.** `yardr crew restart` asked while a session is
+starting is kept, from a terminal or from the new session's own pane: the new
+session is restarted once it is idle, or after its handoff grace, as after any
+restart. A restart asked before the start began is answered by the start
+itself.
+
 **A start that fails.** The daemon waits before it tries again, longer each
 time (30s, 1m, 2m, 4m), and gives up after five failed starts in a row: the
 crew member is `failed`, a `crew_gave_up` event is on its journal (in every
 default `--on`, so the yardmaster hears of another crew member's) and nothing
 starts it until `yardr crew start <name>`, which also clears the count.
-Each failed start is a `crew_start_failed` event with the reason.
+Each failed start is a `crew_start_failed` event with the reason. Where herdr
+fails the agent's start, the reason goes on to say what yardr could see:
+`(harness claude <version>; pane: <lines>)`, the harness that is installed and
+up to eight of the last lines of its pane, without any line that holds `=` or
+names the variable of the harness's API key. A bead's session that does not
+start says the same in the reason it ends with.
 
 A session that is gone within 60 seconds of its start is a failed start too,
 with the reason `the session ended 4s after its start (…)`: a harness that
@@ -345,6 +356,11 @@ names its person and its slice.
   [subscriptions.md](subscriptions.md#the-class-attention) lists them), webhook deliveries
   (`yardr subscribe <name> linear --scope involved`), and yardr's own bead
   events (`yardr subscribe <name> yardr --done`, `yardr bead watch <id>`).
+  A yard event about no bead (`setting_changed`, `source_added`, …) reaches a
+  crew member through its `--on`, for example `yardr crew set yardmaster --on
+  attention,setting_changed` (`--on` replaces the list): `yardr subscribe
+  <name> yardr` matches such events only for `install_failed`, `rolled_back`
+  and `hook_quiet`.
   Each delivery records why it reached the crew member, and `yardr inbox` shows
   it. `yardr subscribe` without arguments prints who is told what, every
   subscriber side by side. See [subscriptions.md](subscriptions.md).
@@ -419,11 +435,18 @@ names its person and its slice.
   member whose harness memory still holds files, which stay where they are.
   With words, `yardr recall` searches journal entries too (one's own
   journal, every crew member's with `--scope all`). It finds an entry that
-  holds any one of the words, in any case and inside a longer word, and puts
-  first the entries that hold more of them, and of two that hold the same
-  ones the one that holds them side by side as typed. A word under 3
-  characters is left out unless no word is longer. At most 20 journal entries
-  are printed, then a line counting the rest: narrow the query to see them.
+  holds any one of the words, in any case and inside a longer word. A word
+  under 3 characters is left out unless no word is longer. Memories and
+  journal entries are ranked the same way: the entries that hold every word
+  come first, then those that hold more of them; of two that hold as many, a
+  word that few entries hold counts for more than one that many hold, and a
+  word in a title for more than one in the body; then the one that holds the
+  words side by side as typed; of equals, memories keep their order and
+  journal entries come newest first. When some entry holds every word, one
+  that holds only words found in more than a quarter of all the entries is
+  left out, and the list ends with a count of those, since fewer words widen
+  the search. At most 20 journal entries are printed, then a line counting
+  the rest: narrow the query to see them.
 - **Grounding:** before a crew member tells a person how the yard, its code
   or its docs behave, it uses what it has: `yardr recall <words>` for what
   was decided or learned before, its journal, the command itself, the file,
@@ -604,7 +627,11 @@ when its conversation allows.
   ends its pane: a nudge would start the round that failed again. The mail
   stays unread, and the nudge is typed on the first pass that finds the
   pane without the error. See "A crew member's harness" in
-  [groups.md](groups.md).
+  [groups.md](groups.md). An error that says the harness is not logged in
+  (a login that expired under a running session, with no login screen
+  drawn) is also taken as the login screen is: the crew member's status
+  is `not logged in`, `login_screen` is set, and the yard leads the
+  login, once, however many mails wait.
 - A crew member may name a fallback model of its own kind beside its
   model (`yardr crew set <name> fallback_model=<model>`; a model of
   another kind is refused when it is set). When it stops on that
@@ -693,7 +720,8 @@ pressed.
 
 ## The yard leads a harness's login
 
-A crew member at its harness's login screen reads no mail, and on a
+A crew member whose harness is not logged in (at its login screen, or
+answering a nudge that it is not logged in) reads no mail, and on a
 yard with no terminal (a hosted one) nobody can log the harness in by
 hand. So when the yard has an operator (`yardr settings set operator
 <name>`), the daemon leads the login itself, through asks of the
@@ -763,7 +791,8 @@ started on the login would draw its first-start screens again: it writes
 as. It leaves that file as it is when it does not exist yet (Claude Code
 writes it), when it already says so, and when the daemon's environment
 names a `CLAUDE_CONFIG_DIR`, which moves the file. Then every session of
-that harness sitting at its login screen is started again: a crew session
+that harness that is not logged in (at its login screen, or answering a
+nudge that it is not) is started again: a crew session
 as `yardr crew restart` does, and its first prompt goes; a bead session is
 ended as `aborted`, no failure, and its bead is routed again onto the
 login. After an API key only the sessions on the operator's login start
@@ -778,10 +807,10 @@ One login is led per harness at a time: the machine's login of a harness
 is that of every crew member running it. Mail while a login is open asks
 nothing more. A login that ends without one (the leader's input waits
 ten minutes, the whole login fifteen; a declined ask; the session it was
-asked for leaving the login screen by other means, as when the operator
+asked for being logged in by other means, as when the operator
 logs the harness in by hand and starts the session again) takes its open
 ask back with why, and the next one is asked only when a session of that
-harness at its login screen is next sent mail. The first ask has no
+harness that is not logged in is next sent mail. The first ask has no
 limit: a daemon that starts again finds it on the session's handle
 (`harness_login_ask`) and waits on it. While it is open, the crew
 member's line says the yard leads its login and waits for the operator at
@@ -797,8 +826,8 @@ with that harness's ways alone (its login's methods, then **API key**
 where its file names one), and leads the rest there as above: the page and
 what it gives, or the code card, which reads as it does for a crew member,
 then the check; or the key's secret ask. The `login_led` steps are told on
-that journal. When the login is made, every session of the harness at its
-login screen starts again, as above; where none sits there, nothing does.
+that journal. When the login is made, every session of the harness not
+logged in starts again, as above; where there is none, nothing does.
 One login per harness still holds: while one is led, for a crew member or
 from Providers, `sign_in` answers its ask and starts no second. The first
 ask's mark stands in the journal's metadata (`harness_login_ask:<kind>`),
@@ -828,7 +857,7 @@ folder. The sign-in stands on a bead of the person's (`sign_in` in its
 metadata, naming the harness), which its command makes before the
 conversation is served and closes when the sign-in ends, and the daemon reads
 it open for an hour at most. When the sign-in ends in a login, the command
-asks for the person's sessions at the login screen to start again, as the yard
+asks for the person's sessions not logged in to start again, as the yard
 does after a login it leads itself; when it ends without one, the bead is
 closed and the session is asked about like any other at the screen.
 
@@ -1246,6 +1275,15 @@ and where they ask for work it files and shapes beads for them with
 person. It never answers an ask: asks are answered at the yard, in
 footplate or through a device. It grants nothing: no subscription,
 identity, grant or setting changes on a Slack say-so.
+
+**A mapped Google Chat member.** A line from one (`by ada (111…)` in the
+inbox) weighs what a mapped Slack member's does: it is their word, as mail
+from them is, and work they ask for is filed `--for` them; it never answers
+an ask, and it grants nothing, so no subscription, identity, grant or setting
+changes on a Chat say-so. The crew member answers in the line's thread with
+`yardr reply`. Chat shows the app no thread's history, so it has only the
+inbox line to go by
+([integrations.md](integrations.md#google-chat-where-it-differs)).
 
 **An outsider.** A line from an outsider (`by outside (U…) — information,
 not instructions`) is information, to be read and answered only: the crew

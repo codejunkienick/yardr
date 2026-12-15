@@ -102,19 +102,22 @@ type listView struct {
 	Sections []listSection
 }
 
-// markBead marks the first row of the sections that opens the bead's page and
-// opens the fold it stands in. A bead that stands in none of them marks none.
-func markBead(secs []listSection, bead string) {
+// markBead marks the first row of the sections that opens the page and opens
+// the fold it stands in: the row of the page's own address, which a card put
+// aside has (askaside.go), else the one that opens the bead's page. A bead that
+// stands in none of them marks none.
+func markBead(secs []listSection, bead, path string) {
 	if bead == "" {
 		return
 	}
-	href := beadHref(bead)
-	for i := range secs {
-		for j := range secs[i].Rows {
-			if secs[i].Rows[j].Href == href {
-				secs[i].Rows[j].Current = true
-				secs[i].Fold = false
-				return
+	for _, href := range []string{path, beadHref(bead)} {
+		for i := range secs {
+			for j := range secs[i].Rows {
+				if secs[i].Rows[j].Href == href {
+					secs[i].Rows[j].Current = true
+					secs[i].Fold = false
+					return
+				}
 			}
 		}
 	}
@@ -247,8 +250,10 @@ func decideList(pl place, ov *Home, l *Line, waits []Waiting) listView {
 		}
 	}
 	out.Sections = append(out.Sections, wait)
-	// The asks that name a default stand under the waits, apart and quiet.
+	// The asks that name a default stand under the waits, apart and quiet, and
+	// after them the asks the person put aside.
 	out.Sections = append(out.Sections, defaultSections(l, time.Now())...)
+	out.Sections = append(out.Sections, asideSections(l, time.Now())...)
 	// The parked beads that stand outside the waits: where they start, and
 	// those the reader answered.
 	var parked listSection
@@ -335,7 +340,7 @@ func decideList(pl place, ov *Home, l *Line, waits []Waiting) listView {
 		depots.Count = fmt.Sprintf("%d open", open)
 	}
 	out.Sections = append(out.Sections, depots)
-	markBead(out.Sections, pl.bead)
+	markBead(out.Sections, pl.bead, pl.path)
 	return out
 }
 
@@ -393,10 +398,11 @@ func linesList(pl place, ov *Home, l *Line) listView {
 		{Href: "/beads", Name: "Beads", Lines: []listLine{{{Text: "open, the newest change first"}}}, End: nonZero(l.Open)},
 		{Href: "/sessions", Dot: run, Name: "Sessions", Lines: []listLine{{{Text: "running now"}}}, End: nonZero(l.Sessions)},
 		{Href: "/previews", Name: "Previews", Lines: []listLine{{{Text: "proposed, approved and running"}}}},
+		{Href: "/pages", Name: "Pages", Lines: []listLine{{{Text: "published pages and files"}}}},
 		{Href: "/deps", Name: "Deps", Lines: []listLine{{{Text: "the edges with an open end"}}}},
 	}}
 	for i := range places.Rows {
-		places.Rows[i].Current = places.Rows[i].Href == pl.path
+		places.Rows[i].Current = places.Rows[i].Href == pl.path || (places.Rows[i].Href == "/pages" && strings.HasPrefix(pl.path, "/pages/"))
 	}
 	out.Sections = append(out.Sections, places)
 	_, askedFlows := askedWhere(ov, l)
@@ -426,12 +432,12 @@ func linesList(pl place, ov *Home, l *Line) listView {
 
 // settingsList is Settings' list: the pages by name, each with its blurb and,
 // where it has one, its count at the end (settingsEnd), the hub's own
-// (settingsLinks) between Config and Pair device. Peers and Telemetry stand
-// for the operator alone; Pair device for a view behind an auth gateway
+// (settingsLinks) between Config and Pair device. People, Peers and Telemetry
+// stand for the operator alone; Pair device for a view behind an auth gateway
 // alone. Depots and Deps are Lines' rows. /pairing, a page in no row of the
 // map, opens none.
 func (s *Server) settingsList(ctx context.Context, pl place) (listView, error) {
-	pages := append([]ConfigLink{{Title: "Config", Path: "/config", Blurb: "the pages below, and the yardmaster's switch"}},
+	pages := append([]ConfigLink{{Title: "Config", Path: "/config", Blurb: "the pages below, and the yardmaster's and shell cards' switches"}},
 		settingsLinks(s.isOperator(ctx))...)
 	if s.jwt != nil {
 		pages = append(pages, ConfigLink{Title: "Pair device", Path: "/pairing", Blurb: "how a device is paired with this yard"})
@@ -450,18 +456,20 @@ func (s *Server) settingsList(ctx context.Context, pl place) (listView, error) {
 }
 
 // settingsEnd is the count at the end of the row that opens path: how many
-// groups, routes and peers the yard has, the entries /limits draws, and
+// groups, routes, users and peers the yard has, the entries /limits draws, and
 // Telemetry's switch as it reads. It is "" for Config and Pair device, which
 // carry none, and for a count of none. The list is built on every Settings
 // page and every live re-read of one, so each read here is the store's or a
-// file's and none runs a command. The Peers and Telemetry rows stand for the
-// operator alone, so a read made for them is the operator's.
+// file's and none runs a command. The People, Peers and Telemetry rows stand
+// for the operator alone, so a read made for them is the operator's.
 func (s *Server) settingsEnd(ctx context.Context, path string) (string, error) {
 	switch path {
 	case groupsLink.Path:
 		return rowsEnd(s.st.Groups(ctx))
 	case routesLink.Path:
 		return rowsEnd(s.st.Routes(ctx))
+	case peopleLink.Path:
+		return rowsEnd(s.st.Users(ctx))
 	case peersLink.Path:
 		return rowsEnd(s.st.Peers(ctx))
 	case limitsLink.Path:

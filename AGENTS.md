@@ -37,7 +37,8 @@ worked); user docs live in `docs/` and are not repeated here.
   (assembly, bench, burn, byhand, deploy, github-mint, isolated-yard,
   peer, release, server-yard, shot, testprune, github-standin,
   linear-standin). google-mint is no longer here: each google connector
-  under `packs/` carries it as its declarations' mint command.
+  under `packs/` that acts as a Google account carries it as its
+  declarations' mint command.
   `contrib/server-yard/managers` installs the stand-in service managers
   that the server-yard suite and the yard-shape matrix
   (`contrib/isolated-yard/matrix_test.go`, run by the quiet run alone) both
@@ -80,26 +81,32 @@ it lists every exported name with its comment, faster than grepping.
   running operator-configured commands for what they print.
 - `depotfile`: reads a depot's standing working-rules file.
 - `dispatch`: the daemon's pass: wakes on a committed write, re-reads
-  state, routes beads, runs the crew, keeps backups, removes rotated
+  state, routes beads, runs the crew, keeps backups, keeps the disk while it
+  is short (`diskkeep.Looks`), removes rotated
   GOCACHE directories when their grace ends (and inside it, while the disk
   is under the gate's floor and no go process can hold them), has a
   harness forget a session it started once its file's days have passed,
   sends the daily telemetry batch when the operator turned it on; never
   polls.
-- `diskkeep`: keeping the machine's disk free for landings' builds
-  (GOCACHE rotation, stale go-tmp), run by `yardr disk keep`; its removal
+- `diskkeep`: keeping the machine's disk free for the builds of gates and
+  landings (GOCACHE trimming and rotation, stale go-tmp), run by `yardr disk keep`
+  and by the daemon while the disk is short (`Looks`); its removal
   of rotated caches past their grace is also the daemon's (`Sweep`), and so
   is that of the ones inside it that no go process can hold, while the
   disk is under the gate's floor (`FloorGB`, held to `floorgib` by a test).
 - `edgelink`: the yard's side of the edge (`yardr edge connect`): fetching
   the edge's key and enrolling the yard by a code, each call signed with the
-  yard's key (the member and preview reports among them), and the link
-  `yardr server` keeps open to it (dialled, challenged, every frame checked,
-  served with the listener's mux); the edge itself is the `yardr-hosted`
-  router, not here.
+  yard's key (the member and preview reports and the read of where members
+  stand among them), and the link `yardr server` keeps open to it (dialled,
+  challenged, every frame checked, served with the listener's mux); the
+  edge itself is the `yardr-hosted` router, not here.
 - `eta`: arrival-time estimates and the arrivals board rows.
 - `hooks`: receives webhooks (GitHub, Linear, …), routes envelopes into
   yard events; declared-source notifiers live here too.
+- `jwtkeys`: a signed token checked against the keys a JWKS address serves:
+  the set fetched, kept and replaced, and the signature, issuer, audience,
+  expiry and not-before verified; a leaf, with no say in whom a token speaks
+  for.
 - `limits`: what a harness subscription still carries, answered by the
   operator's command through a yard source; no provider logic. Its
   Reader is the minute-coalesced snapshot: the daemon holds one, which
@@ -124,8 +131,9 @@ it lists every exported name with its comment, faster than grepping.
 - `preview`: the yard's preview supervisor (part of `yardr server`): starts
   approved previews, keeps them running under their caps, captures their
   logs and carries their traffic on its yard-side endpoint; serves the
-  files of a bead's worktree as a watch, which runs nothing; reports each
-  preview to the edge, which answers the host it is opened at.
+  files of a bead's worktree as a watch, which runs nothing; hands a kept
+  page's requests to the handler the server gives it (`internal/web`'s);
+  reports each preview to the edge, which answers the host it is opened at.
 - `previewtest`: the app a preview's tests run: the test binary started
   again by the supervisor as a listener that serves its directory and logs
   each request, in place of `python3 -m http.server`, which asks the
@@ -150,10 +158,11 @@ it lists every exported name with its comment, faster than grepping.
   operator's provider logic lives in commands, not here. `known/` holds the
   sources yardr carries for `yardr source add <name>` (aiquokka's limits
   source: no connector, since a connector may not bring a `limits` key).
-- `standin`: fake outside services (a message service, a chat bot API, a
-  customer system) and the edge for tests and tryouts, written from the
-  services' docs and the design, not recorded; GitHub's and Linear's fakes
-  are `contrib/github-standin` and `contrib/linear-standin`.
+- `standin`: fake outside services (a message service, a chat bot API,
+  Google as a Chat app meets it, a customer system) and the edge for tests
+  and tryouts, written from the services' docs and the design, not recorded;
+  GitHub's and Linear's fakes are `contrib/github-standin` and
+  `contrib/linear-standin`.
 - `store`: the bbolt store and `API`, the interface everything uses
   (`*Store` in the owning process, `rpc.Client` elsewhere); migrations are
   `migrate_NNN_*.go`;
@@ -279,11 +288,16 @@ it lists every exported name with its comment, faster than grepping.
   has), takes no row and no ceiling: it is exempt at any size, and the report
   names it so. Before planning a change to a Go file near or over 1000 lines,
   or one that adds lines to a package of the Line ceilings table
-  (`docs/contracts/core.md`), run `sh .yardr/test sizes [path]`: it reports
-  each file's lines, ceiling and room in seconds, and with no path each of that
-  table's packages' too, runs no gate step and exits 0, where the gate would
-  fail the file or package only at its end. The gate also warns of every file
-  with fewer than 50 lines of room under its ceiling, including listed files.
+  (`docs/contracts/core.md`; a granted raise is a file of its own,
+  `docs/contracts/raises/<bead id>.md`, never an edit of the table), run
+  `sh .yardr/test sizes [path...]`: it reports
+  each file's lines, ceiling and room in seconds, and after them the same for
+  the package of each path under `internal/` that has a row in that table (with
+  no path, for the listed files, the files with little room left and every
+  package of the table), runs no gate step and exits 0. The gate fails a
+  package over its ceiling in its "core package ceilings" step, after vet and
+  before staticcheck and any go test. It also warns of every file with fewer
+  than 50 lines of room under its ceiling, including listed files.
 - The gate sets `GOFLAGS=-trimpath`, so one worktree's cached builds and
   test results serve the others. A source file's path in a trace or from
   `runtime.Caller` is then its import path: a test finds a repo file from

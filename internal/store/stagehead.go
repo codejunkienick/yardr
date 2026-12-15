@@ -54,11 +54,25 @@ type HeadSize struct {
 
 // AskHead is the head a stage ask's card shows, frozen as the card is put:
 // the commit the pick would accept (empty where the bead had none, which a
-// pick refuses) and the outcome whose pick accepts it. The yard's own value:
+// pick refuses), the outcome whose pick accepts it, and the field (record:
+// accepted_head on an older card) and labels it writes. The yard's own value:
 // newAsk clears whatever a caller sends.
 type AskHead struct {
-	Sha     string `json:"sha,omitempty"`
-	Accepts string `json:"accepts"`
+	Sha     string   `json:"sha,omitempty"`
+	Accepts string   `json:"accepts"`
+	Records string   `json:"records,omitempty"`
+	Labels  []string `json:"labels,omitempty"`
+}
+
+func (h *AskHead) record() string { return or(h.Records, metaAcceptedHead) }
+
+// byHand is how a person gives the yes of h's card on the bead id without it.
+func (h *AskHead) byHand(id string) string {
+	if h.record() == metaAcceptedHead && len(h.Labels) == 0 {
+		return fmt.Sprintf("put the label accepted on the pull request, or yardr bead update %s --meta accepted_head=<sha> and yardr bead advance %s --to review", id, id)
+	}
+	label := strings.TrimSuffix(" --add-label "+strings.Join(h.Labels, ","), " --add-label ")
+	return fmt.Sprintf("yardr bead update %s --meta %s=<sha>%s with the head you read, and move the bead by hand", id, h.record(), label)
 }
 
 // headOf is the head the bead tracks, "" where no delivery has told one.
@@ -101,10 +115,10 @@ var headVerbs = map[string]string{
 // it is, or, for a bead with no head, that the card has none to accept and how
 // the yes is given instead. The time is absolute: the line is frozen into the
 // card, and "an hour ago" would be wrong by the time it is read.
-func headLine(b *Bead) string {
+func headLine(b *Bead, h *AskHead) string {
 	sha := headOf(b)
 	if sha == "" {
-		return fmt.Sprintf("Head: none told. No delivery of this pull request has named its head, so this card has none to accept: put the label accepted on the pull request, or record the commit you read and move the bead by hand (yardr bead update %s --meta accepted_head=<sha>, then yardr bead advance %s --to review).", b.ID, b.ID)
+		return fmt.Sprintf("Head: none told. No delivery of this pull request has named its head, so this card has none to accept: %s.", h.byHand(b.ID))
 	}
 	short := sha
 	if len(short) > 7 {
@@ -144,7 +158,7 @@ func (t *AskTemplate) askHead() *AskHead {
 	if t.Accepts == "" {
 		return nil
 	}
-	return &AskHead{Sha: t.head, Accepts: t.Accepts}
+	return &AskHead{Sha: t.head, Accepts: t.Accepts, Records: t.Records, Labels: strings.Fields(t.Labels)}
 }
 
 // headCurrent refuses a pick of the outcome move on the card ask when it would
@@ -156,7 +170,7 @@ func headCurrent(row *beadRow, ask Ask, seq uint64, move string) error {
 	if ask.Head == nil || move == "" || move != ask.Head.Accepts {
 		return nil
 	}
-	byHand := fmt.Sprintf("accept the head you read with the label accepted on the pull request, or yardr bead update %s --meta accepted_head=<sha> and yardr bead advance %s --to review", row.ID, row.ID)
+	byHand := ask.Head.byHand(row.ID)
 	now := headOf(&row.Bead)
 	switch {
 	case ask.Head.Sha == "":
@@ -177,14 +191,15 @@ func shortOf(sha string) string {
 }
 
 // stagePickOf is stagePick for the pick of option move on the stage ask seq of
-// the bead row, which also records the head the card showed as the bead's
-// accepted_head when move is the outcome the card accepts with: in the row the
-// move writes and in the move's own event, so the yes and the move are one
-// write and a refusal rolls both back, as a mapping card's pick writes its
-// identity in the answer's write. headCurrent has checked, in this write, that
-// the head is still the pull request's. Any other pick is stagePick's.
-func (w *wtx) stagePickOf(row *beadRow, seq uint64, move string) func(f *Flow, b *beadRow, data map[string]any) (string, error) {
-	pick := stagePick(move)
+// the bead row, which also records the head the card showed in the field it
+// names (record) and adds its labels, when move is the outcome the card
+// accepts with: in the row the move writes and in the move's own event, so the
+// yes and the move are one write and a refusal rolls both back, as a mapping
+// card's pick writes its identity in the answer's write. headCurrent has
+// checked, in this write, that the head is still the pull request's. tip is
+// the bead's branch tip, read before the write, which a done keeps.
+func (w *wtx) stagePickOf(row *beadRow, seq uint64, move, tip string) func(f *Flow, b *beadRow, data map[string]any) (string, error) {
+	pick := stagePick(move, tip)
 	return func(f *Flow, b *beadRow, data map[string]any) (string, error) {
 		to, err := pick(f, b, data)
 		if err != nil {
@@ -205,8 +220,9 @@ func (w *wtx) stagePickOf(row *beadRow, seq uint64, move string) func(f *Flow, b
 		if b.Metadata == nil {
 			b.Metadata = map[string]any{}
 		}
-		b.Metadata[metaAcceptedHead] = ask.Head.Sha
-		data[metaAcceptedHead] = ask.Head.Sha
+		b.Metadata[ask.Head.record()] = ask.Head.Sha
+		data[ask.Head.record()] = ask.Head.Sha
+		b.Labels = dedupe(append(b.Labels, ask.Head.Labels...))
 		return to, nil
 	}
 }

@@ -72,8 +72,8 @@ func TestBeadThatWaitsLongInAManualGroupRaisesWaitedOnce(t *testing.T) {
 			inbox++
 		}
 	}
-	if inbox != 2 {
-		t.Fatalf("the yardmaster, who hears the class attention, has %d waited in its inbox, want 2: %+v", inbox, page.Events)
+	if inbox != 0 {
+		t.Fatalf("the yardmaster, who hears the class attention, has %d waited in its inbox, want 0: %+v", inbox, page.Events)
 	}
 
 	// Not again: on a later pass, a day on, or by a daemon that has just

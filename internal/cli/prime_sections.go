@@ -266,3 +266,74 @@ func packYardmasterSection(p *pack.Pack) string {
 	}
 	return first
 }
+
+// primeSourceLines are the crew prime's source lines, one per source and
+// per user a call is made as. A crew member reads the prime at every
+// session and makes few of the calls, so a line names the calls and the
+// marks and leaves each call's arguments and description to
+// yardr source show. The order is the order of calls: a source's line
+// appears with its first call, and the calls on it stay in that order.
+func primeSourceLines(calls []store.Callable) []string {
+	type group struct {
+		source string
+		as     string
+		calls  []string
+	}
+	var groups []group
+	index := map[string]int{}
+	for _, c := range calls {
+		key := c.Source + "\x00" + c.As
+		name := c.Name
+		if mark := callableMark(c); mark != "" {
+			name += " " + mark
+		}
+		i, ok := index[key]
+		if !ok {
+			i = len(groups)
+			index[key] = i
+			groups = append(groups, group{source: c.Source, as: c.As})
+		}
+		groups[i].calls = append(groups[i].calls, name)
+	}
+	lines := make([]string, len(groups))
+	for i, g := range groups {
+		head := g.source
+		if g.as != "" {
+			head += " --as " + g.as
+		}
+		lines[i] = "- " + head + ": " + strings.Join(g.calls, ", ")
+	}
+	return lines
+}
+
+// primeSetupLine is the crew prime's one line for setup notes. Each
+// command family appears once, in the order the sorted setup list first
+// reaches it, with that family's pack names in the same order. One line
+// per pack repeated the sentence for every connector, and a member reads
+// the prime at every session. Empty when no pack carries setup notes.
+func primeSetupLine(setup []primeSetup) string {
+	if len(setup) == 0 {
+		return ""
+	}
+	type family struct {
+		command string
+		names   []string
+	}
+	var order []string
+	by := map[string]*family{}
+	for _, s := range setup {
+		f := by[s.Command]
+		if f == nil {
+			f = &family{command: s.Command}
+			by[s.Command] = f
+			order = append(order, s.Command)
+		}
+		f.names = append(f.names, s.Pack)
+	}
+	parts := make([]string, len(order))
+	for i, cmd := range order {
+		f := by[cmd]
+		parts[i] = fmt.Sprintf("yardr %s show <name> (%s)", f.command, strings.Join(f.names, ", "))
+	}
+	return "- A setup starts with its notes, its author's words on what it takes: " + strings.Join(parts, "; ") + "\n"
+}

@@ -145,6 +145,59 @@ func TestConversationFollowsAsks(t *testing.T) {
 	v.shows("From recorder?")
 }
 
+// An ask the user is also notified of (they follow the yard's beads, or its
+// words name them) shows as it arrives, as any other does.
+func TestConversationShowsAnAskTheUserIsNotifiedOf(t *testing.T) {
+	t.Parallel()
+	st := yard(t)
+	ctx := context.Background()
+	told(t, st)
+	v := withAsks(t, st, "chief", 120, 40)
+	id, _ := askBead(t, st, "chief")
+	v.stream()
+	v.shows("Move the links now?", "ask 1 · open")
+	if _, err := st.AddAsk(ctx, id, store.Ask{Question: "And the mirrors, @" + me + "?", To: me, Context: []string{"why."}}, "chief"); err != nil {
+		t.Fatal(err)
+	}
+	v.stream()
+	v.shows("And the mirrors, @" + me + "?")
+}
+
+// The asks shown are those of open beads, and a close or a reopen writes no
+// note: the view reads its asks again on either, so an answered card leaves
+// with its bead and comes back with it, without a restart. A close the user
+// is told of is a notification too, and still one.
+func TestConversationFollowsBeadCloseAndReopen(t *testing.T) {
+	t.Parallel()
+	t.Run("untold", func(t *testing.T) { followsBeadCloseAndReopen(t, yard(t)) })
+	t.Run("told", func(t *testing.T) {
+		st := yard(t)
+		told(t, st)
+		followsBeadCloseAndReopen(t, st)
+	})
+}
+
+func followsBeadCloseAndReopen(t *testing.T, st store.API) {
+	ctx := context.Background()
+	id, seq := askBead(t, st, "chief")
+	v := withAsks(t, st, "chief", 120, 40)
+	must(t, st.AddAnswer(ctx, id, store.Answer{Ask: seq, Option: 2}, me))
+	v.stream()
+	v.shows("ask 1 · answered")
+
+	if _, err := st.CloseBead(ctx, id, "done", store.Expect{}, "chief"); err != nil {
+		t.Fatal(err)
+	}
+	v.stream()
+	v.hides("Move the links now?", "ask 1 · answered")
+
+	if _, err := st.Reopen(ctx, id, store.Expect{}, "chief"); err != nil {
+		t.Fatal(err)
+	}
+	v.stream()
+	v.shows("ask 1 · answered")
+}
+
 // A question answered from another yard reads marked as mail is: "(as
 // <user>)" where the name is trusted, the foreign line otherwise.
 func TestConversationMarksForeignAnswers(t *testing.T) {

@@ -6,22 +6,22 @@ import (
 )
 
 // A harness that is handed a flag it does not take prints its help in its
-// pane and exits, and herdr, which waited for the agent to come up, fails
-// the start with its own words alone ("timeout: timed out waiting for
-// agent startup"). The session_failed that lands says nothing of why, and
-// the daemon log has no more, so whoever reads the failure is sent to a
-// pane that teardown is about to close. Where the end of that pane is the
-// harness's help, the failure names it instead: the usage lines are put
-// on the reason the session ends with, which its event, the feed and the
-// yard's mail all carry.
+// pane and exits, and herdr, which waited for the agent to come up, says
+// only that it timed out. The herdr runner puts the last lines of that pane
+// after herdr's words, but only a few of them, so a help screen's Usage
+// line has often scrolled above them, and teardown is about to close the
+// pane. Where the end of it is the harness's help, the usage lines, read
+// from further up, are put on the reason the session ends with as well,
+// which its event, the feed and the yard's mail all carry.
 //
-// Only the help's shape is taken, never the pane around it: a line counts
-// only as a usage marker (see usageExcerpt), so prose, an env dump and
-// anything else an agent printed at its start stays out of an event that
-// leaves the yard. The excerpt is capped short for the same reason: a
+// Only the help's shape is taken here, never the pane around it: a line
+// counts only as a usage marker (see usageExcerpt), so this excerpt adds no
+// prose, no env dump and nothing else an agent printed at its start to an
+// event that leaves the yard. It is capped short for the same reason: a
 // recognizer, not a transcript. A pane with no such line, one that cannot
 // be read, and a runner with no pane to read all leave the reason exactly
-// as it was, so every other start failure reads as it does today.
+// as it was, so every other start failure reads as it would without this
+// file.
 
 const (
 	// startUsageLines and startUsageRunes cap the excerpt a start failure

@@ -319,8 +319,8 @@ func TestSchema24StoreClearsDanglingUpgradeFrom(t *testing.T) {
 		if err := s.Close(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if got := schemaOf(t, dangling); got != 37 {
-			t.Fatalf("%s: schema = %d; want 37", pass, got)
+		if got := schemaOf(t, dangling); got != 38 {
+			t.Fatalf("%s: schema = %d; want 38", pass, got)
 		}
 		if pass == "the upgrade" {
 			if headAfter != danglingHead+1 {
@@ -349,8 +349,8 @@ func TestSchema24StoreClearsDanglingUpgradeFrom(t *testing.T) {
 		if err := s.Close(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if got := schemaOf(t, kept); got != 37 {
-			t.Fatalf("%s: schema = %d; want 37", pass, got)
+		if got := schemaOf(t, kept); got != 38 {
+			t.Fatalf("%s: schema = %d; want 38", pass, got)
 		}
 		if keptAfter != keptHead {
 			t.Fatalf("%s logged %d events", pass, keptAfter-keptHead)
@@ -480,8 +480,8 @@ func TestMigrateUpgradeTell(t *testing.T) {
 	if err := s.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := schemaOf(t, path); got != 37 {
-		t.Fatalf("schema after Open = %d; want 37", got)
+	if got := schemaOf(t, path); got != 38 {
+		t.Fatalf("schema after Open = %d; want 38", got)
 	}
 	// Once: a second open adds no other.
 	s, err = store.Open(path, agents.Catalogue())

@@ -343,6 +343,23 @@ func TestHookListShowsLastAcceptedAndRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	const chat = `name: chat
+hook:
+  verify:
+    scheme: jwt
+    token: { header: Authorization, prefix: "Bearer " }
+    jwks: https://keys.example.net/certs
+    issuer: [https://issuer.example.net]
+    audience: "{hook_url}"
+  bodies: unique
+  normalize: [normalize]
+`
+	if _, err := own.PutSource(ctx, "chat.yaml", chat, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, a.hookCmd(), "add", "chat", "--source", "chat", "--secret-file", f); err != nil {
+		t.Fatal(err)
+	}
 	refused := time.Now().Add(-time.Hour)
 	for _, name := range []string{"broken", "mended"} {
 		if err := own.RejectHook(ctx, name, "unauthorized", 401, 3, refused); err != nil {
@@ -376,6 +393,30 @@ func TestHookListShowsLastAcceptedAndRefused(t *testing.T) {
 		if !slices.Equal(lines[name], want) {
 			t.Fatalf("hook list, %s: %q, want %q\n%s", name, lines[name], want, out)
 		}
+	}
+	if !strings.Contains(out, `VERIFY chat: a token in the header Authorization past the prefix "Bearer ", signed RS256 or ES256`) ||
+		!strings.Contains(out, `the audience "{hook_url}"`) {
+		t.Fatalf("hook list does not say what the JWT scheme checks:\n%s", out)
+	}
+	out, err = run(t, (&app{st: st, actor: "me", json: true}).hookCmd(), "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []hookRow
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		t.Fatalf("hook list --json: %v\n%s", err, out)
+	}
+	found := false
+	for _, row := range rows {
+		if row.Name == "chat" && !strings.Contains(row.Verify, "RS256 or ES256") {
+			t.Fatalf("hook list --json verification = %q", row.Verify)
+		}
+		if row.Name == "chat" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("hook list --json has no chat row:\n%s", out)
 	}
 	out, err = run(t, a.hookCmd(), "show", "mended")
 	if err != nil || !strings.Contains(out, "  last accepted a delivery "+since(*mended.Accepted)+"\n") ||

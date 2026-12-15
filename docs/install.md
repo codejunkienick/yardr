@@ -613,7 +613,7 @@ yardr uninstall --json | jq '.left'   # what is left, as data
 It is no second way to stop a yard or to remove a service:
 
 1. It stops the yard as `yardr down` does, with the same warning, question
-   and `--yes`
+   and `--yes`, and the same refusal from an agent's pane
    ([configuration.md](configuration.md#starting-and-stopping-a-yard)).
 2. It removes every login service yardr wrote for this yard, as
    `yardr daemon uninstall` and its siblings do: the daemon's, the web

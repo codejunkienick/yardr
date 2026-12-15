@@ -132,39 +132,49 @@ var Access = map[string]Class{
 	"FoldBeads":   Admin, // the shaper's, the yardmaster's and a person's; no bead's agent folds (store.FoldBeads also asks checkCloseOwn of every member)
 	"Unfold":      Agent, // the members of its own carrier alone (store.Unfold)
 
-	"AddDep":            Agent,
-	"RemoveDep":         Agent, // but not a blocks edge (store.RemoveDep)
-	"Deps":              Read,
-	"AllDeps":           Read,
-	"OpenBlockers":      Read,
-	"HoldingDeps":       Read,
-	"BlockerCycles":     Read,
-	"CheckBlockers":     Read,
-	"CheckFor":          Read,
-	"Family":            Read,
-	"Discovery":         Read,
-	"AddLink":           Agent, // but not a change to the tracks link of a pr bead past triage (store.AddLink)
-	"RemoveLink":        Agent, // but not the tracks link of a pr bead past triage (store.RemoveLink)
-	"MoveLink":          Admin,
-	"MoveLinkSource":    Admin, // a crew member's call only under a delegated pack record, for the declared-source fold; checked in the store (ActMoveLinks)
-	"MoveSourceRecords": Admin, // as MoveLinkSource, checked in the store (ActMoveSource)
-	"Links":             Read,
-	"IssueLinks":        Read,
-	"AddNote":           Agent,
-	"AddNoted":          Agent,
-	"AddNotedAs":        Agent,
-	"AckNote":           Agent,
-	"MarkNoteTold":      Admin,
-	"MarkNoteUntold":    Admin,
-	"Notes":             Read,
-	"NoteBlob":          Read,
-	"NoteFileBlob":      Read,
-	"ReplaceNotePage":   Agent,
-	"MailBlob":          Read,
-	"Delegation":        Read,
-	"DelegationBlob":    Read,
-	"Delegations":       Read,
-	"DeliveryBlob":      Read,
+	"AddDep":               Agent,
+	"RemoveDep":            Agent, // but not a blocks edge (store.RemoveDep)
+	"Deps":                 Read,
+	"AllDeps":              Read,
+	"OpenBlockers":         Read,
+	"HoldingDeps":          Read,
+	"BlockerCycles":        Read,
+	"CheckBlockers":        Read,
+	"CheckFor":             Read,
+	"Family":               Read,
+	"Discovery":            Read,
+	"AddLink":              Agent, // but not a change to the tracks link of a pr bead past triage (store.AddLink)
+	"RemoveLink":           Agent, // but not the tracks link of a pr bead past triage (store.RemoveLink)
+	"MoveLink":             Admin,
+	"MoveLinkSource":       Admin, // a crew member's call only under a delegated pack record, for the declared-source fold; checked in the store (ActMoveLinks)
+	"MoveSourceRecords":    Admin, // as MoveLinkSource, checked in the store (ActMoveSource)
+	"Links":                Read,
+	"IssueLinks":           Read,
+	"AddNote":              Agent,
+	"AddNoted":             Agent,
+	"AddNotedAs":           Agent,
+	"AckNote":              Agent,
+	"MarkNoteTold":         Admin,
+	"MarkNoteUntold":       Admin,
+	"Notes":                Read,
+	"NoteBlob":             Read,
+	"NoteFileBlob":         Read,
+	"SandboxBlob":          Read,
+	"SandboxNoteFileBlob":  Read,
+	"KeptPageBlob":         Read,
+	"KeptPageNoteFileBlob": Read,
+	"KeptPageCanSee":       Read,
+	"KeptPageEventsOK":     Read,
+	"Pages":                Read,
+	"ReplaceNotePage":      Agent,
+	"PublishPage":          Agent,
+	"SharePage":            Agent,
+	"ErasePage":            Operator, // checked in the store to originator or operator (store.ErasePage)
+	"MailBlob":             Read,
+	"Delegation":           Read,
+	"DelegationBlob":       Read,
+	"Delegations":          Read,
+	"DeliveryBlob":         Read,
 	// A delegated pack apply's record, started and finished by the
 	// yardmaster's run: a crew member's call, checked in the store.
 	"StartDelegatedPack":  Admin,
@@ -200,6 +210,7 @@ var Access = map[string]Class{
 	"DeferAskExpected":     Admin,
 	"DeclineAskExpected":   Admin,
 	"TakeBackAsk":          Agent,
+	"UseAsk":               Agent,
 	"FallThroughStageAsk":  Admin, // the daemon's waits scan alone, as LogDispatch
 	"GiveSecret":           Admin,
 	"LoginWait":            Admin,
@@ -293,6 +304,7 @@ var Access = map[string]Class{
 	"SetSetting":     Admin,
 	"TelemetryShow":  Operator, // the install id and next request are the operator's alone
 	"TelemetrySet":   Operator, // the store's ActChangeSetting gate refuses anyone but the operator
+	"SetSwitch":      Operator, // as TelemetrySet
 
 	"RecordGOCACHEOld": Admin,
 	"GOCACHEOldDirs":   Read,
@@ -306,7 +318,7 @@ var Access = map[string]Class{
 	"GetCrew":              Read,
 	"DeleteCrew":           Admin,
 	"SetCrewEnabled":       Admin,
-	"CrewStarting":         Admin, // a handle the daemon's alone (store), a clear anyone's
+	"CrewStarting":         DaemonOrOperator, // a handle the daemon's alone (store), a clear the operator's (yardr down)
 	"CrewStarted":          Daemon,
 	"CrewSettled":          Daemon,
 	"CrewStopped":          Admin,
@@ -320,7 +332,7 @@ var Access = map[string]Class{
 	"MarkContextAsked":     Daemon,
 	"SetContext":           Daemon,
 	"MarkNotified":         Daemon,
-	"CrewStartingFor":      Admin, // as CrewStarting
+	"CrewStartingFor":      DaemonOrOperator, // as CrewStarting
 	"CrewStartedFor":       Daemon,
 	"CrewSettledFor":       Daemon,
 	"CrewStoppedFor":       Admin,
@@ -362,6 +374,7 @@ var Access = map[string]Class{
 	"DeleteUser":       Operator,
 	"Teammates":        Operator, // the mapped addresses are the operator's, not for an agent or crew pane
 	"UninviteTeammate": Agent,    // files an ask, as AskNew; the store refuses a bead's agent a run ask
+	"InviteTeammate":   Agent,    // files an ask, as UninviteTeammate
 	"AddDevice":        Admin,
 	"Devices":          Read,
 	"RemoveDevice":     Admin,
@@ -378,6 +391,7 @@ var Access = map[string]Class{
 	"DevicePairOpenSelf":   Operator,
 	"DevicePairCloseSelf":  Operator,
 	"DevicePairCodeSelf":   Operator,
+	"DevicePairAskOwn":     Operator,
 	"UserInbox":            Read,
 	"AckUserInbox":         Admin,
 	"MailExchange":         Read,
@@ -519,4 +533,7 @@ var Access = map[string]Class{
 	// Policy. A read: it changes nothing, and whoever asks is told only
 	// what the policy tells the actor it names.
 	"May": Read,
+	// Who the socket takes its caller to be: what it decides on every call
+	// already, so anyone may ask, the unidentified too.
+	"CallerKind": Read,
 }

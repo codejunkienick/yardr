@@ -9,12 +9,8 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// MailReply answers the mail answered: one mail to its sender, carrying the
-// answered seq on its event (answeredSeq), as yardr reply sends it. The
-// answered mail must be mail to the actor; mail from another yard, mail
-// from a bead's session and mail from a yard no longer linked are refused
-// as yardr reply refuses them, in the words of the window that answers.
-// Longer answers are split by the caller (MailReplyText), as with Mail.
+// MailReply answers one mail to its sender, carrying the answered seq.
+// Longer answers are split by MailReplyText, as with Mail.
 func (s *Store) MailReply(ctx context.Context, to, text, actor string, answered uint64) error {
 	if strings.TrimSpace(text) == "" || len(text) > MaxMailBytes {
 		return fmt.Errorf("mail must be 1..%d bytes", MaxMailBytes)
@@ -59,30 +55,19 @@ func (s *Store) MailReply(ctx context.Context, to, text, actor string, answered 
 		if to != e.Actor {
 			return fmt.Errorf("message %d is from %s, not %s: a reply goes to the mail's sender", answered, e.Actor, to)
 		}
-		return s.sendMail(ctx, w, to, text, actor, sess, nil, answered)
+		answeredText, _ := e.Data["text"].(string)
+		return s.sendMail(ctx, w, to, text, actor, sess, nil, answered, answeredPreview(answeredText))
 	})
 }
 
-// RepliedMail is what ReplyMail answers: who the reply went to, and the
-// number it answers.
+// RepliedMail is the reply recipient and answered number.
 type RepliedMail struct {
 	To      string `json:"to"`
 	ReplyTo uint64 `json:"reply_to"`
 }
 
-// ReplyMail answers one message of the caller's own mail, by its number,
-// as mail to whoever wrote it, so the answer stands as a reply to it: the
-// linked-self rules in one place for every adapter, as WithdrawBead and
-// RewordBead hold their rules. The recipient is read from the letter
-// itself, never taken from the caller.
-//
-// A number that is no mail of theirs — missing, what is not mail, and
-// another's — is refused in one blind sentence, told alike so the call is
-// no way to learn what the number is; the letter is read directly by its
-// number, not by scanning the inbox. Mail in the caller's inbox is
-// answered through MailReply, whose specific words it keeps: no leak,
-// they already see it. MailReply itself is never served over the wire:
-// its write is safe, but its errors tell the log's shape.
+// ReplyMail answers an own mail by number, blind-refusing missing or unowned
+// mail. It reads the recipient from the letter, never from the caller.
 func (s *Store) ReplyMail(ctx context.Context, mail uint64, message, actor string) (*RepliedMail, error) {
 	switch {
 	case mail == 0:
@@ -117,13 +102,8 @@ func (s *Store) ReplyMail(ctx context.Context, mail uint64, message, actor strin
 	return &RepliedMail{To: to, ReplyTo: mail}, nil
 }
 
-// sendMail writes one mail to the inbox of a crew member or of a user, as
-// Mail sends it, carrying answered where it answers mail, 0 for a new
-// message, and the on line the call's ctx holds (WithOn). actor is resolved
-// (paneAuthorSession) and sess its session, if the call comes from a bead
-// session's pane, whose bead the mail then names. It is what Mail and
-// MailReply share; the recipient checks read as Mail's.
-func (s *Store) sendMail(ctx context.Context, w *wtx, to, text, actor string, sess *Session, refs []BlobRef, answered uint64) error {
+// sendMail writes one mail, carrying the answer link and ctx's on line.
+func (s *Store) sendMail(ctx context.Context, w *wtx, to, text, actor string, sess *Session, refs []BlobRef, answered uint64, answeredPreviewText string) error {
 	data := map[string]any{"to": to, "text": text}
 	if len(refs) > 0 {
 		data["files"] = refs
@@ -133,6 +113,9 @@ func (s *Store) sendMail(ctx context.Context, w *wtx, to, text, actor string, se
 	}
 	if answered != 0 {
 		data["answered"] = answered
+		if answeredPreviewText != "" {
+			data["answered_preview"] = answeredPreviewText
+		}
 	}
 	if sess != nil {
 		// In the data and not on the event's bead: the event would
@@ -206,4 +189,24 @@ func answeredSeq(e Event) uint64 {
 		}
 	}
 	return 0
+}
+
+// AnsweredSeq is the seq of the mail the mail event e answers.
+func AnsweredSeq(e Event) uint64 {
+	return answeredSeq(e)
+}
+
+func answeredPreviewOf(e Event) string {
+	p, _ := e.Data["answered_preview"].(string)
+	return p
+}
+
+func answeredPreview(text string) string {
+	first, _, _ := strings.Cut(text, "\n")
+	s := strings.Join(strings.Fields(first), " ")
+	r := []rune(s)
+	if len(r) > 60 {
+		return string(r[:60]) + "…"
+	}
+	return s
 }

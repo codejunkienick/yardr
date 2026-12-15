@@ -69,7 +69,14 @@ func TestGeneralCommandNamed(t *testing.T) {
 			t.Errorf("%v carried: %v", words, err)
 		}
 	}
+	// A shell card read without its mark, as an older build reads one,
+	// carries a directory and a line as its words: the directory is no
+	// command, so nothing runs.
 	var errs bytes.Buffer
+	if code := execute(&app{env: carried, stderr: &errs}, []string{"--home", home, "--actor", "mckean", "/yard/work", "git stash"}); code == 0 || !strings.Contains(errs.String(), `unknown command "/yard/work"`) {
+		t.Errorf("a shell card's words carried as a general card's: exit %d, %s", code, &errs)
+	}
+	errs.Reset()
 	if code := execute(&app{env: carried, stderr: &errs}, []string{"--home", home, "--actor", "mckean", "bead", "answer", "--help"}); code != 0 {
 		t.Errorf("a command named first, carried: exit %d, %s", code, &errs)
 	}

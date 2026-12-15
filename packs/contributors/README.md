@@ -72,7 +72,7 @@ who is trusted. yardr knows three verbs and none of the choices:
 | verb | direction | here |
 |---|---|---|
 | `makes` | an event makes a bead for a thread no open bead tracks | an issue opened: an `issue` bead in `triage`. A pull request opened, marked ready or reopened: a `pr` bead in `triage`, or in `review` when its author is an owner or a member of the repository, or a bot |
-| `says` | an event reports an outcome to the bead that tracks its thread | the label `accepted`, put on by a person: `accepted`. New commits on a pull request while its bead waits in `triage`: `pushed`, which makes the stay again. New commits on a pull request that waited in `triage`: `unaccepted`, from `review`, `review-post`, `ciwait`, `contributor` and `approved`, whoever pushed and even if the label was removed. New commits on any other pull request: `pushed` from `contributor`; from `review`, `pushed` when a bot pushed and `outdated` when a person did; from `review-post`, `pushed` when a bot pushed and nothing when a person did; from `ciwait`, `pushed` when a bot pushed and `changes` when a person did. In `fix` and `push` a push moves the bead's head and says nothing: the push script holds on a moved head. Merged: `merged`. Closed: `dropped`: for a pull request in `triage`, `review`, `review-post`, `ciwait`, `contributor`, `fix`, `push`, `approved` and `decide`, for an issue in `triage`, `backlog`, `new`, `review`, `review-security`, `approved` and `decide`. No event of GitHub's CI says anything: the pull request's CI is the yard's own, reported by a script |
+| `says` | an event reports an outcome to the bead that tracks its thread | the label `accepted`, put on by a person: `accepted`. New commits on a pull request while its bead waits in `triage`: `pushed`, which makes the stay again. New commits on a pull request that waited in `triage`: `unaccepted`, from `review`, `review-post`, `ciwait`, `contributor`, `approved` and `merging`, whoever pushed and even if the label was removed. New commits on any other pull request: `pushed` from `contributor`; from `review`, `pushed` when a bot pushed and `outdated` when a person did; from `review-post`, `pushed` when a bot pushed and nothing when a person did; from `ciwait`, `pushed` when a bot pushed and `changes` when a person did. In `fix` and `push` a push moves the bead's head and says nothing: the push script holds on a moved head. Merged: `merged`. Closed: `dropped`: for a pull request in `triage`, `review`, `review-post`, `ciwait`, `contributor`, `fix`, `push`, `approved`, `merging` and `decide`, for an issue in `triage`, `backlog`, `new`, `review`, `review-security`, `approved` and `decide`. No event of GitHub's CI says anything: the pull request's CI is the yard's own, reported by a script |
 | `hears` | a stage of the bead sets a status on the thread | an issue is closed when its bead is `merged` or `closed`; a pull request is untouched by its bead's stage and stays open until it is merged or closed on GitHub |
 
 **Triage is the line's advice, not a rule of yardr.** The stage a bead
@@ -268,17 +268,21 @@ push, and Pull requests read, for the pull request. Imported without that,
 the line makes the depot's own `<depot>-push-fix` and the route, and the
 group needs its `env_file` and the mint before it runs.
 
-**The yard merges what is marked `merge-ok`, and only that.** The
-line brings no script for it: the merge is `contrib/assembly/merge-pr`
-of the yardr checkout, run by an `exec` group routed for `approved`, type
-`pr`, label `merge-ok` (docs/line.md, "Merging pull requests"). It merges
-as the yard's GitHub App, at the head a maintainer's yes recorded
-(`yardr bead update <id> --add-label merge-ok --meta merge_head=<sha>`)
-or, for a bot's pull request from the repository's own branch, at the head
-it has, and only where the yard's CI has passed on that commit (the bead's
-`ci_head`). A pull request without the label waits in `approved` for a
-maintainer, as before. What stops a merge holds the bead with a note, and
-the bead reports `merged` or `dropped` and nothing else.
+**The yard merges what is marked `merge-ok`, and only that.** A
+pull request in `approved` puts a card in a maintainer's Decide: the pick of
+merge records the head the card showed as `merge_head`, adds `merge-ok` and
+moves the bead to `merging` (the card's yes is of that head: a push after it
+was put refuses the pick). The line brings no script for the merge: it is
+`contrib/assembly/merge-pr` of the yardr checkout, run by an `exec` group of
+the yard's own routed for `merging`, type `pr`, and for `approved`, type
+`pr`, label `merge-ok`, which the reviewer's yes to a bot's bump carries
+(docs/line.md, "Merging pull requests"). It merges as the yard's GitHub App,
+at the head a maintainer's yes recorded or, for a bot's pull request from the
+repository's own branch, at the head it has, and only where the yard's CI has
+passed on that commit (the bead's `ci_head`). Until the yard routes `merging`,
+a bead there waits for a maintainer, who merges on GitHub. What stops a merge
+holds the bead with a note, and the bead reports `merged` or `dropped` and
+nothing else.
 
 **A bot's push starts the read again.** A bot's rebase is the only push it
 makes, so a bead sent to `contributor` by it would wait there for one that
@@ -347,6 +351,9 @@ security-reviewers=<kind>[:<model>]` gives it one of its own):
 - **who the maintainers are**: `--members maintainers=<a>,<b>`. They move
   a bead out of `triage` and `approved`;
 - **the members of `outside`**: none, `--members outside=`;
+- **the members of `merging`**: none, `--members merging=`: the yard routes
+  the stage to its own group running merge-pr (docs/line.md, "Merging pull
+  requests");
 - **the agent of `pr-reviewers`, and its sandbox**: `--bind
   pr-reviewers=<kind>,read-only`;
 - **the calls of `pr-reviewers`**: the github source's `pr_body`,
@@ -360,7 +367,7 @@ security-reviewers=<kind>[:<model>]` gives it one of its own):
 yardr depot init web --line starter …
 yardr line apply contributors --depot web \
   --bind pr-reviewers=codex,read-only \
-  --members maintainers=jo --members outside=
+  --members maintainers=jo --members outside= --members merging=
 ```
 
 It needs a GitHub hook to do anything (`yardr hook add github --source

@@ -10,12 +10,20 @@
 # default login in ~/.config/gws where it is for that account, else
 # that account's own login in ~/.config/gws-accounts/<account>,
 # chosen by this script with GOOGLE_WORKSPACE_CLI_CONFIG_DIR for the gws
-# it starts alone. Status tells whose login one is, and export --unmasked prints
-# the client id, client secret and refresh token, which are exchanged at
-# the token endpoint for an access token. No new copy of a secret is
+# it starts alone. A default login whose token has lapsed names no one,
+# so the account's own login is tried then too, and one lapse stops no
+# other account. Status tells whose login one is; export --unmasked prints
+# the client id, client secret and refresh token for an encrypted login,
+# and a plain login is read from the file status names as
+# plain_credentials. The three are exchanged at the token endpoint for an
+# access token. No new copy of a secret is
 # stored: the three are held in this process's memory alone, sent in the
 # exchange's body, and never printed, neither on stdout nor on stderr,
 # nor written anywhere.
+#
+# Where no login is good, the refusal begins "sign-in needed for
+# <account>:" and says why, either that there is no login or that it has
+# lapsed. A person has to sign in again, which this script cannot do.
 #
 # Needs curl on PATH and gws: GWS_BIN names another gws, else the one on
 # PATH, else the first gws in the common install directories of both
@@ -63,6 +71,27 @@ first() {
     head -n 1 | sed 's/^[^:]*:[[:space:]]*"//;s/"$//'
 }
 
+# creds_of <status answer> <export error> <gws command...> sets export_out
+# to the client id, client secret and refresh token of the login the status
+# answer describes. gws prints them for a login it encrypted. A login the
+# yard's own sign-in wrote is the plain file gws reads after credentials.enc,
+# which `export` refuses, so the file gws names in its answer is read instead.
+creds_of() {
+  st=$1
+  export_err=$2
+  shift 2
+  if [ "$(first "$st" storage)" = plaintext ]; then
+    creds_file=$(first "$st" plain_credentials)
+    [ -n "$creds_file" ] || fail "cannot read the plain gws login: gws auth status named no plain_credentials"
+    if [ ! -f "$creds_file" ] || [ ! -r "$creds_file" ]; then
+      fail "cannot read the plain gws login in $creds_file"
+    fi
+    export_out=$(cat -- "$creds_file" 2>/dev/null) || fail "cannot read the plain gws login in $creds_file"
+  else
+    export_out=$("$@" auth export --unmasked 2>&1) || fail "$export_err (exit $?)"
+  fi
+}
+
 # num <text> <key> is the number of the first "key": <number> in text, ""
 # when there is none.
 num() {
@@ -101,19 +130,35 @@ if [ "$endpoint" != "https://oauth2.googleapis.com/token" ]; then
   esac
 fi
 
+# why <directory> <status> says why the login in directory cannot mint,
+# when its gws status names no one: either its token no longer works, as
+# the token_error of the status says, or there is no login in it. The
+# token_error is gws's text, from Google, and it reaches whoever made
+# the call, so it is repeated cut to 200 printable characters and
+# without backslashes, which echo would read as escapes.
+why() {
+  reason=$(first "$2" token_error)
+  if [ -n "$reason" ]; then
+    printf 'the login in %s has lapsed (%s)' "$1" \
+      "$(printf '%s' "$reason" | LC_ALL=C sed 's/[^ -~]//g;s/\\//g' | head -c 200)"
+  else
+    printf 'no gws login for %s in %s' "$account" "$1"
+  fi
+}
+
 # Whose login gws holds: the exchange below mints for whoever that is,
 # so another account than the inputs name is refused, not minted. The
-# default login is tried first, exactly as before; only where it answers
-# another account is that account's own login tried, in the directory the
-# pack declares beside gws's own.
+# default login is tried first, exactly as before; where it answers
+# another account, or no one (none was made, or its token has lapsed),
+# that account's own login is tried, in the directory the pack declares
+# beside gws's own.
 status_out=$("$GWS" auth status 2>&1) || fail "gws auth status failed (exit $?): $(printf '%s' "$status_out" | head -c 500)"
 user=$(first "$status_out" user)
-[ -n "$user" ] || fail "gws auth status answered with no user"
 if [ "$user" = "$account" ]; then
-  # The refresh credentials are decrypted by gws: masked without
-  # --unmasked, so that flag is the point. The values reach neither
-  # stdout nor stderr from here on.
-  export_out=$("$GWS" auth export --unmasked 2>&1) || fail "gws auth export failed (exit $?)"
+  # The refresh credentials come from gws's export (decrypted, masked
+  # without --unmasked) or, for a plain login, the file status named.
+  # The values reach neither stdout nor stderr from here on.
+  creds_of "$status_out" "gws auth export failed" "$GWS"
 else
   # The account names a directory below, so one that is no single name
   # is refused before it names one.
@@ -121,19 +166,32 @@ else
     *"/"*|"."|"..") fail "GOOGLE_ACCOUNT=$account names no per-account login (~/.config/gws-accounts/<account>)" ;;
   esac
   [ -n "${HOME:-}" ] || fail "HOME is not set: cannot find the login for GOOGLE_ACCOUNT=$account"
+  default_status=$status_out
   acct_dir=$HOME/.config/gws-accounts/$account
   login_cmd="GOOGLE_WORKSPACE_CLI_CONFIG_DIR=$(shell_quote "$acct_dir") gws auth login -s gmail,drive,docs,slides,calendar,sheets"
   gws_acct() {
     GOOGLE_WORKSPACE_CLI_CONFIG_DIR=$acct_dir "$GWS" "$@"
   }
-  # gws just answered above, so what fails here is the login in that
-  # directory, not gws: the refusal names the login that makes it, and
-  # not what gws said.
-  status_out=$(gws_acct auth status 2>&1) || fail "no gws login for GOOGLE_ACCOUNT=$account in $acct_dir ($login_cmd makes it)"
+  # gws just answered above, so a failure here is the login in that
+  # directory, not gws. What a failing run printed is dropped, so it
+  # cannot name a user, and the refusal below says there is no login.
+  status_out=$(gws_acct auth status 2>&1) || status_out=
   user=$(first "$status_out" user)
-  [ -n "$user" ] || fail "no gws login for GOOGLE_ACCOUNT=$account in $acct_dir ($login_cmd makes it)"
+  if [ -z "$user" ]; then
+    # Neither login mints for this account. Where the default login has
+    # lapsed, the refusal names that lapse, since the default is the
+    # login this script reads first.
+    if [ -n "$(first "$default_status" token_error)" ]; then
+      fail "sign-in needed for $account: $(why "${GOOGLE_WORKSPACE_CLI_CONFIG_DIR:-$HOME/.config/gws}" "$default_status")"
+    fi
+    storage=$(first "$status_out" storage)
+    if [ -n "$storage" ] && [ "$storage" != "none" ] && [ -z "$(first "$status_out" token_error)" ]; then
+      fail "gws could not check the login in $acct_dir: it holds one, but gws auth status named no account and no error (a network or proxy failure may cause this); try again, or run GOOGLE_WORKSPACE_CLI_CONFIG_DIR=$(shell_quote "$acct_dir") gws auth status"
+    fi
+    fail "sign-in needed for $account: $(why "$acct_dir" "$status_out")"
+  fi
   [ "$user" = "$account" ] || fail "the gws login in $acct_dir is for $user, not GOOGLE_ACCOUNT=$account ($login_cmd makes it)"
-  export_out=$(gws_acct auth export --unmasked 2>&1) || fail "gws auth export for GOOGLE_ACCOUNT=$account in $acct_dir failed (exit $?)"
+  creds_of "$status_out" "gws auth export for GOOGLE_ACCOUNT=$account in $acct_dir failed" gws_acct
 fi
 # (What it said is not repeated: on this line the refresh credentials
 # themselves would be the leak.)
@@ -158,8 +216,14 @@ out=$(printf 'grant_type=refresh_token&client_id=%s&client_secret=%s&refresh_tok
 code=$(printf '%s' "$out" | tail -n 1)
 body=$(printf '%s' "$out" | sed '$d')
 # The response body is untrusted and could echo the refresh credentials.
-# Report only the status code on failure.
-[ "$code" = "200" ] || fail "minting a token was answered $code"
+# Report only the status code on failure. An OAuth server answers a
+# refresh token it no longer takes with 400 (invalid_grant), so that is
+# the one code that may mean a sign-in is needed.
+case $code in
+  200) ;;
+  400) fail "sign-in needed for $account: minting a token was answered 400, if the login has lapsed" ;;
+  *) fail "minting a token was answered $code" ;;
+esac
 token=$(first "$body" access_token)
 expires_in=$(num "$body" expires_in)
 [ -n "$token" ] && [ -n "$expires_in" ] || fail "minting a token came back with no token"

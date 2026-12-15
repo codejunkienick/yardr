@@ -106,7 +106,11 @@ func printPlanMaps(w io.Writer, p *pack.Plan, optional map[string]bool, refused 
 func printPlanDeclared(w io.Writer, p *pack.Plan, refused map[string]string) {
 	for _, d := range p.Declared {
 		fmt.Fprintf(w, "\ndeclared source %s, from %s\n", d.Source, d.File)
-		fmt.Fprintf(w, "  its calls go to %s: %s\n", d.Base, strings.Join(d.Calls, ", "))
+		if d.Base == "" && len(d.Calls) == 0 {
+			fmt.Fprintln(w, "  it makes no calls")
+		} else {
+			fmt.Fprintf(w, "  its calls go to %s: %s\n", d.Base, strings.Join(d.Calls, ", "))
+		}
 		for _, c := range d.Commands {
 			if c.SHA256 == "" {
 				fmt.Fprintf(w, "  command %s: %s (the program is the operator's own, not copied)\n", c.Key, c.Program)

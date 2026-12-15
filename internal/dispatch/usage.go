@@ -25,6 +25,10 @@ const (
 // lines it wrote along the way, which fall short of the session.
 const usageWait = 10 * time.Minute
 
+// doneGrace is how long a done session's agent still at work keeps its tab: one
+// that counts its tokens only as its turn ends (Grok) loses them if it closes.
+const doneGrace = 2 * time.Minute
+
 // ErrUsageNotYet is what a UsageReader answers while the first reading of a
 // kind finds no line: the agent may not have written its total yet. The
 // dispatcher asks again on a later pass, and after usageWait allows the

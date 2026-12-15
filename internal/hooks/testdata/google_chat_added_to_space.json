@@ -1,0 +1,26 @@
+{
+  "commonEventObject": {
+    "userLocale": "en",
+    "hostApp": "CHAT",
+    "platform": "WEB"
+  },
+  "authorizationEventObject": {
+    "systemIdToken": "stand-in-token"
+  },
+  "chat": {
+    "user": {
+      "name": "users/111000000000000000001",
+      "displayName": "Ada",
+      "type": "HUMAN"
+    },
+    "eventTime": "2026-12-14T09:00:00.000000Z",
+    "addedToSpacePayload": {
+      "space": {
+        "name": "spaces/AAAAAAAAAAA",
+        "spaceType": "SPACE",
+        "displayName": "Shed works"
+      },
+      "interactionAdd": false
+    }
+  }
+}

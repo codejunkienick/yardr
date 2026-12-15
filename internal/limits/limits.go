@@ -346,7 +346,8 @@ func (c command) askName(ctx context.Context, name string) (*Report, error) {
 // run runs argv: without a shell, its stdin closed, in the yard's home, with
 // the caller's environment and nothing added — or with Env joined over it
 // where the answerer names a group's — in a process group of its own that
-// is killed whole at Timeout. A program with no / at its start is the file
+// is killed whole at Timeout only if its leader still runs. A program with
+// no / at its start is the file
 // the declaration brought, run from its copy.
 func (c command) run(ctx context.Context, argv []string) (*Report, error) {
 	what := "limits command " + strings.Join(argv, " ")

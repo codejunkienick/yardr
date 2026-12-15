@@ -48,13 +48,21 @@
 # the named base is ahead of HEAD, a plain run compares from the branch
 # point instead, and says so loudly; a landing is the whole suite.
 #
-# The base also says what the core's Line ceilings are now
-# (docs/contracts/core.md): a branch carries the page it branched with, and a
-# ceiling main lowered since is one the landing's rebase meets first. When main
-# changed that page after the branch point, the run says so and holds the tree
-# to main's copy of it too (mainceilings), by one more run of the test that
-# holds the ceilings. A landing is rebased onto its base and a reviewer's base
-# is on the branch, so there the page is the branch's own and the step is silent.
+# A package of the core's Line ceilings table (docs/contracts/core.md) that
+# holds more lines than its ceiling, the table's cell and the raise files of
+# docs/contracts/raises, fails every run, plain or landing, in the core package
+# ceilings step (mainceilings): after vet (and build, in a plain run), before
+# staticcheck and any go test. The test that judges the page comes with the root
+# package's tests, minutes in, behind every package ahead of it.
+#
+# The base also says what a branch will meet when it lands: it carries the page
+# and raise files it branched with, and lines main has added to a package since,
+# or a ceiling it has lowered, are ones the landing's rebase meets first. When
+# main changed the page, a raise file or a package's code after the branch point,
+# the run says so and holds the tree to what it will meet too (mainceilings), by
+# one more run of the test that holds the ceilings. A landing is rebased onto its
+# base and a reviewer's base is on the branch, so there the branch point is the
+# base and the step is silent.
 #
 # Two budgets (docs/testing.md R1 and R2): a package's tests finish in 60 s
 # under -race, and a test sleeps no more than 500 ms at a site. Each has its
@@ -136,17 +144,21 @@
 # `fail` and status 124. Without the variable a run has no deadline
 # (deadlinewatch).
 #
-# `sh .yardr/test sizes [path]` is no run of the gate: it reports how much room
-# each Go file has under its ceiling (the filesizes table below), in the seconds
-# a find and a wc take, and exits 0 whatever it finds. A listed file has none, a
-# file with no row fails at 1000 lines, so run it before planning a change to a
-# file near or over 1000 lines, not after the gate has failed it. A generated
-# file (generatedfiles) has no ceiling at any size, and the report names it
-# exempt. With a path it reports that file alone. Without one it ends with the
-# room of each package in the Line ceilings table of docs/contracts/core.md
-# (packagesizeview), which TestCorePackagesKeepUnderTheirCeilings holds the
-# tree to only minutes into a gate run: run it before adding lines to a
-# package of that table.
+# `sh .yardr/test sizes [path...]` is no run of the gate: it reports how much
+# room each Go file has under its ceiling (the filesizes table below), in the
+# seconds a find and a wc take, and exits 0 whatever it finds. A listed file has
+# none, a file with no row fails at 1000 lines, so run it before planning a
+# change to a file near or over 1000 lines, not after the gate has failed it. A
+# generated file (generatedfiles) has no ceiling at any size, and the report
+# names it exempt. With paths it reports each of those files alone, in the
+# order given, and then the room of each package that a path under internal/ is
+# in and that has a row in the Line ceilings table of docs/contracts/core.md,
+# once, in the table's order (packagesizeview), its ceiling the row's cell and
+# the raise files' lines. Without a path it ends with the room of every package
+# of that table. The gate fails a package over its
+# ceiling in its core package ceilings step (mainceilings), which comes ahead
+# of every go test, where TestCorePackagesKeepUnderTheirCeilings holds the tree
+# only minutes in: run the report before adding lines to a package of that table.
 #
 # `sh .yardr/test sizes --rewrite` is what the landing runs on what it lands: it
 # lowers the table in this file to the tree it is run in (filesizerewrite), so
@@ -159,10 +171,11 @@ filesizewarnings_done=
 unset YARDR_HOOK_ADDR YARDR_EVENT_RETENTION YARDR_HOOK_PAYLOAD_RETENTION YARDR_PPROF YARDR_DAEMON_PPROF
 # The load factor is the race leg's to give (sizewaits). One the run was started
 # with, by a hand or by the race leg of a test that runs this script, would size
-# the plain run and the re-run of a package alone as well. The page of the
-# core's line ceilings is the step's to give too (mainceilings): one the run was
-# started with would hold every test of it to a page that is not its base's.
-unset YARDR_TEST_LOAD YARDR_CEILINGS_PAGE
+# the plain run and the re-run of a package alone as well. The landing base's
+# ceilings of the core's lines are the step's to give too (mainceilings): ones
+# the run was started with would hold every test of them to a base that is not
+# its own.
+unset YARDR_TEST_LOAD YARDR_CEILINGS_BASE
 # The deadline is the run's own, read once and not handed on: a gate that a
 # test of this run starts is a run of its own, with none of this one's.
 deadline=$YARDR_TEST_DEADLINE
@@ -211,6 +224,7 @@ started=$(date +%s)
 waited_total=0 pkgs_ok=0 pkgs_failed=0
 compared=
 tmp=
+ceilingsdir=
 beside=
 beside_counts=
 # deadline_pid is the watchdog of a run with a deadline, deadline_file the file
@@ -227,6 +241,7 @@ finish() {
   [ -n "$killed" ] && rc=$killed
   trap - EXIT
   [ -z "$tmp" ] || [ ! -d "$tmp" ] || rm -rf "$tmp"
+  [ -z "$ceilingsdir" ] || [ ! -d "$ceilingsdir" ] || rm -rf "$ceilingsdir"
   [ -z "$beside" ] || [ ! -e "$beside" ] || rm -f "$beside"
   [ -z "$beside_counts" ] || [ ! -e "$beside_counts" ] || rm -f "$beside_counts"
   [ -z "$deadline_pid" ] || kill "$deadline_pid" 2>/dev/null || true
@@ -2186,36 +2201,35 @@ sleepbudget() {
 # a ceiling that only falls cannot follow what a generator reads.
 filesizes='
 internal/cli/beads.go 1040 the bead show, list and history commands and their printing
-internal/cli/crew.go 1868 the crew, inbox, mail and memory commands
+internal/cli/crew.go 1859 the crew, inbox, mail and memory commands
 internal/cli/doctor.go 1163 the doctor examinations and its report
 internal/cli/init.go 1507 yard init, onboarding and settings
 internal/cli/ops.go 1693 the server, daemon, depot, group, route and session commands
 internal/cli/pack.go 1525 pack loading, import planning and its question rounds
 internal/cli/peers.go 1564 the peer identity, intake and ping commands
-internal/cli/routereport.go 1513 the route report and its rendering
+internal/cli/routereport.go 1353 the route report and its rendering
 internal/cli/sourcecmd.go 2054 the source command and its builtin checks
 internal/cli/subscriptions.go 1148 the identity, subscribe and thread commands
-internal/cli/updown.go 1302 yard up and down with their handoffs
+internal/cli/updown.go 1275 yard up and down with their handoffs
 internal/dispatch/dispatch.go 1479 the daemon routing pass and its runners
 internal/dispatch/harnesslogin.go 1021 harness login leading and onboarding marks
 internal/pack/export.go 1012 pack export and its object shapes
 internal/pack/pack.go 1669 pack reading, checking and its shapes
-internal/rpc/user.go 1040 the user server and callers (pairing is userpair.go, envelopes usere2e.go)
-internal/store/asks.go 1499 ask and answer parsing and storage
-internal/store/beads.go 2535 bead CRUD, queries and dispatch reads
-internal/store/crew.go 1455 crew records and their events
+internal/store/asks.go 1420 ask and answer parsing and storage
+internal/store/beads.go 2528 bead CRUD, queries and dispatch reads
+internal/store/crew.go 1443 crew records and their events
 internal/store/flows.go 1341 flow parsing and storage
-internal/store/graph.go 1311 the dependency graph and its queries
+internal/store/graph.go 1238 the dependency graph and its queries
 internal/store/hooks.go 1091 webhook parsing and the say shapes
 internal/store/peerasks.go 1070 peer asks, their answers and ask copies
 internal/store/peerbeads.go 1727 peer bead intake and fetching
 internal/store/peers.go 1517 peer records and their allowances
 internal/store/peersend.go 1261 sending beads to peers and settling them
 internal/store/policy.go 1164 the permission gates and their rules
-internal/store/routing.go 2660 groups, routes and their config merges
+internal/store/routing.go 2550 groups, routes and their config merges
 internal/store/runask_list.go 1187 ask cards, labels and preset reading
 internal/store/sourcecalls.go 1236 source grants and callables
-internal/store/subscriptions.go 1145 identities, subscriptions and where-clauses
+internal/store/subscriptions.go 1121 identities, subscriptions and where-clauses
 internal/store/users.go 1197 user records and operator words
 '
 # filesizebudget fails the run when a non-test Go file stands over its
@@ -2300,37 +2314,90 @@ filesizebudget() {
   if [ -n "$out" ]; then printf '%s\n' "$out"; fi
   [ "$st" = 0 ] || exit 1
 }
-# mainceilings holds the tree to the Line ceilings its base has now. A branch
-# carries the copy of docs/contracts/core.md it branched with, and
-# TestCorePackagesKeepUnderTheirCeilings judges the tree by that copy alone: a
-# ceiling the base lowered after the branch point is not in it, so a landing's
-# rebase can be the first run to meet it. When the base changed the page, run
-# that test once more with the base's copy of the page in YARDR_CEILINGS_PAGE;
-# the test checks only whether packages in this tree exceed its ceilings. The
-# step is silent when there is no branch point, when the base is the branch
-# point (as in a landing or reviewer's base), when the page did not change, or
-# when the base has no page. Keep the regexp on -run in one word: again keeps
-# only flag words on a failed-package rerun, and would otherwise drop the
-# regexp and pass without running the test, so it refuses a step that splits
-# the flag (splitflag). The page is the run's own file and is removed when the
-# step ends.
+# mainceilings holds the tree to the core's Line ceilings, twice. It first reads
+# the page the tree carries and the raise files beside it, on every run
+# (packagesizeview budget): a package over its ceiling fails here, in the seconds
+# a find takes, naming TestCorePackagesKeepUnderTheirCeilings, which fails it
+# only minutes in, with the root package's tests. The reader is the one `sh
+# .yardr/test sizes` reports with, so the page has no second parser. What else is
+# wrong with the page or a raise file (a row or a line that cannot be read, a
+# package that is gone, a core package with no row) stays that test's to say.
+# Second, what the tree will meet where it lands. A branch carries the copy of
+# docs/contracts/core.md and the raise files it branched with, and
+# TestCorePackagesKeepUnderTheirCeilings judges the tree by those alone: lines
+# the base added to a package, and a ceiling it lowered, after the branch point
+# are not in them, so a landing's rebase can be the first run to meet them.
+# Where the base is ahead of the branch point and has changed the page, a raise
+# file, or a non-test .go file of a package of the page, run that test once more
+# with, in the directory YARDR_CEILINGS_BASE names, the base's page and raise
+# files under base, the branch point's under point, and in added the lines the
+# base added to each package since (mainadded). The test holds the tree's lines
+# and the base's together to the base's ceiling, with the branch's own raise on
+# top. That part is silent when there is no branch point, when the base is the
+# branch point (as in a landing or reviewer's base), when none of the three
+# changed, or when the base has no page. Keep the regexp on -run in one word:
+# again keeps only flag words on a failed-package rerun, and would otherwise drop
+# the regexp and pass without running the test, so it refuses a step that splits
+# the flag (splitflag). The directory is the run's own and goes when the run ends
+# (finish).
 mainceilings() {
   gatephase "core package ceilings"
+  packagesizeview budget || exit 1
   [ -n "$from" ] || return 0
   [ "$(git rev-parse "$base")" != "$from" ] || return 0
-  if git diff --quiet "$from" "$base" -- docs/contracts/core.md; then
+  ceilingsdir=$(mktemp -d)
+  ceilingcopy "$base" "$ceilingsdir/base" || return 0
+  mainadded "$ceilingsdir/base/core.md" >"$ceilingsdir/added"
+  if [ ! -s "$ceilingsdir/added" ] && git diff --quiet "$from" "$base" -- docs/contracts/core.md docs/contracts/raises; then
     return 0
   fi
-  ceilings=$(mktemp)
-  if ! git show "$base:docs/contracts/core.md" >"$ceilings" 2>/dev/null; then
-    rm -f "$ceilings"
-    return 0
-  fi
-  echo "test: $base ($said) changed docs/contracts/core.md since the branch point $fromshort: holding the branch to its Line ceilings"
-  st=0
-  again env YARDR_CEILINGS_PAGE="$ceilings" go test -run='^TestCorePackagesKeepUnderTheirCeilings$' . || st=$?
-  rm -f "$ceilings"
-  return "$st"
+  ceilingcopy "$from" "$ceilingsdir/point" || true
+  echo "test: $base ($said) changed a Line ceiling or a package it holds since the branch point $fromshort: holding the branch to what it will meet there"
+  again env YARDR_CEILINGS_BASE="$ceilingsdir" go test -run='^TestCorePackagesKeepUnderTheirCeilings$' .
+}
+# ceilingcopy writes into the directory $2 what docs/contracts holds of the
+# core's ceilings at the commit $1: core.md and the raise files of raises, those
+# readCeilingPage takes (ceilings_test.go). Where the commit has no page it
+# leaves an empty one, and fails.
+ceilingcopy() {
+  mkdir -p "$2/raises"
+  git show "$1:docs/contracts/core.md" >"$2/core.md" 2>/dev/null || return 1
+  git ls-tree --name-only "$1" docs/contracts/raises/ | while IFS= read -r raise; do
+    case ${raise##*/} in
+      .*) ;;
+      *.md) git show "$1:$raise" >"$2/raises/${raise##*/}" ;;
+    esac
+  done
+}
+# mainadded prints, for each package with a row on the page $1 whose non-test .go
+# files the base changed since the branch point, the package and the lines the
+# base added to it, net: those it holds there less those it held at the branch
+# point, as wc -l counts them. A package counts the files directly in its
+# directory alone (packageLines in ceilings_test.go).
+mainadded() {
+  rows=$(packagesizeview rows "" "$1")
+  git diff --name-only --no-renames "$from" "$base" -- internal |
+    while IFS= read -r file; do
+      case $file in
+        *.go) ;;
+        *) continue ;;
+      esac
+      case $file in
+        *_test.go) continue ;;
+      esac
+      dir=${file%/*}
+      case "
+$rows
+" in
+        *"
+$dir
+"*) ;;
+        *) continue ;;
+      esac
+      before=$(git show "$from:$file" 2>/dev/null | wc -l)
+      after=$(git show "$base:$file" 2>/dev/null | wc -l)
+      printf '%s %s\n' "$dir" "$((after - before))"
+    done | awk 'NF == 2 { added[$1] += $2 } END { for (dir in added) print dir, added[dir] }'
 }
 # Every production write of a peer, group, crew member or user record (a put
 # or a bucket delete on bPeers, bGroups, bCrew or bUsers in a non-test,
@@ -2368,7 +2435,6 @@ internal/store/unfold.go addWatch bGroups 1 skip writes subscriptions alone and 
 internal/store/unfold.go dropWatch bGroups 1 skip writes subscriptions alone and no group fingerprint reads subscriptions
 internal/store/yardrsource.go editWatches bGroups 1 skip writes subscriptions alone and no group fingerprint reads subscriptions
 internal/store/movesource.go movePeerIdentities bPeers 1 top told at moveSourceRecords in movesource.go where the fold tells every link it moved
-internal/store/movesource.go movePeerIdentities bPeers 2 top told at moveSourceRecords in movesource.go where the fold tells every link it moved
 internal/store/peerroster.go unexpose bPeers 1 hook unexpose tells beside its write for a crew removal and at unexposeAndUntrust after a user removal
 internal/store/pairing.go pairPeer bPeers 1 hook pairPeer tells from nothing beside its peer_paired
 internal/store/peeradd.go addPeer bPeers 1 hook addPeer tells from nothing beside its peer_added
@@ -2615,27 +2681,42 @@ filesizeview() {
   rm -f "$table" "$exempt"
 }
 # packagesizeview prints what the Line ceilings table of docs/contracts/core.md
-# says of the tree, as filesizeview does of the filesizes table: a line for each
-# row, in the table's order, with the package's lines, its ceiling and the room
-# between them, negative for a package over its ceiling:
-# `test: sizes: package internal/store 102432/102998 (+566)`. The measure is
+# and the raise files beside it say of the tree, as filesizeview does of the
+# filesizes table. Its mode ($1) is report, the lines of `sh .yardr/test sizes`,
+# budget, the verdict of the core package ceilings step (mainceilings), or rows,
+# the package of each row of the page $3 (the tree's page where there is no $3).
+# A report has a line for each row, in the table's order, with the package's
+# lines, its ceiling and the room between them, negative for a package over its
+# ceiling:
+# `test: sizes: package internal/store 102432/102998 (+566)`. A list of package
+# directories ($2, one to a line) cuts it to the rows whose package it names: a
+# package with no row has no line, and one the list names twice has its line
+# once. The list goes to awk in the environment, which takes the newlines that
+# -v does not, and a list with no entry cuts nothing. A budget has a line for
+# each package over its ceiling, naming the test that holds the tree to it, and
+# fails when it has one; it says nothing of a row that is gone or cannot be
+# read, which that test's words judge. A ceiling is the row's cell and the lines
+# of the raise files for its package (raisesPath in ceilings_test.go), each
+# non-blank line `internal/<pkg>` +<n>: <grant> or with -<n>, as raiseCeilings
+# reads it; a line it cannot read adds nothing, and a report names it. The
+# measure is
 # the one TestCorePackagesKeepUnderTheirCeilings holds the tree to (packageLines
 # in ceilings_test.go), so that the two cannot disagree: the non-test .go files
 # directly in the package's directory, none of a subdirectory, each counted as
 # wc -l counts it. A row whose directory holds no such file is `gone`, as the
-# test says no package stands there. The page is the tree's own and not main's
-# copy (YARDR_CEILINGS_PAGE), and a tree with no page has no line. The table is
+# test says no package stands there. The page is the tree's own unless rows is
+# given one, and a tree with no page has no line. The table is
 # read as the test reads it: the first table of the section, which runs to the
 # next heading of level one or two, outside code fences, past its header and
 # separator rows. A row whose package is no path under internal/ in backticks,
 # or whose ceiling is no whole number, is named as written and left to the
 # test's words; this holds the package cell to the test's shape before it goes
-# into a command, so that the page cannot put anything else into one. The view
+# into a command, so that the page cannot put anything else into one. A report
 # judges nothing and passes whatever it finds.
 packagesizeview() {
-  page=docs/contracts/core.md
+  page=${3:-docs/contracts/core.md}
   [ -f "$page" ] || return 0
-  awk -F'|' -v listing="-maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec wc -l {} +" '
+  SIZES_PACKAGES=$2 awk -F'|' -v mode="$1" -v raises="${page%/*}/raises" -v listing="-maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec wc -l {} +" '
     function measure(pkg,   cmd, line, f) {
       cmd = "find " pkg " " listing " 2>/dev/null </dev/null"
       lines = 0; files = 0
@@ -2646,6 +2727,34 @@ packagesizeview() {
         files++
       }
       close(cmd)
+    }
+    function readraises(   cmd, file, line, at, f, lines) {
+      cmd = "find \"" raises "\" -maxdepth 1 -type f -name \"*.md\" ! -name \".*\" 2>/dev/null </dev/null | LC_ALL=C sort"
+      while ((cmd | getline file) > 0) {
+        at = 0
+        while ((getline line < file) > 0) {
+          at++
+          sub(/[ \t\r]+$/, "", line)
+          if (line == "") continue
+          if (line !~ /^`internal(\/[a-z][a-z0-9_]*)+` [+-]([1-9][0-9]?[0-9]?(,[0-9][0-9][0-9])+|[1-9][0-9]*): [^ \t]/) {
+            if (mode == "report") printf "test: sizes: %s line %d is not a raise line: TestCorePackagesKeepUnderTheirCeilings says why\n", file, at
+            continue
+          }
+          split(line, f, " ")
+          gsub(/`/, "", f[1])
+          lines = substr(f[2], 2)
+          sub(/:.*/, "", lines)
+          gsub(/,/, "", lines)
+          raised[f[1]] += substr(f[2], 1, 1) == "-" ? -lines : lines
+        }
+        close(file)
+      }
+      close(cmd)
+    }
+    BEGIN {
+      n = split(ENVIRON["SIZES_PACKAGES"], dirs, "\n")
+      for (i = 1; i <= n; i++) if (dirs[i] != "") { only[dirs[i]] = 1; cut = 1 }
+      if (mode != "rows") readraises()
     }
     { sub(/[ \t\r]+$/, "") }
     { t = $0; sub(/^[ \t]+/, "", t) }
@@ -2659,15 +2768,35 @@ packagesizeview() {
       pkg = $2; ceil = $3
       sub(/^[ \t]+/, "", pkg); sub(/[ \t]+$/, "", pkg)
       gsub(/[ \t,]/, "", ceil)
-      if (pkg !~ /^`internal(\/[a-z][a-z0-9_]*)+`$/ || ceil !~ /^[1-9][0-9]*$/) {
-        printf "test: sizes: package %s has a row the report cannot read: TestCorePackagesKeepUnderTheirCeilings says why\n", pkg
+      name = pkg
+      gsub(/`/, "", name)
+      if (mode == "rows") {
+        if (pkg ~ /^`internal(\/[a-z][a-z0-9_]*)+`$/) print name
         next
       }
-      gsub(/`/, "", pkg)
-      measure(pkg)
-      if (!files) printf "test: sizes: package %s gone\n", pkg
-      else printf "test: sizes: package %s %d/%d (%+d)\n", pkg, lines, ceil, ceil - lines
-    }' "$page" || true
+      if (cut && !(name in only)) next
+      if (pkg !~ /^`internal(\/[a-z][a-z0-9_]*)+`$/ || ceil !~ /^[1-9][0-9]*$/) {
+        if (mode != "budget") printf "test: sizes: package %s has a row the report cannot read: TestCorePackagesKeepUnderTheirCeilings says why\n", pkg
+        next
+      }
+      ceil += raised[name]
+      if (ceil <= 0) {
+        if (mode != "budget") printf "test: sizes: package %s is lowered to nothing by its raise files: TestCorePackagesKeepUnderTheirCeilings says why\n", name
+        next
+      }
+      measure(name)
+      if (mode == "budget") {
+        # The ceiling is text until it is added to: as text "11" is over "1040".
+        if (lines > ceil + 0) {
+          printf "test: package %s holds %d non-test Go lines, %d over its ceiling of %d (docs/contracts/core.md, Line ceilings): TestCorePackagesKeepUnderTheirCeilings fails it\n", name, lines, lines - ceil, ceil
+          bad++
+        }
+        next
+      }
+      if (!files) printf "test: sizes: package %s gone\n", name
+      else printf "test: sizes: package %s %d/%d (%+d)\n", name, lines, ceil, ceil - lines
+    }
+    END { if (bad > 0) exit 1 }' "$page"
 }
 # filesizerewrite lowers the table above to the tree it is run in, in the file
 # of this script itself: `sh .yardr/test sizes --rewrite`, which the landing
@@ -3232,15 +3361,18 @@ if [ "$1" = "--watch-deadline" ]; then
   exit 0
 fi
 # The report of how much room the Go files have under their ceilings
-# (filesizeview), and with no path the core packages under theirs
-# (packagesizeview). It is no gate run, and it comes ahead of all that one does:
-# the base, the selection and every step, git and go among them, so it takes
-# the seconds a find does. It prints no test line, which would pass for the
-# record of a run, and it exits 0 whatever it finds, since it judges nothing.
-# A path is cut to the tree's own spelling, as a person or a tool names a file,
-# and asks of one file alone: the packages are no part of that answer.
-# --rewrite is the other mode (filesizerewrite), the landing's: it changes the
-# table, and exits 1 for a file over its row.
+# (filesizeview) and the core packages under theirs (packagesizeview). It is no
+# gate run, and it comes ahead of all that one does: the base, the selection and
+# every step, git and go among them, so it takes the seconds a find does. It
+# prints no test line, which would pass for the record of a run, and it exits 0
+# whatever it finds, since it judges nothing. A path is cut to the tree's own
+# spelling, as a person or a tool names a file, and asks of that file, each in
+# the order given. The packages of the paths under internal/ follow them, so
+# that the room of the package a change adds to is told beside its file's; a
+# package with no row has no line. With no path the report is all of it, every
+# file that has a line and every row of the table. --rewrite is the other mode
+# (filesizerewrite), the landing's: it changes the table, and exits 1 for a file
+# over its row.
 if [ "$1" = sizes ]; then
   if [ "$2" = --rewrite ]; then
     rwrc=0
@@ -3248,10 +3380,23 @@ if [ "$1" = sizes ]; then
     trap - EXIT
     exit "$rwrc"
   fi
-  path=${2#./}
-  case $path in "$PWD"/*) path=${path#"$PWD"/} ;; esac
-  filesizeview report "$path" || true
-  [ -n "$path" ] || packagesizeview || true
+  shift
+  if [ "$#" = 0 ]; then
+    filesizeview report "" || true
+    packagesizeview report || true
+  else
+    # Two paths of one package name it twice, which the list takes as one.
+    nl='
+'
+    pkgs=
+    for p in "$@"; do
+      p=${p#./}
+      case $p in "$PWD"/*) p=${p#"$PWD"/} ;; esac
+      filesizeview report "$p" || true
+      case $p in internal/*) pkgs=$pkgs$nl$(dirname "$p") ;; esac
+    done
+    [ -z "$pkgs" ] || packagesizeview report "$pkgs" || true
+  fi
   trap - EXIT
   exit 0
 fi
@@ -3445,6 +3590,7 @@ packs/dir/                     internal/pack
 packs/linear/                  internal/hooks internal/dispatch
 packs/github/                  internal/hooks contrib/assembly
 packs/slack/                   internal/hooks internal/store
+packs/google-chat/             internal/hooks
 packs/telegram/                internal/hooks internal/store internal/source
 packs/pushover/                internal/notify internal/dispatch
 packs/posthog/                 internal/hooks internal/store

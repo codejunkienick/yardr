@@ -10,7 +10,7 @@ import (
 )
 
 // A session's done is refused while its worktree has uncommitted changes:
-// the refusal names each changed file and the three ways out. Once the
+// the refusal names each changed file and the four ways out. Once the
 // worktree reads clean the same done passes. The refused done moves
 // nothing and leaves no note behind.
 func TestDoneRefusedWhileWorktreeDirty(t *testing.T) {
@@ -35,7 +35,7 @@ func TestDoneRefusedWhileWorktreeDirty(t *testing.T) {
 	mine := store.Expect{Session: builder.ID}
 
 	// An untracked scratch file, the case that held two landings: named,
-	// with the three ways out.
+	// with the four ways out.
 	if err := os.WriteFile(filepath.Join(dir, "scratch.py"), []byte("print(1)\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,9 @@ func TestDoneRefusedWhileWorktreeDirty(t *testing.T) {
 	for _, want := range []string{
 		"bead " + b.ID, "uncommitted changes", `"scratch.py"`,
 		"commit them", "remove them", "attach them to a note",
-		"yardr bead note " + b.ID + " --file ", "try again",
+		"yardr bead note " + b.ID + " --file ",
+		"git stash push --include-untracked",
+		b.ID + ": <why>", "try again",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal %q does not mention %q", err, want)

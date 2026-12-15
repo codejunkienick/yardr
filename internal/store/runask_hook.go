@@ -231,7 +231,7 @@ func (w *wtx) hookAddCard(run AskRun, asking bool) (AskRun, error) {
 		}, nil
 	}
 	does := []string{
-		fmt.Sprintf("it adds the hook %s: POST /hooks/%s takes deliveries from the source %s (%s).", name, name, sourceName, sourceHost(d)),
+		fmt.Sprintf("it adds the hook %s: POST /hooks/%s takes deliveries from the source %s (%s).", name, name, sourceName, hostSays(sourceHost(d))),
 		hookSays(d),
 		fmt.Sprintf("the signing secret is given on the hook's own secret card for %s and kept in %s (mode 0600); the hook names that file, and the value is in no note, event or answer.", name, HookSecretFile(w.home, name)),
 	}
@@ -278,7 +278,7 @@ func (w *wtx) hookRegisterDoes(name, sourceName string, d *source.Declaration) (
 	}
 	call, _ := d.Call(d.Hook.Register.Call)
 	does := []string{
-		fmt.Sprintf("it adds the hook %s: POST /hooks/%s takes deliveries from the source %s (%s).", name, name, sourceName, sourceHost(d)),
+		fmt.Sprintf("it adds the hook %s: POST /hooks/%s takes deliveries from the source %s (%s).", name, name, sourceName, hostSays(sourceHost(d))),
 		hookSays(d),
 		fmt.Sprintf("the yard makes the signing secret for %s and keeps it in %s (mode 0600); the hook names that file, and the value is in no note, event, answer or card. No secret is typed.", name, HookSecretFile(w.home, name)),
 	}

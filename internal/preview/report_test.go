@@ -122,8 +122,9 @@ func TestReportPassTellsTheEdgeOfAnAppAsItsRowChanges(t *testing.T) {
 
 // A watch is reported with its kind and no port, as an app is: running while
 // it serves, stopped when it ends, running again at the host it had when it is
-// started again, and forgotten when the registry drops it.
-func TestReportPassTellsTheEdgeOfAWatchWithNoPort(t *testing.T) {
+// started again, and forgotten when the registry drops it. A kept page is
+// reported the same from its publish until it is erased.
+func TestReportPassTellsTheEdgeOfAWatchAndAPageWithNoPort(t *testing.T) {
 	y := newYard(t)
 	edge := y.connect(t)
 	ctx := context.Background()
@@ -163,6 +164,33 @@ func TestReportPassTellsTheEdgeOfAWatchWithNoPort(t *testing.T) {
 	_, err = y.st.ForgetPreview(ctx, p.App, "ada")
 	must(t, err)
 	step("forgotten", "forgotten")
+
+	ref, err := y.st.PutBlob(ctx, []byte("<!DOCTYPE html><p>kept</p>"))
+	must(t, err)
+	pub, err := y.st.PublishPage(ctx, store.NewPage{Title: "kept", Files: []store.BlobFile{{Hash: ref.Hash, Name: "p.html"}}}, "ada")
+	must(t, err)
+	page := store.WatchApp(pub.Bead.ID)
+	y.sup.reportPass(ctx)
+	want = append(want, page+" page running 0")
+	if got := told(edge); !slices.Equal(got, want) {
+		t.Fatalf("published: the edge was told %q, want %q", got, want)
+	}
+	if got := y.state(page).Host; got != "p-2."+standin.PreviewBaseDefault {
+		t.Fatalf("the host kept on the page's row = %q, want the edge's", got)
+	}
+	// A page's address raises no event: its name is the page's, which a
+	// reader of the events may not see.
+	evs, err := y.st.EventsOfKind(ctx, "preview_addressed", 10)
+	must(t, err)
+	if slices.ContainsFunc(evs, func(e store.Event) bool { return e.Data["app"] == page }) {
+		t.Fatalf("the events of an address kept = %+v, want none that names the page", evs)
+	}
+	must(t, y.st.ErasePage(ctx, pub.Bead.ID, "ada"))
+	y.sup.reportPass(ctx)
+	want = append(want, page+" page forgotten 0")
+	if got := told(edge); !slices.Equal(got, want) {
+		t.Fatalf("erased: the edge was told %q, want %q", got, want)
+	}
 }
 
 // An edge that refuses a report is kept in the state detail, and nothing else

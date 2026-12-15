@@ -139,15 +139,34 @@ func TestParseCRM(t *testing.T) {
 }
 
 func TestParseNeeds(t *testing.T) {
-	d, err := Parse("crm.yaml", []byte(crm+"needs:\n  - { program: gws, env: GWS_BIN, install: [install-gws] }\n  - { program: acme-cli, install: [/opt/acme/install, --quiet] }\n"))
+	d, err := Parse("crm.yaml", []byte(crm+"needs:\n  - { program: gws, env: GWS_BIN, any: [~/.local/bin/gws, /opt/gws/bin/gws], install: [install-gws] }\n  - { program: acme-cli, install: [/opt/acme/install, --quiet] }\n  - { program: jq }\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Needs) != 2 || d.Needs[0].Program != "gws" || d.Needs[0].Env != "GWS_BIN" ||
+	if len(d.Needs) != 3 || d.Needs[0].Program != "gws" || d.Needs[0].Env != "GWS_BIN" ||
 		strings.Join(d.Needs[0].Install, " ") != "install-gws" ||
 		d.Needs[1].Program != "acme-cli" || d.Needs[1].Env != "" ||
 		strings.Join(d.Needs[1].Install, " ") != "/opt/acme/install --quiet" {
 		t.Fatalf("needs = %+v", d.Needs)
+	}
+	// The places a program may stand are read in file order, a ~/ one as
+	// written (the home is the machine's, read when NeedPath looks), and
+	// kept in the JSON a declaration is kept in.
+	if want := []string{"~/.local/bin/gws", "/opt/gws/bin/gws"}; !slices.Equal(d.Needs[0].Any, want) || d.Needs[1].Any != nil {
+		t.Fatalf("any = %q and %q, want %q and none", d.Needs[0].Any, d.Needs[1].Any, want)
+	}
+	var kept Need
+	if raw, err := json.Marshal(d.Needs[0]); err != nil || json.Unmarshal(raw, &kept) != nil || !slices.Equal(kept.Any, d.Needs[0].Any) {
+		t.Fatalf("the need's any is kept as %+v, %v", kept, err)
+	}
+	// A need may name no install, for a program the machine's package
+	// manager has: it is read, carries no command, and is kept without the
+	// key, so the declaration's JSON never says an install of null.
+	if jq := d.Needs[2]; jq.Program != "jq" || jq.Install != nil {
+		t.Fatalf("a need with no install = %+v, want jq alone", jq)
+	}
+	if raw, err := json.Marshal(d.Needs[2]); err != nil || string(raw) != `{"program":"jq"}` {
+		t.Fatalf("the need with no install is kept as %s, %v", raw, err)
 	}
 	// Each install is one of the declaration's commands, so a relative
 	// one is carried as every command file is.
@@ -158,6 +177,9 @@ func TestParseNeeds(t *testing.T) {
 	if !slices.Contains(keys, "needs.gws") || !slices.Contains(keys, "needs.acme-cli") {
 		t.Fatalf("commands = %v, want both needs installs among them", keys)
 	}
+	if slices.Contains(keys, "needs.jq") {
+		t.Fatalf("commands = %v: a need with no install is no command", keys)
+	}
 	plain, err := Parse("crm.yaml", []byte(crm))
 	if err != nil {
 		t.Fatal(err)
@@ -167,10 +189,10 @@ func TestParseNeeds(t *testing.T) {
 	}
 }
 
-// A file answer is the answer's bytes, not JSON: a read request call may
-// name it (with errors for a refusal, and with build beside its request as
-// any request call may), and it is refused with select, with run and on an
-// update, each at the file key with its line.
+// A file answer is the answer's bytes, not JSON: a read call may name it,
+// answered by a request (with errors for a refusal, and with build beside it
+// as any request call may) or by a command (run), and it is refused with
+// select and on an update, each at the file key with its line.
 func TestParseFileAnswer(t *testing.T) {
 	const plain = `name: files
 base: https://files.example.com
@@ -211,19 +233,48 @@ calls:
 	if c, _ := d.Call("content"); !c.Answer.File || strings.Join(c.Build, " ") != "files/build" || c.Request.Body != nil {
 		t.Fatalf("file call with build = %+v", c)
 	}
+	// A command answers it as well: the file is what the command writes, so
+	// the call names no request, and the flag survives storage as before.
+	const runFile = `name: files
+base: https://files.example.com
+calls:
+  content:
+    kind: read
+    params: { id: { type: string } }
+    run: [files/get]
+    answer: { file: true }
+`
+	d, err = Parse("files.yaml", []byte(runFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := d.Call("content"); !c.Answer.File || c.Kind != Read || strings.Join(c.Run, " ") != "files/get" || len(c.Answer.Select) != 0 || c.Request.Path != "" {
+		t.Fatalf("file call with run = %+v", c)
+	}
+	raw, err = json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept = Declaration{}
+	if err := json.Unmarshal(raw, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := kept.Call("content"); !c.Answer.File || len(c.Run) != 1 {
+		t.Fatalf("file call with run did not survive storage JSON: %+v", c)
+	}
 	for _, tc := range []struct {
 		name, text, key, want string
 	}{
 		{"with select", strings.Replace(plain, "answer: { file: true, errors: [error.message] }", "answer: { file: true, select: [id] }", 1),
 			"calls.content.answer.file", "a file call has no select"},
-		{"with run", `name: files
-base: https://files.example.com
-calls:
-  content:
-    kind: read
-    run: [files/get]
-    answer: { file: true }
-`, "calls.content.answer.file", "never run"},
+		{"run with select", strings.Replace(runFile, "answer: { file: true }", "answer: { file: true, select: [id] }", 1),
+			"calls.content.answer.file", "a file call has no select"},
+		{"run on an update", strings.Replace(runFile, "kind: read", "kind: update", 1),
+			"calls.content.answer.file", "a file call is a read"},
+		{"run beside a request", strings.Replace(runFile, "run: [files/get]", "run: [files/get]\n    request: { method: GET, path: /x }", 1),
+			"calls.content.request", "a call names request or run, never both"},
+		{"run beside a build", strings.Replace(runFile, "run: [files/get]", "run: [files/get]\n    build: [files/build]", 1),
+			"calls.content.build", "a call names build or run, never both"},
 		{"on an update", strings.Replace(plain, "kind: read", "kind: update", 1),
 			"calls.content.answer.file", "a file call is a read"},
 		{"body beside build", strings.Replace(built, `path: "/files/{id}/content" }`, `path: "/files/{id}/content", body: { text: value } }`, 1),
@@ -823,6 +874,8 @@ func TestParseRefuses(t *testing.T) {
 			"calls.note.request.body", "{s} is a secret-file: it stands as a value of the body's mapping"},
 		{"a pattern on a file", with(`text: { type: string, max: 2000 }`, `text: { type: file, pattern: "^[a-z]+$" }`),
 			"calls.note.params.text.pattern", "is for a parameter of type string, and this one is file"},
+		{"json on a string", with(`text: { type: string, max: 2000 }`, `text: { type: string, max: 2000, json: true }`),
+			"calls.note.params.text.json", "is for a parameter of type file, and this one is string"},
 		{"a bound on a number", with(`text: { type: string, max: 2000 }`, `text: { type: int, max: 2000 }`),
 			"calls.note.params.text.max", "is for a parameter of type string, file or secret-file, and this one is int"},
 		{"a secret-file in a path", with(`params: { id: { type: string, pattern: "^[0-9]{1,12}$" } }`, `params: { id: { type: secret-file } }`),
@@ -908,12 +961,12 @@ func TestParseRefuses(t *testing.T) {
 		{"no calls", "name: x\nbase: https://x.example.com\n", "calls", "missing"},
 		{"a need with no program", crm + "needs:\n  - { env: GWS_BIN, install: [install-gws] }\n",
 			"needs.0.program", "missing: the program the source needs"},
-		{"a need with no install", crm + "needs:\n  - { program: gws }\n",
-			"needs.0.install", "missing: the install that gets the program"},
 		{"a need whose env is no variable name", crm + "needs:\n  - { program: gws, env: \"not a name\", install: [install-gws] }\n",
 			"needs.0.env", "is no name of a variable"},
 		{"a need named twice", crm + "needs:\n  - { program: gws, install: [install-gws] }\n  - { program: gws, install: [other] }\n",
 			"needs.1", "program gws is named twice"},
+		{"a need with no install named twice", crm + "needs:\n  - { program: jq }\n  - { program: jq }\n",
+			"needs.1", "program jq is named twice"},
 		{"needs that is no list", crm + "needs: gws\n",
 			"needs", "want a list of the programs"},
 		{"a need with an empty install", crm + "needs:\n  - { program: gws, install: [] }\n",
@@ -922,6 +975,22 @@ func TestParseRefuses(t *testing.T) {
 			"needs.0.program", "one word, on one line"},
 		{"a need whose program is a path", crm + "needs:\n  - { program: /usr/bin/gws, install: [install-gws] }\n",
 			"needs.0.program", "name the program on PATH"},
+		{"a need whose any names a bare program", crm + "needs:\n  - { program: gws, any: [gws] }\n",
+			"needs.0.any", `"gws" must be an absolute path or one under ~/`},
+		{"a need whose any names a relative path", crm + "needs:\n  - { program: gws, any: [.local/bin/gws] }\n",
+			"needs.0.any", `".local/bin/gws" must be an absolute path or one under ~/`},
+		{"a need whose any names another user's home", crm + "needs:\n  - { program: gws, any: [\"~ada/bin/gws\"] }\n",
+			"needs.0.any", "must be an absolute path or one under ~/"},
+		{"a need whose any is no list", crm + "needs:\n  - { program: gws, any: /usr/local/bin/gws }\n",
+			"needs.0.any", "want a list of absolute paths"},
+		{"a need with an empty any", crm + "needs:\n  - { program: gws, any: [] }\n",
+			"needs.0.any", "empty: list at least one absolute path"},
+		{"a need whose any names a path twice", crm + "needs:\n  - { program: gws, any: [~/.local/bin/gws, ~/.local/bin/gws] }\n",
+			"needs.0.any", "~/.local/bin/gws is listed twice"},
+		{"a need whose any holds a line break", crm + "needs:\n  - { program: gws, any: [\"/opt/gws\\nbin\"] }\n",
+			"needs.0.any", "holds U+000A, which is not printable"},
+		{"a need whose any holds a tab", crm + "needs:\n  - { program: gws, any: [\"~/bin\\tgws\"] }\n",
+			"needs.0.any", "holds U+0009, which is not printable"},
 		{"an empty needs list", crm + "needs: []\n",
 			"needs", "no program"},
 	} {
@@ -2403,6 +2472,7 @@ func TestParseHookRefusals(t *testing.T) {
 		return "name: q\nbase: https://q.example.com\ncalls:\n  ping: { kind: read, request: { method: GET, path: /me } }\n" + body
 	}
 	hooked := func(body string) string { return src("hook:\n" + body) }
+	jwksCredentials := hooked(jwtVerify("jwks", "    jwks: https://reader:top-secret@keys.example.com/certs\n") + "  bodies: unique\n  normalize: [normalize]\n")
 	for name, tc := range map[string]struct{ text, want string }{
 		"no verify":                            {hooked("  bodies: unique\n  normalize: [normalize]\n"), "hook.verify: missing: how the core verifies a delivery"},
 		"no bodies":                            {hooked(verify + "  normalize: [normalize]\n"), "hook.bodies: missing: unique, unique-per-hook, repeat"},
@@ -2416,7 +2486,7 @@ func TestParseHookRefusals(t *testing.T) {
 		"a key listed twice":                   {hooked(verify + "  bodies: unique\n  normalize: [normalize]\n  keys: [team, team]\n"), "hook.keys: team is listed twice"},
 		"the derived speaker key":              {hooked(verify + "  bodies: unique\n  normalize: [normalize]\n  keys: [speaker]\n"), "hook.keys: speaker is derived by the yard for hearing by identity, so it is not a hook key"},
 		"an untimed that is neither":           {hooked(verify + "  bodies: unique\n  normalize: [normalize]\n  untimed: sometimes\n"), `hook.untimed: want true or false, got "sometimes"`},
-		"no scheme":                            {hooked("  verify:\n    signed: body\n    signature: { header: S-Sig, encoding: hex }\n    delivery: { header: S-Delivery }\n  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.scheme: missing: how a delivery is verified (hmac-sha256, secret)"},
+		"no scheme":                            {hooked("  verify:\n    signed: body\n    signature: { header: S-Sig, encoding: hex }\n    delivery: { header: S-Delivery }\n  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.scheme: missing: how a delivery is verified (hmac-sha256, secret, jwt)"},
 		"a scheme that is none":                {hooked("  verify:\n    scheme: sha1\n    signed: body\n    signature: { header: S-Sig, encoding: hex }\n    delivery: { header: S-Delivery }\n  bodies: unique\n  normalize: [normalize]\n"), `"sha1": want hmac-sha256, secret`},
 		"no signed":                            {hooked("  verify:\n    scheme: hmac-sha256\n    signature: { header: S-Sig, encoding: hex }\n    delivery: { header: S-Delivery }\n  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.signed: missing: what the signature covers (body)"},
 		"a signed that is none":                {hooked("  verify:\n    scheme: hmac-sha256\n    signed: headers\n    signature: { header: S-Sig, encoding: hex }\n    delivery: { header: S-Delivery }\n  bodies: unique\n  normalize: [normalize]\n"), `"headers": missing {body}`},
@@ -2481,11 +2551,43 @@ func TestParseHookRefusals(t *testing.T) {
 		"a challenge with no answer":           {hooked(verify + "  bodies: unique\n  challenge: { body: type, value: url_verification }\n  normalize: [normalize]\n"), "hook.challenge.answer: missing"},
 		"a challenge body that is no path":     {hooked(verify + "  bodies: unique\n  challenge: { body: data..type, value: url_verification, answer: challenge }\n  normalize: [normalize]\n"), `"data..type": a dot path into the body`},
 		"a challenge answer that is no path":   {hooked(verify + "  bodies: unique\n  challenge: { body: type, value: url_verification, answer: data..challenge }\n  normalize: [normalize]\n"), `"data..challenge": a dot path into the body`},
+		"a jwt with no token":                  {hooked(jwtVerify("token") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.token: missing: the header the token arrives in"},
+		"a jwt with no jwks":                   {hooked(jwtVerify("jwks") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.jwks: missing: the HTTPS address of the signer's keys"},
+		"a jwt with no issuer":                 {hooked(jwtVerify("issuer") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.issuer: missing"},
+		"a jwt with no audience":               {hooked(jwtVerify("audience") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.audience: missing"},
+		"a jwks over plain http":               {hooked(jwtVerify("jwks", "    jwks: http://keys.example.com/certs\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.jwks: the keys are fetched over HTTPS"},
+		"a jwks that is no address":            {hooked(jwtVerify("jwks", "    jwks: keys\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.jwks: the keys are fetched over HTTPS"},
+		"a jwks URL with credentials":          {jwksCredentials, "hook.verify.jwks: the keys address cannot carry credentials"},
+		"an empty issuer list":                 {hooked(jwtVerify("issuer", "    issuer: []\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.issuer: an empty list"},
+		"an issuer that is no list":            {hooked(jwtVerify("issuer", "    issuer: https://issuer.example.com\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.issuer: want a list"},
+		"an audience with an unknown":          {hooked(jwtVerify("audience", "    audience: \"{hook}\"\n") + "  bodies: unique\n  normalize: [normalize]\n"), `hook.verify.audience: "{hook}": unknown placeholder {hook}: a value names {hook_url} and {secret} alone`},
+		"an audience with a stray brace":       {hooked(jwtVerify("audience", "    audience: \"{hook_url}}\"\n") + "  bodies: unique\n  normalize: [normalize]\n"), "a brace that is no placeholder"},
+		"a claim with an unknown":              {hooked(jwtVerify("claims", "    claims: { email: \"{email}\" }\n") + "  bodies: unique\n  normalize: [normalize]\n"), `hook.verify.claims.email: "{email}": unknown placeholder {email}`},
+		"a claim that is a number":             {hooked(jwtVerify("claims", "    claims: { email_verified: 1 }\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.claims.email_verified: want text or true or false, got int 1"},
+		"a claim that is a list":               {hooked(jwtVerify("claims", "    claims: { email: [a, b] }\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.claims.email: want text or true or false, got a list"},
+		"a claim that is empty":                {hooked(jwtVerify("claims", "    claims: { email: \"\" }\n") + "  bodies: unique\n  normalize: [normalize]\n"), `hook.verify.claims.email: want a string, got ""`},
+		"a strip that is no path":              {hooked(jwtVerify("strip", "    strip: [a..b]\n") + "  bodies: unique\n  normalize: [normalize]\n"), `hook.verify.strip: "a..b": a dot path into the body`},
+		"a token header that is none":          {hooked(jwtVerify("token", "    token: { header: \"Auth orization\" }\n") + "  bodies: unique\n  normalize: [normalize]\n"), `"Auth orization" is no name of a header`},
+		"a token with no header":               {hooked(jwtVerify("token", "    token: { prefix: \"Bearer \" }\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.token.header: missing"},
+		"a jwt with signed":                    {hooked(jwtVerify("", "    signed: body\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.signed: is not for scheme jwt"},
+		"a jwt with a signature":               {hooked(jwtVerify("", "    signature: { header: S-Sig }\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.signature: is not for scheme jwt"},
+		"a jwt with an algorithm":              {hooked(jwtVerify("", "    algorithm: sha1\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.algorithm: is not for scheme jwt"},
+		"a jwt with a key":                     {hooked(jwtVerify("", "    key: { encoding: hex }\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.key: is not for scheme jwt"},
+		"a jwt with a timestamp":               {hooked(jwtVerify("", "    timestamp: { body: ts, unit: s, window: 5m }\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.timestamp: is not for scheme jwt"},
+		"a jwt that repeats with no delivery":  {hooked(jwtVerify("delivery") + "  bodies: repeat\n  normalize: [normalize]\n"), "hook.bodies: repeat: needs verify.delivery"},
+		"a jwt delivery in the token header":   {hooked(jwtVerify("delivery", "    delivery: { header: authorization }\n") + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.delivery.header: the header Authorization holding the token cannot also name the delivery id"},
+		"a jwt delivery in a stripped field":   {hooked(jwtVerify("delivery", "    delivery: { body: authorizationEventObject.systemIdToken }\n") + "  bodies: unique\n  normalize: [normalize]\n"), `hook.verify.delivery.body: the body field "authorizationEventObject.systemIdToken" is stripped`},
+		"a jwt delivery under a strip":         {hooked(jwtVerify("strip", "    strip: [chat.messagePayload]\n") + "  bodies: unique\n  normalize: [normalize]\n"), `hook.verify.delivery.body: the body field "chat.messagePayload.message.name" is stripped`},
+		"a jwt key under hmac":                 {hooked(strings.Replace(verify, "    delivery:", "    jwks: https://keys.example.com/certs\n    delivery:", 1) + "  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.jwks: is for scheme jwt"},
+		"a jwt key under secret":               {hooked("  verify:\n    scheme: secret\n    signature: { header: S-Secret }\n    strip: [token]\n  bodies: unique\n  normalize: [normalize]\n"), "hook.verify.strip: is for scheme jwt"},
 		"a challenge key it does not have":     {hooked(verify + "  bodies: unique\n  challenge: { body: type, value: url_verification, answer: challenge, echo: challenge }\n  normalize: [normalize]\n"), "hook.challenge.echo: unknown key (known here: body, value, answer)"},
 	} {
 		_, err := Parse("f", []byte(tc.text))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
+		if name == "a jwks URL with credentials" && err != nil && strings.Contains(err.Error(), "top-secret") {
+			t.Errorf("the reader exposed URL credentials: %v", err)
 		}
 	}
 	// One mistake is one line: a scheme that is none is not also told to

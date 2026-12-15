@@ -165,6 +165,11 @@ type Declared struct {
 	// sends it to. The adapter reads no source record, so whoever builds it
 	// from one says so with Hold.
 	Held string
+	// HookURL is the public address of the hook a delivery came to
+	// (hook_public_url, a slash, the hook's name), which scheme jwt fills
+	// {hook_url} with; "" where hook_public_url is unset. The receiver
+	// sets it, since the adapter reads no setting.
+	HookURL string
 }
 
 // Hold returns a, an adapter ReplierFor or one of its like built for the
@@ -184,6 +189,12 @@ func Hold[A any](a A, src *store.Source) A {
 
 func (d Declared) Verify(r *http.Request, body, secret []byte, now time.Time) (string, error) {
 	v := d.D.Hook.Verify
+	if v.Scheme == source.HookJWT {
+		if err := d.verifyJWT(r, secret, now); err != nil {
+			return "", err
+		}
+		return d.deliveryID(r, body), nil
+	}
 	if v.Scheme == source.HookSecret {
 		// The secret itself arrives in the header or at the body dot
 		// path, compared as it arrives, in constant time, as the token
@@ -520,21 +531,25 @@ func hookDel(v any, path string) {
 	}
 }
 
-// storedBody removes a body-carried secret before the receiver keeps or
-// hashes a delivery. The secret authenticates the request; it is not part
-// of the delivery the yard records. Verify has already required this to be
-// JSON with a scalar at the named path, so a decode or encode failure here
-// must fail closed rather than keep the original bytes.
+// storedBody removes a body-carried secret, or the fields scheme jwt
+// strips (a token the body repeats), before the receiver keeps or hashes a
+// delivery. They authenticate the request; they are not part of the
+// delivery the yard records. A decode or encode failure here must fail
+// closed rather than keep the original bytes: with scheme secret Verify has
+// already required JSON, and with jwt a body that is no JSON would reach
+// normalize as text, token and all.
 func (d Declared) storedBody(body []byte) ([]byte, error) {
-	v := d.D.Hook.Verify
-	if v.Scheme != source.HookSecret || v.Signature.Body == "" {
+	paths := d.strips()
+	if len(paths) == 0 {
 		return body, nil
 	}
 	parsed, err := hookJSON(body)
 	if err != nil {
 		return nil, fmt.Errorf("could not read the verified body")
 	}
-	hookDel(parsed, v.Signature.Body)
+	for _, p := range paths {
+		hookDel(parsed, p)
+	}
 	clean, err := json.Marshal(parsed)
 	if err != nil {
 		return nil, fmt.Errorf("could not remove the body secret")
@@ -611,15 +626,16 @@ func (d Declared) Normalize(h http.Header, body []byte) (*Envelope, error) {
 		v = string(body)
 	}
 	// With scheme secret the header verify names holds the hook's secret
-	// itself, and the secret reaches no command: the command is handed
-	// the other headers. A secret in the body is stripped the same way:
-	// the named field is deleted from the parsed body first.
-	if hv := d.D.Hook.Verify; hv.Scheme == source.HookSecret {
+	// itself, and with jwt the token, and neither reaches a command: the
+	// command is handed the other headers. A secret in the body, and the
+	// fields jwt strips, are taken out the same way: deleted from the
+	// parsed body first.
+	if header := d.withheld(); header != "" {
 		h = h.Clone()
-		h.Del(hv.Signature.Header)
-		if hv.Signature.Body != "" {
-			hookDel(v, hv.Signature.Body)
-		}
+		h.Del(header)
+	}
+	for _, p := range d.strips() {
+		hookDel(v, p)
 	}
 	in := map[string]any{"headers": map[string][]string(h), "body": v}
 	cmd := source.Command{Key: "hook.normalize", Argv: d.D.Hook.Normalize}

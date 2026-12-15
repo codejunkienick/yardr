@@ -32,6 +32,7 @@ func TestPackApplySlackCarriesDeclarationAndScripts(t *testing.T) {
 		"  command thread.reply: slack/thread, sha256 ",
 		"  command thread.posted: slack/thread, sha256 ",
 		"  command thread.read: slack/thread, sha256 ",
+		"  command thread.file: slack/thread, sha256 ",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("pack check lacks %q:\n%s", want, out)
@@ -71,7 +72,7 @@ func TestPackApplySlackCarriesDeclarationAndScripts(t *testing.T) {
 		len(d.Hook.Keys) != 4 || d.Hook.Keys[0] != "channel" || d.Hook.Keys[3] != "room" {
 		t.Errorf("the stored source hears nothing as the pack says: %+v", d.Hook)
 	}
-	if d.Thread == nil || len(d.Thread.Reply) == 0 || len(d.Thread.Posted) == 0 || len(d.Thread.Read) == 0 {
+	if d.Thread == nil || len(d.Thread.Reply) == 0 || len(d.Thread.Posted) == 0 || len(d.Thread.Read) == 0 || len(d.Thread.File) == 0 {
 		t.Errorf("the stored source answers nowhere: %+v", d.Thread)
 	}
 	if d.Notify != nil {

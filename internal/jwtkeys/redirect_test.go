@@ -1,4 +1,4 @@
-package web
+package jwtkeys
 
 import (
 	"net/http"
@@ -8,11 +8,12 @@ import (
 )
 
 // The JWKS redirect rule lets plain http through to the loopback, for
-// tests, and to the hosted router, whose keys the web_jwt_jwks setting
-// lets come over http; any other http target is refused, and an https
-// fetch is never downgraded, to the router either.
-func TestCheckJWKSRedirect(t *testing.T) {
+// tests, and to the hosts the Set names, as the web view names the hosted
+// router; any other http target is refused, and an https fetch is never
+// downgraded, to a named host either.
+func TestCheckRedirect(t *testing.T) {
 	t.Parallel()
+	set := &Set{PlainHosts: []string{"router"}}
 	for _, c := range []struct {
 		name string
 		to   string
@@ -38,11 +39,15 @@ func TestCheckJWKSRedirect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = checkJWKSRedirect(&http.Request{URL: to}, []*http.Request{{URL: via}})
+		err = set.checkRedirect(&http.Request{URL: to}, []*http.Request{{URL: via}})
 		if c.want == "" && err != nil {
 			t.Errorf("%s: refused: %v", c.name, err)
 		} else if c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%s: = %v, want a refusal naming %q", c.name, err, c.want)
 		}
+	}
+	router := &http.Request{URL: &url.URL{Scheme: "http", Host: "router:8080"}}
+	if err := (&Set{}).checkRedirect(router, []*http.Request{router}); err == nil {
+		t.Error("a Set that names no plain host followed a redirect to one")
 	}
 }

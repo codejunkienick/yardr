@@ -94,7 +94,8 @@ func (u TimerUnless) String() string {
 
 // NewTimer is a timer as it is asked for.
 type NewTimer struct {
-	To     string `json:"to"` // "" is the setter
+	ID     string `json:"id,omitempty"` // a live timer the actor set, changed keeping what is left out; "" adds one
+	To     string `json:"to"`           // "" is the setter
 	Reason string `json:"reason"`
 	// Due is when a one-shot fires. A recurring timer has Every instead,
 	// first fires one period from now, and runs For (0: DefaultTimerFor).
@@ -160,7 +161,6 @@ func timerLimits(tx *bolt.Tx) (limit int, minEvery time.Duration) {
 			limit = n
 		}
 	}
-	v = ""
 	if ok, _ := get(tx, bSettings, TimerMinEverySetting, &v); ok {
 		if d, err := ParseSpan(v); err == nil {
 			minEvery = d
@@ -176,8 +176,8 @@ func timerLimits(tx *bolt.Tx) (limit int, minEvery time.Duration) {
 // pane the timer is the pane's actor's (paneAuthor), whatever actor says;
 // from anywhere else, as given.
 func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer, error) {
-	reason := strings.TrimSpace(nt.Reason)
-	if reason == "" {
+	reason, id := strings.TrimSpace(nt.Reason), nt.ID
+	if reason == "" && id == "" {
 		return nil, errors.New("timer: a reason is required: it is what the receiver reads")
 	}
 	if len(reason) > MaxTimerReason {
@@ -187,7 +187,7 @@ func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer
 		return nil, errors.New("timer: --unless stage=<stage> needs its bead: bead=<id>,stage=<stage>")
 	}
 	t := &Timer{Reason: reason}
-	if nt.UnlessBead != "" {
+	if nt.UnlessBead != "" && id == "" {
 		// Outside the write: a stage's place in the flow may need the
 		// depot's repository read.
 		st, err := s.unlessState(ctx, TimerUnless{Bead: nt.UnlessBead, Stage: nt.UnlessStage}, true)
@@ -208,6 +208,17 @@ func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer
 			return err
 		}
 		actor = resolved
+		old := new(Timer)
+		if id != "" {
+			if ok, err := get(w.Tx, bTimers, id, old); err != nil {
+				return err
+			} else if !ok {
+				return fmt.Errorf("timer %s: %w", id, ErrNotFound)
+			} else if old.By != actor {
+				return fmt.Errorf("timer %s: %s set it, and only they change it", id, old.By)
+			}
+			nt.To, t.Unless, t.Fired, t.Reason = old.To, old.Unless, old.Fired, or(t.Reason, old.Reason)
+		}
 		t.By, t.To = actor, or(nt.To, actor)
 		byCrew := w.Bucket(bCrew).Get([]byte(actor)) != nil
 		byUser := w.Bucket(bUsers).Get([]byte(actor)) != nil
@@ -238,7 +249,9 @@ func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer
 				return fmt.Errorf("timer: --every %s is shorter than the yard allows (%s %s)", Span(nt.Every), TimerMinEverySetting, Span(minEvery))
 			}
 			runs := nt.For
-			if runs == 0 {
+			if runs == 0 && old.Ends != nil {
+				runs = old.Ends.Sub(old.SetAt) // a changed timer runs as long as it was set to
+			} else if runs == 0 {
 				runs = DefaultTimerFor
 			}
 			if runs < 0 || runs > MaxTimerAhead {
@@ -252,6 +265,8 @@ func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer
 			t.Every, t.Ends, t.Due = Span(nt.Every), &ends, t.SetAt.Add(nt.Every)
 		case nt.For != 0:
 			return errors.New("timer: --for is how long a recurring timer runs: it needs --every")
+		case nt.Due.IsZero() && id != "":
+			t.Due, t.Every, t.Ends, t.SetAt = old.Due, old.Every, old.Ends, old.SetAt
 		case nt.Due.IsZero():
 			return errors.New("timer: say when: --in <duration>, --at <time> or --every <duration>")
 		case !nt.Due.After(t.SetAt):
@@ -264,7 +279,7 @@ func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer
 		}
 		live := 0
 		if err := each(w.Tx, bTimers, "", func(_ []byte, o *Timer) error {
-			if o.By == actor {
+			if o.By == actor && o.ID != id {
 				live++
 			}
 			return nil
@@ -275,11 +290,13 @@ func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer
 			return fmt.Errorf("timer: %s has %d live timers, the most the yard allows one setter (%s): "+
 				"remove one first (yardr timer list, yardr timer rm <id>)", actor, live, TimerLimitSetting)
 		}
-		n, err := w.Bucket(bTimers).NextSequence()
-		if err != nil {
-			return err
+		if t.ID = id; id == "" {
+			n, err := w.Bucket(bTimers).NextSequence()
+			if err != nil {
+				return err
+			}
+			t.ID = fmt.Sprintf("t%d", n)
 		}
-		t.ID = fmt.Sprintf("t%d", n)
 		if err := put(w.Tx, bTimers, t.ID, t); err != nil {
 			return err
 		}
@@ -325,12 +342,9 @@ func (s *Store) Timers(ctx context.Context, name string) ([]Timer, error) {
 // one told, or the operator by --actor alone, and timer_removed names the
 // pane's actor, not the one typed.
 func (s *Store) RemoveTimer(ctx context.Context, id, actor string) (*Timer, error) {
-	t := new(Timer)
-	err := s.write(func(w *wtx) error {
-		var (
-			resolved string
-			err      error
-		)
+	var t *Timer
+	err := s.write(func(w *wtx) (err error) {
+		var resolved string
 		if t, resolved, err = w.timerForRemoval(ctx, id, actor); err != nil {
 			return err
 		}
@@ -343,12 +357,6 @@ func (s *Store) RemoveTimer(ctx context.Context, id, actor string) (*Timer, erro
 		return nil, err
 	}
 	return t, nil
-}
-
-// timerRemoveDoes is what removing the timer id set by By for To is
-// refused as: the operator's, unless By or To removes it.
-func timerRemoveDoes(id string, t *Timer) string {
-	return fmt.Sprintf("remove the timer %s, which %s set for %s", id, t.By, t.To)
 }
 
 // timerForRemoval is the permission and existence check RemoveTimer uses:
@@ -369,7 +377,7 @@ func (w *wtx) timerForRemoval(ctx context.Context, id, actor string) (*Timer, st
 		return nil, "", fmt.Errorf("timer %s: %w", id, ErrNotFound)
 	}
 	if t.By != actor && t.To != actor {
-		if err := w.may(ctx, actor, ActRemoveTimer, Object{Kind: KindTimer, Name: id, Does: timerRemoveDoes(id, t)}); err != nil {
+		if err := w.may(ctx, actor, ActRemoveTimer, Object{Kind: KindTimer, Name: id, Does: fmt.Sprintf("remove the timer %s, which %s set for %s", id, t.By, t.To)}); err != nil {
 			return nil, "", err
 		}
 	}
@@ -412,7 +420,9 @@ func (s *Store) unlessState(ctx context.Context, u TimerUnless, checkStage bool)
 	// bead's own stage to go by: the timer fires rather than be lost.
 	if m, err := s.FlowMap(ctx, b.ID); err == nil && m != nil {
 		at, want := -1, -1
+		var names []string
 		for i, fs := range m.Stages {
+			names = append(names, fs.Name)
 			if fs.Name == u.Stage {
 				want = i
 			}
@@ -421,22 +431,15 @@ func (s *Store) unlessState(ctx context.Context, u TimerUnless, checkStage bool)
 			}
 		}
 		if want < 0 && checkStage {
-			names := make([]string, len(m.Stages))
-			for i, fs := range m.Stages {
-				names[i] = fs.Name
-			}
 			return st, fmt.Errorf("stage %q is not in %s's flow %s (%s)", u.Stage, b.ID, m.Name, strings.Join(names, ", "))
 		}
 		entered = entered || (want >= 0 && at > want) ||
 			slices.ContainsFunc(m.Path, func(p PathStep) bool { return p.Stage == u.Stage })
 	}
-	if entered {
-		st.met = true
-		if b.Stage == u.Stage {
-			st.stands = fmt.Sprintf("%s is in %s", b.ID, b.Stage)
-		} else {
-			st.stands = fmt.Sprintf("%s has been in %s and is in %s", b.ID, u.Stage, b.Stage)
-		}
+	if st.met = entered; entered && b.Stage == u.Stage {
+		st.stands = fmt.Sprintf("%s is in %s", b.ID, b.Stage)
+	} else if entered {
+		st.stands = fmt.Sprintf("%s has been in %s and is in %s", b.ID, u.Stage, b.Stage)
 	}
 	return st, nil
 }
@@ -471,11 +474,8 @@ func (s *Store) FireTimers(ctx context.Context, at time.Time) (*TimerPass, error
 		step := timerStep{t: t}
 		if t.Unless != nil {
 			// A bead that cannot be read holds up no other timer: this
-			// one fires when due, saying nothing of the bead.
-			st, err := s.unlessState(ctx, *t.Unless, false)
-			if err != nil {
-				st = unlessState{}
-			}
+			// one fires when due, saying nothing of the bead (st is zero).
+			st, _ := s.unlessState(ctx, *t.Unless, false)
 			step.stands = st.stands
 			if st.met {
 				step.drop = st.stands
@@ -630,9 +630,8 @@ func timerText(t Timer, stands string, late time.Duration, last bool) string {
 // timerOf is the id of the timer a mail came from, "" for mail someone
 // wrote.
 func timerOf(e Event) string {
-	id, _ := e.Data["timer"].(string)
-	if e.Kind != "mail" {
-		return ""
+	if id, _ := e.Data["timer"].(string); e.Kind == "mail" {
+		return id
 	}
-	return id
+	return ""
 }

@@ -39,8 +39,9 @@ func TestAuthTimeOf(t *testing.T) {
 }
 
 // A session is fresh while the window has not run out on its authentication
-// time and the challenge came before it, and never where nothing is set to
-// be fresh against: no time, no window, no challenge.
+// time and the time is no earlier than the second the challenge was raised in
+// (a gateway writes whole seconds, a challenge has a fraction), and never
+// where nothing is set to be fresh against: no time, no window, no challenge.
 func TestFreshAt(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)
@@ -48,6 +49,12 @@ func TestFreshAt(t *testing.T) {
 	// A challenge long ago, so that a row is about the window unless it
 	// moves the challenge.
 	long := now.Add(-time.Hour)
+	// A challenge raised 700 ms into a second, which a gateway that writes
+	// whole seconds answers with that second's start. The second is
+	// mid-minute and the fraction is over a half, so a comparison at the
+	// minute, or one that rounds, fails a row.
+	second := now.Add(-90 * time.Second)
+	raised := second.Add(700 * time.Millisecond)
 	for _, c := range []struct {
 		name   string
 		auth   time.Time
@@ -62,7 +69,10 @@ func TestFreshAt(t *testing.T) {
 		{"no authentication time", time.Time{}, window, long, false},
 		{"after the challenge", now.Add(-time.Minute), window, now.Add(-2 * time.Minute), true},
 		{"a moment after the challenge", now.Add(-2*time.Minute + time.Nanosecond), window, now.Add(-2 * time.Minute), true},
-		{"at the challenge", now.Add(-2 * time.Minute), window, now.Add(-2 * time.Minute), false},
+		{"at the challenge", now.Add(-2 * time.Minute), window, now.Add(-2 * time.Minute), true},
+		{"in the challenge's second", second, window, raised, true},
+		{"a moment before the challenge's second", second.Add(-time.Nanosecond), window, raised, false},
+		{"the second before the challenge's", second.Add(-time.Second), window, raised, false},
 		{"before the challenge", now.Add(-3 * time.Minute), window, now.Add(-time.Minute), false},
 		{"no challenge", now, window, time.Time{}, false},
 		{"no window", now, 0, long, false},

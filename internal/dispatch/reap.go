@@ -255,7 +255,7 @@ func (d *Dispatcher) reap(ctx context.Context, groups map[string]store.Group) (m
 							continue
 						}
 					}
-					d.promptEvents(ctx, s.Bead, map[string]any{"session": s.ID}, s.Handle, p, pass)
+					d.promptEvents(ctx, r, s.Bead, map[string]any{"session": s.ID}, s.Handle, p, pass)
 					if pass.handle != nil {
 						s.Handle = pass.handle
 					}

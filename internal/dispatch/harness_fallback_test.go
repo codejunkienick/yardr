@@ -350,6 +350,7 @@ func TestCrewMemberStartingWhileItsModelsWindowIsUsedUpStartsOnItsFallback(t *te
 		s, f, d := crewSetup(t, store.CrewMember{Config: cfg})
 		ctx := context.Background()
 		p := newStandIn(t, s)
+		dispatch.MarkLimitsWarmed(d) // the cache holds only what this test puts in it
 		if _, err := s.AddUser(ctx, "jo", "me"); err != nil {
 			t.Fatal(err)
 		}
@@ -427,6 +428,7 @@ func TestCrewMemberStartingWhileItsModelsWindowIsUsedUpStartsOnItsFallback(t *te
 		s, f, d := crewSetup(t, store.CrewMember{Config: cfg})
 		ctx := context.Background()
 		p := newStandIn(t, s)
+		dispatch.MarkLimitsWarmed(d) // the cache holds only what this test puts in it
 		if _, err := s.AddUser(ctx, "jo", "me"); err != nil {
 			t.Fatal(err)
 		}

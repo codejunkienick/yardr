@@ -175,6 +175,8 @@ func PeerRefusal(peer, kind, reason string) string {
 		return "the question was taken back there"
 	case RefusedAskAnswered:
 		return "the question was answered there"
+	case RefusedOptionEnded:
+		return "the option picked was good until a time that had passed when the pick arrived"
 	case RefusedNotFile:
 		return "it does not read the file, or its bytes are not what it was named by"
 	case RefusedNoIntake:

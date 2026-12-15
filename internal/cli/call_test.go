@@ -157,7 +157,7 @@ func TestCall(t *testing.T) {
 		t.Fatalf("crew show = %q, %v", out, err)
 	}
 	if out, err = run(t, yardmaster.primeCmd(), "--crew", "yardmaster"); err != nil || !strings.Contains(out, "## Sources") ||
-		!strings.Contains(out, "- `yardr call crm customer id=<string>`: Look a customer up by id") || strings.Contains(out, "crm gone") {
+		!strings.Contains(out, "- crm: customer\n") || strings.Contains(out, "Look a customer up by id") || strings.Contains(out, "crm gone") {
 		t.Fatalf("prime --crew = %q, %v", out, err)
 	}
 
@@ -499,7 +499,7 @@ func TestCallUpdate(t *testing.T) {
 	yardmaster := appOn(st)
 	yardmaster.actor = "yardmaster"
 	if out, err = run(t, yardmaster.primeCmd(), "--crew", "yardmaster"); err != nil ||
-		!strings.Contains(out, "- `yardr call crm note id=<string> text=<string>` (update): Add a note to a customer") {
+		!strings.Contains(out, "- crm: note (update)\n") || strings.Contains(out, "Add a note to a customer") {
 		t.Fatalf("prime --crew = %q, %v", out, err)
 	}
 	if out, err = run(t, yardmaster.callCmd(), "--list"); err != nil || !strings.Contains(out, "  yardr call crm note id=<string> text=<string>   (update)   Add a note to a customer\n") {

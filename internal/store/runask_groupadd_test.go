@@ -153,6 +153,29 @@ func TestRunAskGroupAddExecApproves(t *testing.T) {
 	if t2, err := y.GetGroup(y.ctx, "typed"); err != nil || t2.Runner != g.Runner || t2.Limit != g.Limit || !reflect.DeepEqual(t2.Config, g.Config) {
 		t.Errorf("typed = %+v, %v; approved = %+v", t2, err, g)
 	}
+	// A cmd of more than one word rides beside the command (--run-cmd), and
+	// the card shows it and pastes it whole.
+	multi := groupAddAsk("", "group", "add", "multi", "--runner", "exec")
+	multi.Run.Cmd = "VAR_A=1 /srv/bin/post-runner --all"
+	seq = y.ask(t, multi, "yardmaster")
+	r = y.asked(t, seq)
+	if want := "yardr group add multi --runner exec --set 'cmd=VAR_A=1 /srv/bin/post-runner --all'"; r.Ask.Run.Command() != want {
+		t.Errorf("command = %q, want %q", r.Ask.Run.Command(), want)
+	}
+	if !strings.Contains(strings.Join(r.Ask.Run.Does, "\n"), `runs sh -c with "VAR_A=1 /srv/bin/post-runner --all"`) {
+		t.Errorf("card = %q", r.Ask.Run.Does)
+	}
+	if _, err := y.ApproveAsk(y.ctx, y.bead, seq, "mckean", true, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := y.GetGroup(y.ctx, "multi"); err != nil || g.Config["cmd"] != multi.Run.Cmd {
+		t.Errorf("group = %+v, %v; want the cmd carried", g, err)
+	}
+	twice := groupAddAsk("", "group", "add", "twice", "--runner", "exec", "--set", "cmd=/srv/bin/post")
+	twice.Run.Cmd = "a b"
+	if _, err := y.AddAsk(y.ctx, y.bead, twice, "yardmaster"); err == nil || !strings.Contains(err.Error(), "gives cmd twice") {
+		t.Errorf("cmd twice = %v", err)
+	}
 }
 
 // A herdr group's card shows the prompt text the ask carries whole, its

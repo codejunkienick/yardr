@@ -57,7 +57,7 @@ func (h *Herdr) Model(ctx context.Context, handle map[string]any, startedAt time
 	if kind.Model == nil {
 		return "", nil
 	}
-	return firstModel(kind.Model.Pattern(h.agentHome(kind), id), kind.Model.ModelIn)
+	return firstModel(kind.Model.Pattern(h.agentHome(kind, handle), id), kind.Model.ModelIn)
 }
 
 // SessionID is the session id of the agent handle names, by which its own
@@ -117,8 +117,7 @@ func (h *Herdr) matchSession(kind store.Harness, handle map[string]any, startedA
 		name, _ := handle[harnessKind].(string)
 		kind, _ = agents.Lookup(name)
 	}
-	worktree, _ := handle["worktree"].(string)
-	id, _, err := h.matchWorkspace(kind, worktree, startedAt, preStart)
+	id, _, err := h.matchWorkspace(kind, handle, startedAt, preStart)
 	return kind, id, err
 }
 
@@ -130,11 +129,12 @@ func (h *Herdr) matchSession(kind store.Harness, handle map[string]any, startedA
 // ambiguous match is never the earliest of them, so no model or count is
 // read from a retry or a manual run. A kind that declares no workspace, or
 // no worktree, matches nothing.
-func (h *Herdr) matchWorkspace(kind store.Harness, worktree string, startedAt time.Time, preStart time.Duration) (id string, ambiguous bool, err error) {
+func (h *Herdr) matchWorkspace(kind store.Harness, handle map[string]any, startedAt time.Time, preStart time.Duration) (id string, ambiguous bool, err error) {
+	worktree, _ := handle["worktree"].(string)
 	if kind.Model == nil || kind.Model.Workspace == nil || worktree == "" {
 		return "", false, nil
 	}
-	dir := h.agentHome(kind)
+	dir := h.agentHome(kind, handle)
 	files, err := filepath.Glob(kind.Model.Pattern(dir, "*"))
 	if err != nil {
 		return "", false, err
@@ -233,7 +233,7 @@ func (h *Herdr) sessionKind(ctx context.Context, handle map[string]any) (store.H
 	kind, _ := agents.Lookup(info.Agent.Kind)
 	id := info.Agent.Session.Value
 	if info.Agent.Session.Kind == "path" && kind.Model != nil {
-		id, _ = kind.Model.SessionIn(h.agentHome(kind), id)
+		id, _ = kind.Model.SessionIn(h.agentHome(kind, handle), id)
 	}
 	if plainSessionID(id) {
 		return kind, id, nil
@@ -248,10 +248,29 @@ func plainSessionID(id string) bool {
 	return id != "" && !strings.ContainsAny(id, `/\*?[`)
 }
 
-// agentHome is the own directory of an agent of kind, whose file names a
-// model source: set (tests), else the one the agent's environment variable
-// names, else its directory in the user's home.
-func (h *Herdr) agentHome(kind store.Harness) string {
+// recordAgentHome keeps the pane's explicit harness storage directory because
+// the session can outlive the configuration that selected it.
+func (h *Herdr) recordAgentHome(handle map[string]any, kind, who string, env map[string]string) {
+	harness, ok := agents.Lookup(kind)
+	if !ok || harness.Model == nil || harness.Model.HomeEnv == "" {
+		return
+	}
+	key := harness.Model.HomeEnv
+	if value, set := env[key]; set {
+		if home := cleanPaneHome(value); home != "" {
+			handle[agentHomeKey] = home
+		} else if h.Log != nil {
+			h.Log.Warn("agent home refused", "for", who, "key", key)
+		}
+	}
+}
+
+// agentHome reads the recorded harness directory, with the daemon's lookup
+// for handles that predate it or whose pane inherited its environment.
+func (h *Herdr) agentHome(kind store.Harness, handle map[string]any) string {
+	if home := cleanPaneHome(str(handle, agentHomeKey, "")); home != "" {
+		return home
+	}
 	return h.harnessHome(kind.Kind, kind.Model.Home, kind.Model.HomeEnv)
 }
 

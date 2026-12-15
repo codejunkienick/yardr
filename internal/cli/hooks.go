@@ -208,15 +208,19 @@ tells of its broken webhook as a hook_quiet event instead
 (docs/subscriptions.md).
 
 LAST REFUSED is the time and the reason of the hook's last hook_rejected
-event: unauthorized (no signature, a wrong one, or a timestamp too old),
-bad_request, no_delivery (no delivery id, where the source needs one),
-too_large, blocked (the secret file), secret (it is empty). A
+event: unauthorized (no signature, a wrong one, or a timestamp too old;
+for a signed token, the claim that failed and the audience the token
+named), unavailable (no keys to check a token against, or hook_public_url
+unset for a JWT hook), bad_request,
+no_delivery (no delivery id, where the source needs one), too_large,
+blocked (the secret file), secret (it is empty). A
 hook that was last refused after it last accepted is not reached by its
 source as it is set up; one with neither time has been sent nothing the
 server saw. Refusals are logged at most once per hook and reason in ten
 minutes, with a count, so the time can trail the last refusal by that long.
 yardr events shows them as hook_rejected, also those sent to a name that is
-no hook's (unknown_hook). See docs/subscriptions.md.`,
+no hook's (unknown_hook). For a declared source, VERIFY says how its hook
+checks a delivery, in one line after the table. See docs/subscriptions.md.`,
 		RunE: func(c *cobra.Command, _ []string) error {
 			st, err := a.store(c.Context())
 			if err != nil {
@@ -226,6 +230,16 @@ no hook's (unknown_hook). See docs/subscriptions.md.`,
 			if err != nil {
 				return err
 			}
+			sources, err := st.Sources(c.Context())
+			if err != nil {
+				return err
+			}
+			verify := make(map[string]string, len(sources))
+			for _, src := range sources {
+				if d, err := src.Declaration(); err == nil && d.Hook != nil {
+					verify[src.Name] = strings.TrimPrefix(verifyLine(d), "hook.verify: ")
+				}
+			}
 			now := hookNow()
 			quiet, err := store.QuietGaps(c.Context(), st, hs, now)
 			if err != nil {
@@ -233,7 +247,7 @@ no hook's (unknown_hook). See docs/subscriptions.md.`,
 			}
 			out := make([]hookRow, 0, len(hs))
 			for _, h := range hs {
-				one := hookRow{Hook: h}
+				one := hookRow{Hook: h, Verify: verify[h.Source]}
 				if gap, ok := quiet[h.Name]; ok {
 					one.Quiet = &hookQuietJSON{Silent: span(now.Sub(*h.Accepted)), Gap: span(gap)}
 				}
@@ -263,6 +277,11 @@ no hook's (unknown_hook). See docs/subscriptions.md.`,
 					rows = append(rows, []string{h.Name, h.Source, "/hooks/" + h.Name, h.SecretFile, state, accepted, refused, moves})
 				}
 				table(w, "NAME\tSOURCE\tPATH\tSECRET FILE\tSTATE\tLAST ACCEPTED\tLAST REFUSED\tMOVES ISSUES", rows)
+				for _, h := range out {
+					if h.Verify != "" {
+						fmt.Fprintf(w, "VERIFY %s: %s\n", h.Name, h.Verify)
+					}
+				}
 			})
 		},
 	}
@@ -727,6 +746,9 @@ func variableWins(l hooks.Listener) string {
 // a knob added to hook.verify is named in both.
 func verifyLine(d *source.Declaration) string {
 	v := d.Hook.Verify
+	if v.JWT != nil {
+		return "hook.verify: " + v.JWT.Says()
+	}
 	if v.Scheme == source.HookSecret {
 		// Nothing is signed: the header or the body holds the secret
 		// itself. A dot path is quoted, as a signed template is: it may

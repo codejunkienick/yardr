@@ -43,7 +43,7 @@ func (a *app) serverCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(c.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			return server.Run(ctx, cfg, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+			return server.Run(ctx, cfg, slog.New(slog.NewTextHandler(os.Stderr, nil)), keptPages())
 		},
 	}, &cobra.Command{
 		Use: "start", Short: "Start the server in the background if it is not running", Args: cobra.NoArgs,

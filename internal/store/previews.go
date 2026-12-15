@@ -40,9 +40,9 @@ const (
 )
 
 // PreviewKindWatch is the kind of a watch: the files of a bead's worktree
-// served read-only by the supervisor itself (previewwatch.go). A preview of
-// no kind is an app, the only kind there was: a program the supervisor runs.
-const PreviewKindWatch = "watch"
+// served read-only by the supervisor itself (previewwatch.go), which serves a
+// kept page's too (PreviewKindPage). No kind is an app: a program it runs.
+const PreviewKindWatch, PreviewKindPage = "watch", "page"
 
 // Preview settings and bounds.
 const (
@@ -54,7 +54,7 @@ const (
 	// PreviewAgeLimit stops a preview however often it is used.
 	PreviewAgeLimit = 7 * 24 * time.Hour
 	// PreviewLimit is how many app previews one yard may hold at once; a
-	// watch runs nothing and takes none of the places.
+	// watch and a page run nothing and take none of the places.
 	PreviewLimit = 3
 	// PreviewRunningLimit is how many may run at once.
 	PreviewRunningLimit = 2
@@ -140,11 +140,11 @@ type Preview struct {
 	Commit string `json:"commit,omitempty"`
 	Dirty  bool   `json:"dirty,omitempty"`
 
-	// Kind is PreviewKindWatch for a watch and empty for an app. A watch
-	// has no command, port or approval: Dir is the directory it serves.
+	// Kind is empty for an app. A watch and a page have no command, port or
+	// approval, and only a watch has a Dir: the directory it serves.
 	Kind string `json:"kind,omitempty"`
-	// Bead and Stage are a watch's: the bead whose worktree it serves, and
-	// the stage that bead was in when the watch began. Through is the stage
+	// Bead is the bead whose worktree a watch serves, or a page row's page.
+	// Stage is the bead's when a watch began. Through is the stage
 	// a watch started with --through lives past its start into: the watch
 	// ends when the bead is in neither. Without it the watch ends when the
 	// bead is no longer in the stage it began in.
@@ -260,7 +260,7 @@ func (s *Store) ProposePreview(ctx context.Context, np NewPreview, actor string)
 		}
 		live := 0
 		if err := each(w.Tx, bPreviews, "", func(_ []byte, p *Preview) error {
-			if p.Kind != PreviewKindWatch {
+			if p.Kind == "" {
 				live++
 			}
 			return nil
@@ -542,6 +542,9 @@ func (s *Store) PreviewStop(ctx context.Context, app, actor string) (*Preview, e
 		}
 		if err := w.may(ctx, actor, ActStopPreview, Object{Kind: KindPreview, Name: app, Whose: p.Proposer}); err != nil {
 			return err
+		}
+		if p.Kind == PreviewKindPage {
+			return fmt.Errorf("preview %s is the address of kept page %s and is not stopped: it goes when the page is erased (yardr page delete %s)", app, p.Bead, p.Bead)
 		}
 		if p.State == PreviewPending {
 			return fmt.Errorf("preview %s is pending and has not started; forget it to remove it (yardr preview forget %s)", app, app)

@@ -1,12 +1,14 @@
 // The depot add row of the run-ask list: a first depot for an operator
-// with no terminal, cloned from a repository on approval. Adding a depot
-// is the operator's (PutDepot, ActAddDepot), and this row proposes it:
-// the card names the depot, the fetch and the test command it will hold,
-// and the yard's server clones into DepotsDir after approval, since a
-// clone is no store write (carry.go). Only a git depot is added this way:
-// a directory depot names a path on this machine, which the yard cannot
-// see from a card, so it stays typed in a terminal, as do removing a
-// depot, re-cloning one and moving one.
+// with no terminal, cloned from a repository on approval or made as an
+// empty directory. Adding a depot is the operator's (PutDepot,
+// ActAddDepot), and this row proposes it: the card names the depot, the
+// fetch and the test command it will hold, and the yard's server clones
+// into DepotsDir after approval, since a clone is no store write
+// (carry.go). A dir depot has no fetch: the server makes its empty
+// directory in DepotsDir the same way. A card names no path, which the
+// yard cannot see from it, so a directory that stands elsewhere stays
+// typed in a terminal, as do removing a depot, re-cloning one and moving
+// one.
 //
 // The row is registered here, beside its functions, and not in runList's
 // literal: runask.go stands at the file-size ceiling the test gate holds
@@ -25,7 +27,7 @@ import (
 // depotAddUse is how a refusal names the depot add a run ask takes. The
 // test command rides beside argv, in the ask's --run-test, as a depot
 // test's does, since it needs the characters --run quotes nothing of.
-const depotAddUse = "yardr depot add <name> --clone <url> [--kind git] [--base <branch>]"
+const depotAddUse = "yardr depot add <name> --clone <url> [--kind git] [--base <branch>] | yardr depot add <name> --kind dir"
 
 // depotAddDescription is the help line of depot add that the card keeps
 // (internal/cli holds it to the command's Short).
@@ -56,10 +58,11 @@ func IsDepotAddCarry(argv []string) bool {
 }
 
 // parseDepotAdd reads the words of depot add <name> --clone <url>
-// [--kind <kind>] [--base <branch>]: the name, the fetch, the kind and
-// the base, in one stored order however they were typed. The kind is
-// read here so that dir is refused in the row's own words; the base
-// defaults as the terminal's does.
+// [--kind <kind>] [--base <branch>] or of depot add <name> --kind dir:
+// the name, the fetch, the kind and the base, in one stored order however
+// they were typed. The kind is read first, since it says what else the
+// words may hold: a dir depot has no fetch and no base, and the base of a
+// git one defaults as the terminal's does.
 func parseDepotAdd(rest []string) ([]string, error) {
 	args, values, err := runWords(depotAddUse, "depot add", "the operator's", rest, map[string]bool{"--clone": true, "--kind": true, "--base": true})
 	if err != nil {
@@ -67,9 +70,6 @@ func parseDepotAdd(rest []string) ([]string, error) {
 	}
 	if len(args) != 1 {
 		return nil, fmt.Errorf("--run takes %s: one depot, not %d words", depotAddUse, len(args))
-	}
-	if len(values["--clone"]) != 1 {
-		return nil, fmt.Errorf("--run takes %s: one --clone <url>, not %d", depotAddUse, len(values["--clone"]))
 	}
 	kind := DepotGit
 	if len(values["--kind"]) > 1 {
@@ -81,9 +81,15 @@ func parseDepotAdd(rest []string) ([]string, error) {
 	switch kind {
 	case DepotGit:
 	case DepotDir:
-		return nil, fmt.Errorf("--run takes %s, and a directory depot names a path on this machine, which a card cannot see cloned: add it in a terminal with yardr depot add <name> <path> --kind dir", depotAddUse)
+		if len(values["--clone"]) > 0 || len(values["--base"]) > 0 {
+			return nil, fmt.Errorf("--run takes %s, and a dir depot has no clone and no base: give depot add <name> --kind dir", depotAddUse)
+		}
+		return []string{args[0], "--kind", kind}, nil
 	default:
-		return nil, fmt.Errorf("--run takes %s: --kind %q: give %s", depotAddUse, kind, DepotGit)
+		return nil, fmt.Errorf("--run takes %s: --kind %q: give %s or %s", depotAddUse, kind, DepotGit, DepotDir)
+	}
+	if len(values["--clone"]) != 1 {
+		return nil, fmt.Errorf("--run takes %s: one --clone <url>, not %d", depotAddUse, len(values["--clone"]))
 	}
 	base := depotAddDefaultBase
 	if len(values["--base"]) > 1 {
@@ -116,13 +122,14 @@ func depotAddOf(argv []string) (name, cloneURL, kind, base string) {
 }
 
 // DepotAddOf is depotAddOf for the yard's server, which clones what an
-// approved card names: ok is false for a command that is no depot add.
+// approved card names, or makes the directory of a dir depot: ok is false
+// for a command that is no depot add, and for a git one with no fetch.
 func DepotAddOf(argv []string) (name, cloneURL, kind, base string, ok bool) {
 	if !IsDepotAddCarry(argv) || len(argv) < 4 {
 		return "", "", "", "", false
 	}
 	name, cloneURL, kind, base = depotAddOf(argv)
-	return name, cloneURL, kind, base, cloneURL != ""
+	return name, cloneURL, kind, base, cloneURL != "" || kind == DepotDir
 }
 
 // checkDepotAdd is adding a depot as the asker: the check PutDepot
@@ -261,8 +268,9 @@ func cloneDisplay(raw string) string {
 	return raw
 }
 
-// depotClonePath is where the clone of the depot name goes: DepotsDir of
-// the yard's home, as depot add --clone names it in a terminal.
+// depotClonePath is where the clone of the depot name goes, or a dir
+// depot's directory: DepotsDir of the yard's home, as depot add --clone
+// names it in a terminal.
 func (w *wtx) depotClonePath(name string) string {
 	home := w.home
 	if home == "" && w.store != nil {
@@ -291,9 +299,12 @@ func (w *wtx) depotPushFor(cloneURL string) (ps DepotPushSource, found, token bo
 	return ps, true, pushTokenStanding(home, ps), nil
 }
 
-// depotAddCard is the card of depot add <name> --clone <url>: the depot,
-// its kind, its fetch, the place its clone goes, its base and its test
-// command whole or none, and what credential the clone answers with.
+// depotAddCard is the card of depot add <name> --clone <url> and of depot
+// add <name> --kind dir: the depot, its kind, its fetch, the place its
+// clone goes, its base and its test command whole or none, and what
+// credential the clone answers with. A dir card has no fetch, base or
+// credential: it names the empty directory the server makes in the
+// clone's place, and the line apply card that sets the depot up next.
 // Asking refuses a name that is no depot's, a depot or a clone place the
 // yard has already, a fetch or a base git takes none of, a test command
 // no card shows whole, and an https fetch no push source answers for or
@@ -307,17 +318,22 @@ func (w *wtx) depotAddCard(run AskRun, asking bool) (AskRun, error) {
 	if err := checkName("depot name", name); err != nil {
 		return AskRun{}, err
 	}
-	if kind != DepotGit {
-		return AskRun{}, fmt.Errorf("depot %s: a %s depot is added in a terminal with its path: a card clones a git repository only", name, kind)
-	}
-	if cloneURLHasInlineCredential(cloneURL) {
-		return AskRun{}, fmt.Errorf("depot %s: a clone URL must not carry credentials or hidden query text; use a push source for https, or the yard's configured SSH access", name)
-	}
-	if !validCloneURL(cloneURL) {
-		return AskRun{}, fmt.Errorf("depot %s: the fetch URL names no fetch git can clone: give an https, git, ssh or file URL, a host:path or a path on this machine", name)
-	}
-	if !validBase(base) {
-		return AskRun{}, fmt.Errorf("depot %s: base %q is not a branch name", name, base)
+	made := "clone"
+	switch kind {
+	case DepotGit:
+		if cloneURLHasInlineCredential(cloneURL) {
+			return AskRun{}, fmt.Errorf("depot %s: a clone URL must not carry credentials or hidden query text; use a push source for https, or the yard's configured SSH access", name)
+		}
+		if !validCloneURL(cloneURL) {
+			return AskRun{}, fmt.Errorf("depot %s: the fetch URL names no fetch git can clone: give an https, git, ssh or file URL, a host:path or a path on this machine", name)
+		}
+		if !validBase(base) {
+			return AskRun{}, fmt.Errorf("depot %s: base %q is not a branch name", name, base)
+		}
+	case DepotDir:
+		made = "directory"
+	default:
+		return AskRun{}, fmt.Errorf("depot %s: a card adds a %s or a %s depot, not a %s one", name, DepotGit, DepotDir, kind)
 	}
 	test, err := depotAddTest(name, run)
 	if err != nil {
@@ -328,9 +344,21 @@ func (w *wtx) depotAddCard(run AskRun, asking bool) (AskRun, error) {
 	}
 	path := w.depotClonePath(name)
 	if _, err := os.Stat(path); err == nil {
-		return AskRun{}, fmt.Errorf("depot %s: %s already stands where its clone would go: move it away, or add the depot under another name", name, path)
+		return AskRun{}, fmt.Errorf("depot %s: %s already stands where its %s would go: move it away, or add the depot under another name", name, path, made)
 	} else if err != nil && !os.IsNotExist(err) {
 		return AskRun{}, err
+	}
+	testSays := "it sets no test command: the depot is added now, and its tests are named later, on a depot test card."
+	if test != "" {
+		testSays = fmt.Sprintf("its test command will be %s, whole.", test)
+	}
+	if kind == DepotDir {
+		does := []string{
+			fmt.Sprintf("adds the depot %s (dir): it makes the empty directory %s, and beads are worked in it as it is, with no git and no base.", name, path),
+			testSays,
+			fmt.Sprintf("set it up next on a line apply card: yardr pack apply dir --depot %s.", name),
+		}
+		return AskRun{Argv: run.Argv, Does: does, Back: runCommandLine([]string{"depot", "rm", name}), BackBy: "only the operator", Test: test}, nil
 	}
 	ps, found, token, err := w.depotPushFor(cloneURL)
 	if err != nil {
@@ -347,12 +375,7 @@ func (w *wtx) depotAddCard(run AskRun, asking bool) (AskRun, error) {
 		fingerprint = DepotPushSourceFingerprint(ps)
 	}
 	display := cloneDisplay(cloneURL)
-	does := []string{fmt.Sprintf("adds the depot %s (git): it clones %s into %s, and bead branches start from %s.", name, display, path, base)}
-	if test != "" {
-		does = append(does, fmt.Sprintf("its test command will be %s, whole.", test))
-	} else {
-		does = append(does, "it sets no test command: the depot is added now, and its tests are named later, on a depot test card.")
-	}
+	does := []string{fmt.Sprintf("adds the depot %s (git): it clones %s into %s, and bead branches start from %s.", name, display, path, base), testSays}
 	switch {
 	case found:
 		does = append(does, fmt.Sprintf("the clone answers with the credential of the source %s for https://%s: the carrying out wires the connector's helper into the depot's own git config alone, and no token stands in the card, the config or a log.", ps.Name, ps.Host))
@@ -389,10 +412,15 @@ func (w *wtx) depotAddStale(seq uint64, was, now AskRun) error {
 }
 
 // depotAddWeight weighs a depot add: the fetch brings code from outside
-// the yard always, and a test command the yard will run beside it.
+// the yard always, and a test command the yard will run beside it. A dir
+// add fetches nothing, so it weighs the test command alone and is routine
+// where it names none.
 func depotAddWeight(_ *wtx, run AskRun) ([]AskWeight, error) {
-	name, cloneURL, _, _ := depotAddOf(run.Argv)
-	out := []AskWeight{weighs(WeightOutside, fmt.Sprintf("the yard fetches %s as the depot %s", cloneDisplay(cloneURL), name))}
+	name, cloneURL, kind, _ := depotAddOf(run.Argv)
+	var out []AskWeight
+	if kind != DepotDir {
+		out = append(out, weighs(WeightOutside, fmt.Sprintf("the yard fetches %s as the depot %s", cloneDisplay(cloneURL), name)))
+	}
 	if run.Test != "" {
 		out = append(out, weighs(WeightCode, fmt.Sprintf("the test command of the depot %s: a bead's prime prints it, and a script group's command gets it as YARDR_TEST", name)))
 	}

@@ -141,6 +141,115 @@ func mkcache(t *testing.T, dir string) {
 	}
 }
 
+func TestTrimCache(t *testing.T) {
+	dir := t.TempDir()
+	mkcache(t, dir)
+	sub := filepath.Join(dir, "0a")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldEntry := filepath.Join(sub, "old")
+	oldData := []byte("old entry")
+	if err := os.WriteFile(oldEntry, oldData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newEntry := filepath.Join(sub, "new")
+	if err := os.WriteFile(newEntry, []byte("new entry"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	trimMarker := filepath.Join(dir, "trim.txt")
+	if err := os.WriteFile(trimMarker, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	outsideEntry := filepath.Join(outside, "old")
+	if err := os.WriteFile(outsideEntry, []byte("outside entry"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "0b")); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	old := at.Add(-2 * time.Hour)
+	for _, path := range []string{oldEntry, trimMarker, outsideEntry} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	new := at.Add(-10 * time.Minute)
+	if err := os.Chtimes(newEntry, new, new); err != nil {
+		t.Fatal(err)
+	}
+
+	rep := &Report{}
+	trimmed := trimCache(rep, dir, at)
+
+	if trimmed != uint64(len(oldData)) {
+		t.Errorf("trimmed = %d, want %d", trimmed, len(oldData))
+	}
+	if _, err := os.Lstat(oldEntry); !os.IsNotExist(err) {
+		t.Errorf("old entry remains: %v", err)
+	}
+	for _, path := range []string{newEntry, trimMarker} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("protected entry %s removed: %v", path, err)
+		}
+	}
+	if _, err := os.Lstat(outsideEntry); err != nil {
+		t.Errorf("entry outside GOCACHE removed through a subdirectory link: %v", err)
+	}
+	if len(rep.Errors) != 0 {
+		t.Errorf("Errors = %v, want none", rep.Errors)
+	}
+}
+
+func TestKeepTrimBringsDiskOverThreshold(t *testing.T) {
+	k, settings := newKeeping(t, nil)
+	base := t.TempDir()
+	k.fake.gocache = filepath.Join(base, "go-build-8")
+	mkcache(t, k.fake.gocache)
+	sub := filepath.Join(k.fake.gocache, "0a")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldEntry := filepath.Join(sub, "old")
+	oldData := []byte("old entry")
+	if err := os.WriteFile(oldEntry, oldData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := k.now.Add(-2 * time.Hour)
+	if err := os.Chtimes(oldEntry, old, old); err != nil {
+		t.Fatal(err)
+	}
+	k.free = []uint64{20 * GB, 40 * GB, 40 * GB}
+
+	rep := k.run(settings)
+
+	if rep.Trimmed != uint64(len(oldData)) {
+		t.Errorf("Trimmed = %d, want %d", rep.Trimmed, len(oldData))
+	}
+	if rep.NotRotated != "the trim brought free space over disk_keep_gb" {
+		t.Errorf("NotRotated = %q", rep.NotRotated)
+	}
+	if len(k.fake.sets) != 0 {
+		t.Errorf("go env -w ran %v, want no rotation", k.fake.sets)
+	}
+	if len(k.olds()) != 0 {
+		t.Errorf("rotation was recorded, want no rotation")
+	}
+	evs := k.events()
+	if len(evs) != 1 {
+		t.Fatalf("%d disk_kept events, want 1", len(evs))
+	}
+	if evs[0].Data["trimmed"] != float64(len(oldData)) {
+		t.Errorf("event trimmed = %v, want %d", evs[0].Data["trimmed"], len(oldData))
+	}
+	lines := rep.Lines()
+	if len(lines) < 2 || !strings.Contains(lines[1], "trimmed") {
+		t.Errorf("Lines = %v, want trim report", lines)
+	}
+}
+
 func TestKeepIdleOverThreshold(t *testing.T) {
 	k, settings := newKeeping(t, nil)
 	base := t.TempDir()
@@ -206,7 +315,7 @@ func TestKeepRotates(t *testing.T) {
 	base := t.TempDir()
 	k.fake.gocache = filepath.Join(base, "go-build-8")
 	mkdir(t, k.fake.gocache)
-	k.free = []uint64{20 * GB, 40 * GB, 20 * GB, 5 * GB, 20 * GB, 40 * GB}
+	k.free = []uint64{20 * GB, 20 * GB, 40 * GB, 20 * GB, 20 * GB, 5 * GB, 20 * GB, 20 * GB, 40 * GB}
 
 	rep := k.run(settings)
 
@@ -387,7 +496,7 @@ func TestKeepLargeThresholdDoesNotWrap(t *testing.T) {
 	base := t.TempDir()
 	k.fake.gocache = filepath.Join(base, "go-build-8")
 	mkdir(t, k.fake.gocache)
-	k.free = []uint64{20 * GB, 40 * GB}
+	k.free = []uint64{20 * GB, 20 * GB, 40 * GB}
 
 	rep := k.run(settings)
 
@@ -411,7 +520,7 @@ func TestKeepRemovesOldPastGrace(t *testing.T) {
 	ctx := context.Background()
 	must(t, k.st.RecordGOCACHEOld(ctx, past, k.now.Add(-31*time.Minute)))
 	must(t, k.st.RecordGOCACHEOld(ctx, young, k.now.Add(-29*time.Minute)))
-	k.free = []uint64{20 * GB, 40 * GB}
+	k.free = []uint64{20 * GB, 20 * GB, 40 * GB}
 
 	rep := k.run(settings)
 
@@ -436,7 +545,7 @@ func TestKeepRemovesOldPastGrace(t *testing.T) {
 	// Two minutes on it is 31 minutes old: the rotation goes ahead, and the
 	// young one is the next to go.
 	k.now = k.now.Add(2 * time.Minute)
-	k.free = append(k.free, 20*GB, 40*GB)
+	k.free = append(k.free, 20*GB, 20*GB, 40*GB)
 
 	rep = k.run(settings)
 
@@ -464,7 +573,7 @@ func TestKeepNeverRemovesTheLiveCache(t *testing.T) {
 	// the rotation on, so it stays recorded and out of the removed.
 	live := filepath.Join(base, "go-build-9")
 	must(t, k.st.RecordGOCACHEOld(context.Background(), live, k.now.Add(-time.Hour)))
-	k.free = []uint64{20 * GB, 40 * GB}
+	k.free = []uint64{20 * GB, 20 * GB, 40 * GB}
 
 	rep := k.run(settings)
 
@@ -529,7 +638,7 @@ func TestKeepPrunesTmpByAge(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	k.free = []uint64{20 * GB, 40 * GB}
+	k.free = []uint64{20 * GB, 20 * GB, 40 * GB}
 
 	rep := k.run(settings)
 
@@ -552,7 +661,7 @@ func TestKeepWithoutTmpDir(t *testing.T) {
 	k.fake.gocache = filepath.Join(base, "go-build-8")
 	mkdir(t, k.fake.gocache)
 	k.fake.gotmp = "" // GOTMPDIR unset: nothing known to clear
-	k.free = []uint64{20 * GB, 40 * GB}
+	k.free = []uint64{20 * GB, 20 * GB, 40 * GB}
 
 	rep := k.run(settings)
 
@@ -566,7 +675,7 @@ func TestKeepGaveUp(t *testing.T) {
 	base := t.TempDir()
 	k.fake.gocache = filepath.Join(base, "gocache")
 	mkdir(t, k.fake.gocache)
-	k.free = []uint64{20 * GB, 5 * GB}
+	k.free = []uint64{20 * GB, 20 * GB, 5 * GB}
 
 	rep := k.run(settings)
 
@@ -593,7 +702,7 @@ func TestKeepSkipsTakenSiblings(t *testing.T) {
 	k.fake.gocache = filepath.Join(base, "cache")
 	mkdir(t, k.fake.gocache)
 	mkdir(t, filepath.Join(base, "cache-1"))
-	k.free = []uint64{20 * GB, 40 * GB}
+	k.free = []uint64{20 * GB, 20 * GB, 40 * GB}
 
 	rep := k.run(settings)
 
@@ -608,7 +717,7 @@ func TestKeepRefusesAnUntakenRotation(t *testing.T) {
 	k.fake.gocache = filepath.Join(base, "go-build-8")
 	mkdir(t, k.fake.gocache)
 	k.fake.sticky = true // GOCACHE from the environment wins over go env -w
-	k.free = []uint64{20 * GB}
+	k.free = []uint64{20 * GB, 20 * GB}
 
 	_, err := Keep(context.Background(), k.st, settings)
 
@@ -645,7 +754,7 @@ func TestKeepNeverRemovesARecordedForeignPath(t *testing.T) {
 	for _, d := range []string{foreign, parent, filepath.Join(base, "go-build-7", "..", "work"), base} {
 		must(t, k.st.RecordGOCACHEOld(ctx, d, k.now.Add(-24*time.Hour)))
 	}
-	k.free = []uint64{20 * GB, 40 * GB}
+	k.free = []uint64{20 * GB, 20 * GB, 40 * GB}
 
 	rep := k.run(settings)
 
@@ -660,9 +769,9 @@ func TestKeepNeverRemovesARecordedForeignPath(t *testing.T) {
 }
 
 // GOCACHE is the machine's and the record one yard's store, so a rotation by
-// another yard on the machine is in no record here. The caches it left are
-// recorded at first sight, hold the rotation (it may have been just now), and
-// go when their grace, counted from that sight, has passed. Nothing else
+// another yard on the machine is in no record here. The keeping records the
+// cache it left at first sight, so its grace starts here and a later keeping
+// can remove it. Nothing else
 // beside the cache is touched: not a directory that is no Go cache, a name
 // that is no rotation's, a number past the live one's (the live cache of
 // whoever rotated last), a file, or a link.
@@ -700,14 +809,14 @@ func TestKeepAdoptsACacheNoRecordNames(t *testing.T) {
 	if err := os.Symlink(filepath.Join(linked, "README"), filepath.Join(left[7], "README")); err != nil {
 		t.Fatal(err)
 	}
-	k.free = []uint64{20 * GB, 20 * GB}
+	k.free = []uint64{20 * GB, 40 * GB, 40 * GB}
 
 	rep := k.run(settings)
 
 	if len(k.fake.sets) != 0 || rep.RotatedTo != "" {
 		t.Errorf("go env -w ran %v, rotated to %q, with a cache just left beside the live one", k.fake.sets, rep.RotatedTo)
 	}
-	if !strings.Contains(rep.NotRotated, "no record names") {
+	if rep.NotRotated != "the trim brought free space over disk_keep_gb" {
 		t.Errorf("NotRotated = %q", rep.NotRotated)
 	}
 	if len(rep.Adopted) != 1 || rep.Adopted[0] != stray {
@@ -733,7 +842,7 @@ func TestKeepAdoptsACacheNoRecordNames(t *testing.T) {
 	// Past the grace it counts from the sight: the stray goes, the rotation
 	// with it, and nothing of the rest.
 	k.now = k.now.Add(OldGrace + time.Minute)
-	k.free = append(k.free, 20*GB, 40*GB)
+	k.free = append(k.free, 20*GB, 20*GB, 40*GB)
 
 	rep = k.run(settings)
 

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"yardr.dev/yardr/internal/config"
+	"yardr.dev/yardr/internal/source"
 	"yardr.dev/yardr/internal/store"
 )
 
@@ -31,6 +32,10 @@ var generalTimeout = 2 * time.Minute
 // generalMax is the most a general command may print on stdout for
 // its answer to hold.
 const generalMax = 65536
+
+// shellMax is how much of a shell card's stdout its result keeps: the
+// card's result is read on a phone, and the rest is marked cut.
+const shellMax = 8192
 
 // generalDropped are the yardr variables the re-exec never inherits:
 // the session and bead would misattribute the run to a pane or a
@@ -61,7 +66,7 @@ func (c *carrier) carryGeneralClaimed(ctx context.Context, rec *store.Carry) (bo
 	if err := c.st.CompleteCarry(ctx, rec.Bead, rec.Ask, c.boot, result); err != nil {
 		return true, err
 	}
-	c.log.Info("carried out a general ask", "bead", rec.Bead, "ask", rec.Ask, "command", store.AskRun{Argv: rec.Argv}.Command())
+	c.log.Info("carried out a general ask", "bead", rec.Bead, "ask", rec.Ask, "command", store.AskRun{Argv: rec.Argv, General: rec.Argv, Shell: rec.Shell}.Command())
 	return true, nil
 }
 
@@ -105,6 +110,9 @@ func withBead(words []string, bead string) []string {
 // it answers what the command printed, or the failure with the stderr
 // tail and the terminal line.
 func (c *carrier) carryGeneral(ctx context.Context, rec *store.Carry) (string, string) {
+	if rec.Shell {
+		return c.carryShell(ctx, rec)
+	}
 	terminal := store.AskRun{Argv: rec.Argv}.Command()
 	self, err := executable()
 	if err != nil {
@@ -138,4 +146,47 @@ func (c *carrier) carryGeneral(ctx context.Context, rec *store.Carry) (string, s
 		return "", failWords(err.Error()+".", terminal)
 	}
 	return string(out), ""
+}
+
+// carryShell runs a shell card's line as the card showed it: /bin/sh -c
+// the line, in the card's directory, as the user the server runs as. It
+// gets the environment every command the yard runs for someone starts from
+// and nothing of the server's (no YARDR_*), a closed stdin, and the general
+// card's two minutes, its group killed at the end. It answers the exit
+// status on a first line, then the first shellMax bytes of stdout, then
+// stderr's tail; an ending other than exit 0 is the failure, with the same
+// text first. Nothing here is finished in a terminal: a hosted person has
+// none, so the words end with asking again.
+func (c *carrier) carryShell(ctx context.Context, rec *store.Carry) (string, string) {
+	const again = "Ask again if it is still wanted."
+	if len(rec.Argv) != 2 {
+		return "", "the card holds no directory and line: nothing ran. " + again
+	}
+	// The line runs in the directory, not after a cd in it: a cd that
+	// failed would let a ; in the line run the rest in the wrong place.
+	if st, err := os.Stat(rec.Argv[0]); err != nil || !st.IsDir() {
+		return "", "the directory is gone: nothing ran. " + again
+	}
+	out, stderr, exit, err := config.Command{
+		What:    fmt.Sprintf("ask %d on %s", rec.Ask, rec.Bead),
+		Argv:    []string{"/bin/sh", "-c", rec.Argv[1]},
+		Dir:     rec.Argv[0],
+		Env:     source.BaseCommandEnv(),
+		Timeout: generalTimeout,
+		Max:     shellMax,
+	}.Run(ctx)
+	lines := []string{fmt.Sprintf("exit %d", exit)}
+	if err != nil {
+		lines[0] = err.Error()
+	}
+	if len(out) > 0 {
+		lines = append(lines, strings.TrimRight(string(out), "\n"))
+	}
+	if stderr != "" {
+		lines = append(lines, "stderr:", strings.TrimRight(stderr, "\n"))
+	}
+	if err != nil || exit != 0 {
+		return "", strings.Join(append(lines, again), "\n")
+	}
+	return strings.Join(lines, "\n"), ""
 }

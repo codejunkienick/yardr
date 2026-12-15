@@ -85,8 +85,10 @@ func resetYardOf(t *testing.T, r dispatch.Runner, cfg map[string]any) (s store.A
 	must(t, d.Reconcile(ctx)) // seen working
 	// The provider is declared once the session runs: a start on a route
 	// with no condition asks it (chooseGroup), and what it said would answer
-	// the stop's read from memory. These tests are about the stop.
+	// the stop's read from memory, as would the warm-up its declaring brings.
+	// These tests are about the stop.
 	p = newStandIn(t, s)
+	dispatch.MarkLimitsWarmed(d)
 	at = noon()
 	return s, d, *bead, p, now
 }
@@ -143,6 +145,7 @@ func TestSessionAtItsUsageLimitIsPromptedWhenTheWindowHasReset(t *testing.T) {
 	}
 	d2 := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"fake": r}, Backoff: time.Hour}
 	dispatch.SetClock(d2, func() time.Time { return *now })
+	dispatch.MarkLimitsWarmed(d2) // the next daemon's wait, not its first pass's warm-up
 	must(t, d2.Reconcile(ctx))
 	if asks := p.asks(); len(r.nudges) != 0 || len(asks) != 1 {
 		t.Fatalf("in the wait: typed %q, the provider run %d times; want nothing typed and the one ask of the stop", r.nudges, len(asks))
@@ -1240,7 +1243,7 @@ func TestPassWithNothingStoppedAsksNoLimitsOfAgentsYardrCanPrompt(t *testing.T) 
 	t.Parallel()
 	s, r, d, _, p, now := resetYard(t, nil)
 	ctx := context.Background()
-	f := &crewRunner{status: map[string]string{}}
+	f := &crewRunner{status: map[string]string{}, yard: s}
 	d.Runners["crew"] = f
 	_, err := s.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "crew", Config: map[string]any{"kind": "kimi"}}, "me")
 	must(t, err)
@@ -1262,6 +1265,7 @@ func TestPassWithNothingStoppedAsksNoLimitsOfAgentsYardrCanPrompt(t *testing.T) 
 		}
 	}
 	d2 := &dispatch.Dispatcher{Store: s, Runners: d.Runners, Backoff: time.Hour}
+	dispatch.MarkLimitsWarmed(d2)
 	must(t, d2.Reconcile(ctx))
 	if asks := p.asks(); asks != nil {
 		t.Fatalf("the limits command was run for %v by passes with nothing stopped on a usage limit", asks)

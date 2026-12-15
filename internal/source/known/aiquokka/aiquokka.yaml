@@ -6,15 +6,17 @@
 # yard's machine carries on PATH; the binary is the person's to install
 # (yardr docs integrations). It names no login of its own: the command runs
 # with the asking group's env, so a group on its own login gates on its own
-# windows.
+# windows. --no-refresh keeps a background read from renewing a stored login
+# while an agent's harness is using it.
 name: aiquokka
 about: Usage limits of the subscriptions the agents' CLIs are logged in to (github.com/McKean/aiquokka).
 limits:
-  command: [aiquokka, "{provider}", --json]
+  command: [aiquokka, "{provider}", --no-refresh, --json]
   kinds:              # harness kind -> the provider's own name for it
     agy: agy
     claude: claude
     codex: codex
+    copilot: copilot
     grok: grok
     kimi: kimi
     muse: muse

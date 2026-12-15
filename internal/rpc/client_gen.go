@@ -164,8 +164,38 @@ func (c *Client) NoteBlob(ctx context.Context, hash string) (*store.BlobRef, err
 func (c *Client) NoteFileBlob(ctx context.Context, seq uint64, n int) (*store.BlobRef, error) {
 	return callV[*store.BlobRef](c, ctx, "NoteFileBlob", seq, n)
 }
+func (c *Client) SandboxBlob(ctx context.Context, hash string) (*store.BlobRef, error) {
+	return callV[*store.BlobRef](c, ctx, "SandboxBlob", hash)
+}
+func (c *Client) SandboxNoteFileBlob(ctx context.Context, seq uint64, n int) (*store.BlobRef, error) {
+	return callV[*store.BlobRef](c, ctx, "SandboxNoteFileBlob", seq, n)
+}
+func (c *Client) KeptPageBlob(ctx context.Context, viewer, hash string) (*store.BlobRef, error) {
+	return callV[*store.BlobRef](c, ctx, "KeptPageBlob", viewer, hash)
+}
+func (c *Client) KeptPageNoteFileBlob(ctx context.Context, viewer string, seq uint64, n int) (*store.BlobRef, error) {
+	return callV[*store.BlobRef](c, ctx, "KeptPageNoteFileBlob", viewer, seq, n)
+}
+func (c *Client) KeptPageCanSee(ctx context.Context, viewer, handle string) (bool, error) {
+	return callV[bool](c, ctx, "KeptPageCanSee", viewer, handle)
+}
+func (c *Client) KeptPageEventsOK(ctx context.Context, viewer string, events []store.Event) ([]bool, error) {
+	return callV[[]bool](c, ctx, "KeptPageEventsOK", viewer, events)
+}
+func (c *Client) Pages(ctx context.Context, viewer string) ([]store.PageRow, error) {
+	return callV[[]store.PageRow](c, ctx, "Pages", viewer)
+}
 func (c *Client) ReplaceNotePage(ctx context.Context, bead string, seq uint64, n int, file store.BlobFile, actor string) (*store.BlobRef, error) {
 	return callV[*store.BlobRef](c, ctx, "ReplaceNotePage", bead, seq, n, file, actor)
+}
+func (c *Client) PublishPage(ctx context.Context, req store.NewPage, actor string) (*store.PublishedPage, error) {
+	return callV[*store.PublishedPage](c, ctx, "PublishPage", req, actor)
+}
+func (c *Client) SharePage(ctx context.Context, id string, shared bool, actor string) (*store.Bead, error) {
+	return callV[*store.Bead](c, ctx, "SharePage", id, shared, actor)
+}
+func (c *Client) ErasePage(ctx context.Context, id, actor string) error {
+	return c.call(ctx, "ErasePage", nil, id, actor)
 }
 func (c *Client) MailBlob(ctx context.Context, viewer, hash string) (*store.BlobRef, error) {
 	return callV[*store.BlobRef](c, ctx, "MailBlob", viewer, hash)
@@ -264,6 +294,9 @@ func (c *Client) DeclineAskExpected(ctx context.Context, id string, ask uint64, 
 }
 func (c *Client) TakeBackAsk(ctx context.Context, id string, ask uint64, reason, actor string) error {
 	return c.call(ctx, "TakeBackAsk", nil, id, ask, reason, actor)
+}
+func (c *Client) UseAsk(ctx context.Context, id string, ask uint64, what, actor string) error {
+	return c.call(ctx, "UseAsk", nil, id, ask, what, actor)
 }
 
 func (c *Client) FallThroughStageAsk(ctx context.Context, id string, at time.Time) (bool, error) {
@@ -490,6 +523,9 @@ func (c *Client) TelemetryShow(ctx context.Context) (*store.TelemetryPreview, er
 func (c *Client) TelemetrySet(ctx context.Context, on bool, actor string) (*store.TelemetryChange, error) {
 	return callV[*store.TelemetryChange](c, ctx, "TelemetrySet", on, actor)
 }
+func (c *Client) SetSwitch(ctx context.Context, key string, on bool, actor string, weighed bool) (*store.SwitchChange, error) {
+	return callV[*store.SwitchChange](c, ctx, "SetSwitch", key, on, actor, weighed)
+}
 
 func (c *Client) RecordGOCACHEOld(ctx context.Context, dir string, at time.Time) error {
 	return c.call(ctx, "RecordGOCACHEOld", nil, dir, at)
@@ -652,8 +688,11 @@ func (c *Client) DeleteUser(ctx context.Context, name, actor string) error {
 func (c *Client) Teammates(ctx context.Context) ([]store.Teammate, error) {
 	return callV[[]store.Teammate](c, ctx, "Teammates")
 }
-func (c *Client) UninviteTeammate(ctx context.Context, user, actor string) (*store.Uninvited, error) {
-	return callV[*store.Uninvited](c, ctx, "UninviteTeammate", user, actor)
+func (c *Client) UninviteTeammate(ctx context.Context, user, actor string) (*store.Filed, error) {
+	return callV[*store.Filed](c, ctx, "UninviteTeammate", user, actor)
+}
+func (c *Client) InviteTeammate(ctx context.Context, name, email, role string, crewTalk, preview bool, actor string) (*store.Filed, error) {
+	return callV[*store.Filed](c, ctx, "InviteTeammate", name, email, role, crewTalk, preview, actor)
 }
 func (c *Client) AddDevice(ctx context.Context, user, name, actor string) (*store.NewDevice, error) {
 	return callV[*store.NewDevice](c, ctx, "AddDevice", user, name, actor)
@@ -675,6 +714,9 @@ func (c *Client) DevicePairClose(ctx context.Context, actor string) (*store.Devi
 }
 func (c *Client) DevicePairOpenSelf(ctx context.Context, user, name string) (*store.DevicePairingCode, error) {
 	return callV[*store.DevicePairingCode](c, ctx, "DevicePairOpenSelf", user, name)
+}
+func (c *Client) DevicePairAskOwn(ctx context.Context, user, device string) (*store.Filed, error) {
+	return callV[*store.Filed](c, ctx, "DevicePairAskOwn", user, device)
 }
 func (c *Client) DevicePairCloseSelf(ctx context.Context, user string) (*store.DevicePairing, error) {
 	return callV[*store.DevicePairing](c, ctx, "DevicePairCloseSelf", user)
@@ -728,8 +770,8 @@ func (c *Client) Prime(ctx context.Context, crew string) (*store.PrimeInputs, er
 func (c *Client) Remember(ctx context.Context, m store.NewMemory, actor string) (*store.Bead, error) {
 	return callV[*store.Bead](c, ctx, "Remember", m, actor)
 }
-func (c *Client) Recall(ctx context.Context, scope, query string) ([]store.MemoryInfo, error) {
-	return callV[[]store.MemoryInfo](c, ctx, "Recall", scope, query)
+func (c *Client) Recall(ctx context.Context, scope, query string) (*store.MemoryRecall, error) {
+	return callV[*store.MemoryRecall](c, ctx, "Recall", scope, query)
 }
 func (c *Client) RecallJournal(ctx context.Context, scope, query string) (*store.JournalRecall, error) {
 	return callV[*store.JournalRecall](c, ctx, "RecallJournal", scope, query)

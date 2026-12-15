@@ -16,37 +16,26 @@ type Letter struct {
 	From string    `json:"from"`
 	To   string    `json:"to"`
 	Text string    `json:"text"`
-	// Read is whether the receiver acknowledged it (yardr inbox --ack <seq>).
-	// Mail to a party that is gone was never read as far as the store
-	// knows.
+	// Read is whether the receiver acknowledged it.
 	Read bool `json:"read"`
-	// Reactions are the parties' emoji on the mail, by who put them; absent
-	// on mail without any.
+	// Reactions are the parties' emoji on the mail.
 	Reactions []Reaction `json:"reactions,omitempty"`
-	// Timer is the id of the timer the yard sent it for, "" for mail its
-	// sender wrote: the text then begins "timer:".
+	// Timer is the timer id, "" for sender-written mail.
 	Timer string `json:"timer,omitempty"`
-	// Delivery is set on mail to a crew member of another yard, whose reading
-	// of it this yard never learns of: MailQueued while it waits here for
-	// the peer, MailSent once the peer has it, MailFailed when it was
-	// given up.
+	// Delivery is the linked-yard queue state.
 	Delivery string `json:"delivery,omitempty"`
-	// As is the user of this yard the mail speaks as: set on mail from a
-	// name of a linked yard that the link trusted as that user when the
-	// mail came (Peer.Trust), "" on any other.
+	// As is the trusted linked-yard user name.
 	As string `json:"as,omitempty"`
-	// Via is the device the mail was written through (WithVia), "" for mail
-	// written on the yard's own machine.
+	// Via is the writing device.
 	Via string `json:"via,omitempty"`
-	// On is the line the sender's client wrote of its window (WithOn), "" for none.
+	// On is the sender's window line.
 	On string `json:"on,omitempty"`
-	// Files are the blobs the mail carries (PutBlob), absent on mail
-	// without any: each is read with GET /blobs/<hash>, and is the file of
-	// that name in the home's blobs directory.
+	// Files are the blobs the mail carries.
 	Files []BlobRef `json:"files,omitempty"`
-	// Answered is the seq of the mail this answers, 0 for mail that
-	// answers none: the thread's one link back.
+	// Answered is the seq this mail answers.
 	Answered uint64 `json:"answered,omitempty"`
+	// AnsweredPreview is the first-line preview of the answered mail.
+	AnsweredPreview string `json:"answered_preview,omitempty"`
 }
 
 // Mailbox is a user's mail: what they have not acknowledged, and the

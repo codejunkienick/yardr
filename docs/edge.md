@@ -130,14 +130,28 @@ signs each login in, and states at sign-up that their provider's terms allow
 that use. The edge's public notice says the same for both kinds of yard, for
 people who have no yard of their own.
 
+It keeps one secret, and only when you connect Google at the edge: your
+Google account's refresh token. The edge keeps it encrypted (AES-256-GCM),
+under a key held apart from its store, so that a yard can ask the edge for
+short-lived access tokens. The edge makes those on demand and never stores
+them. Disconnecting Google deletes the stored token, and revokes it at
+Google first when it can. [google.md](google.md) covers connecting Google.
+
 Peers are carried through the edge when a yard is called at its peer URL,
 `https://my.yardr.dev/peers/<account>/<yard>`: the edge passes the requests
 down the yard's link and the answers back, keeping nothing of either
-([peers.md](peers.md#linking-two-yards)). It reads them as it reads a
-webhook: the peer signatures prove who sent what, and hide nothing. Two
-yards that reach each other directly still call each other directly. A
-device's calls are carried through the same link
-([below](#footplate-through-the-link)).
+([peers.md](peers.md#linking-two-yards)). Each message's body is sealed to the
+receiving yard's encryption key
+([peers.md](peers.md#what-a-signature-does-and-what-a-seal-hides)), so the
+edge reads the method, path and query, the signature headers (including the
+sending yard's signing key and the receiver's key), the answer's status, and
+the arrival time and size of each request and answer. It does not read the
+body or the kind of message inside it. A pairing's three requests are the
+exception ([peers.md](peers.md#a-pairings-requests)): they cross outside the
+seal, and the edge can read the names, keys and address they carry. The code
+that made the pairing never crosses. Two yards that reach each other directly
+still call each other directly. A device's calls are carried through the same
+link ([below](#footplate-through-the-link)).
 
 ## footplate through the link
 
@@ -245,10 +259,10 @@ and `Providers` and `ProviderStatus`, the providers board and what the daemon
 last read of their limits, and `Groups` and `Routes`, the yard's groups and
 routes, cross the same way. A member's device
 is answered as for a method the yard does not have.
-Teammates cross with them too: `Teammates` and `UninviteTeammate` are taken
-from a paired device of the operator down the link, as from the yard's own
-machine, so the operator's paired device reads the yard's teammates and
-files a removal through the edge. So do the reads of what strangers sent:
+Teammates cross with them too: `Teammates`, `UninviteTeammate` and
+`InviteTeammate` are taken from a paired device of the operator down the
+link, as from the yard's own machine, so the operator's paired device reads
+the yard's teammates and files a removal or an invite through the edge. So do the reads of what strangers sent:
 `IdentityHeldPayloads`, the messages a mapping card holds, and `HookPayload`,
 the stored body of a hook delivery. The edge reads a plain call and its reply
 with the device's token, so a person who does not trust the edge with those
@@ -389,22 +403,25 @@ A browser on the machine opens the view at the edge, like any other.
 
 ## Previews through the edge
 
-A [preview](web.md#the-lists) is an app the yard keeps running, and a
-[watch](watch.md) is a bead's site served live. A person opens either on a
-host of its own at the edge, behind their login, such as
-`p-12.preview.example.net`. The yard does not choose that host. It reports each
-preview to the edge, on a signed call like the other reports a yard makes, and
-**the host comes from the edge's answer to the report**: the edge issues the
-preview an id, once, and answers with the host it is opened at. The yard keeps
-the host on the preview's row and shows it: on the Previews page, as the
-card's address, which its Open goes to; in `yardr preview list` (the `HOST`
-column, and `host` with `--json`); and as the address `yardr preview watch`
-prints for the bead's note. The path `/preview/<app>/` is no address: it is
-the endpoint on the yard that the edge forwards to over the preview link, and
-the web view serves nothing at it.
+A [preview](web.md#the-lists) is an app the yard keeps running, a
+[watch](watch.md) is a bead's site served live, and a
+[published page](web.md#published-pages) has a preview row of its own, of kind
+`page`. A person opens any of them on a host of its own at the edge, behind
+their login, such as `p-12.preview.example.net`. The yard does not choose that
+host. It reports each preview to the edge, on a signed call like the other
+reports a yard makes, and **the host comes from the edge's answer to the
+report**: the edge issues the preview an id, once, and answers with the host it
+is opened at. The yard keeps the host on the preview's row and shows it: on the
+Previews page, as the card's address, which its Open goes to (a kept page has
+no card there); in `yardr preview list` (the `HOST` column, and `host` with
+`--json`); and as the address `yardr preview watch` prints for the bead's note.
+The path `/preview/<app>/` is no address: it is the endpoint on the yard that
+the edge forwards to over the preview link, and the web view serves nothing at
+it.
 
-What is reported is the app, the port it binds (a watch binds none), its kind
-and its state, for a preview that is approved, running or stopped. A proposal
+What is reported is the app, the port it binds (a watch and a kept page bind
+none), its kind and its state, for a preview that is approved, running or
+stopped. A proposal
 that waits for approval, and a refused, crashed or failed preview, have no
 address, and the edge keeps what it was last told of one. A preview the yard
 forgets is reported forgotten, and the edge drops its address. The yard's own

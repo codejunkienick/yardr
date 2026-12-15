@@ -291,8 +291,8 @@ func TestGroupShow(t *testing.T) {
 // A manual group's wait is a key of the table: group set takes a duration
 // with days, group show prints it, and what is no duration or is set on a
 // group of another runner is refused where it is typed. The event it raises
-// is of the class attention, so bare yardr subscribe lists it among the
-// kinds nobody hears once nobody hears the class (yardr-bygh).
+// is not of the class attention, so bare yardr subscribe does not list it
+// among that class's kinds nobody hears.
 func TestGroupSetChecksAManualGroupsWait(t *testing.T) {
 	t.Parallel()
 	st := userYard(t)
@@ -311,8 +311,8 @@ func TestGroupSetChecksAManualGroupsWait(t *testing.T) {
 	}
 
 	mustAs(t, st, "jo", "crew", "set", "yardmaster", "--on", "gave_up")
-	if out := mustAs(t, st, "jo", "subscribe"); !strings.Contains(out, "reaches no one (kinds of attention") || !strings.Contains(out, ", waited") {
-		t.Fatalf("yardr subscribe does not list waited among the kinds of attention:\n%s", out)
+	if out := mustAs(t, st, "jo", "subscribe"); !strings.Contains(out, "kinds of attention") || strings.Contains(out, ", waited") {
+		t.Fatalf("yardr subscribe does not list the kinds of attention without waited:\n%s", out)
 	}
 }
 

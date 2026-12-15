@@ -13,10 +13,10 @@ import (
 )
 
 // Rotated GOCACHE directories (internal/diskkeep) are the yard's to remove
-// when their grace ends, and the daemon does it. A landing's keeping removes
-// them only under disk_keep_gb free and only where a landing starts one, so a
-// directory could stand for hours beside the live cache after anything used
-// it, and a gate that met its free-space floor in that time was stopped by it.
+// when their grace ends, and the daemon does it. A keeping removes them only
+// under disk_keep_gb free, so a directory could stand for hours beside the live
+// cache after anything used it, and a gate that met its free-space floor in that
+// time was stopped by it.
 // The pass notes when the earliest recorded directory is due, from the record
 // in the store (so a daemon that was restarted goes by what is there, as
 // backups does), and Run wakes for it (nextDue).
@@ -67,6 +67,11 @@ type gocacheKeeping struct {
 	// earlyOf says whether a sweep could take a directory inside its grace; nil
 	// asks diskkeep.Early. A test sets it, so that the disk need not be short.
 	earlyOf func(olds []store.GOCACHEDir, at time.Time) bool
+	// kept spaces the looks for a keeping (looks): until is when the next may
+	// start. keepOf is the keeping one runs, diskkeep.DaemonKeeping when nil.
+	kept   outage
+	looks  diskkeep.Looks
+	keepOf func(context.Context, store.API, map[string]string) (*diskkeep.Report, error)
 }
 
 // gocacheOld is the pass's step of the removal: it notes when the earliest
@@ -102,6 +107,28 @@ func (d *Dispatcher) gocacheOld(ctx context.Context) {
 		g.due, g.done = nil, make(chan struct{})
 		go d.sweepGOCACHE(ctx, g.done, d.poke, false)
 	}
+	d.keepGOCACHE(ctx, now)
+}
+
+// keepGOCACHE looks for a keeping on the sweep's slot, as both remove caches,
+// with g.mu held, at most every diskkeep.KeepEvery: go, the disk and the
+// keeping are all off the pass.
+func (d *Dispatcher) keepGOCACHE(ctx context.Context, now time.Time) {
+	g := &d.gocache
+	if g.done != nil || now.Before(g.kept.until) || g.keepOf == nil && diskkeep.DaemonKeeping == nil {
+		return
+	}
+	g.done = make(chan struct{})
+	go func(done chan struct{}, poke func()) {
+		g.looks.Look(ctx, d.Log, d.Store, g.liveOf, g.keepOf)
+		g.mu.Lock()
+		g.done, g.kept = nil, outage{until: d.now().Add(diskkeep.KeepEvery)}
+		g.mu.Unlock()
+		close(done)
+		if poke != nil {
+			poke()
+		}
+	}(g.done, d.poke)
 }
 
 // isLive reports whether o is one of the records of the live cache the last
@@ -151,13 +178,9 @@ func (d *Dispatcher) sweepGOCACHE(ctx context.Context, done chan struct{}, poke 
 // since the look is repeated and a failure that stays must be repeated less.
 func (d *Dispatcher) sweep(ctx context.Context, early bool) error {
 	g := &d.gocache
-	liveOf := g.liveOf
-	if liveOf == nil {
-		liveOf = diskkeep.LiveGOCACHE
-	}
-	live, err := liveOf()
+	live, err := diskkeep.Live(g.liveOf)
 	if err != nil {
-		return fmt.Errorf("the live GOCACHE cannot be told: %w", err)
+		return err
 	}
 	at := d.now()
 	rep, err := diskkeep.Sweep(ctx, d.Store, live, at)

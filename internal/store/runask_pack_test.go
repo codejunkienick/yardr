@@ -393,9 +393,7 @@ func TestPackApplyFirstInstallCardAndStale(t *testing.T) {
 	for _, want := range []string{
 		"into depot web: 4 to create",
 		"this is a first install: depot web holds no import of line starter.",
-		"the plan uses mapping --flow fresh.",
-		"the plan uses mapping --group builders=takers.",
-		"the plan uses mapping --bind reviewers=claude:opus.",
+		"the plan uses 3 mappings: --flow fresh; --group builders=takers; --bind reviewers=claude:opus.",
 		"file roles/a.md: create",
 	} {
 		if !strings.Contains(joined, want) {
@@ -1147,13 +1145,7 @@ func TestPackApplyDepotCardAndStale(t *testing.T) {
 		"group builders: cmd sets YARDR_LAND=squash before the script.",
 		"file roles/old.md: dropped by the line, left where it stands.",
 		"depot yardr would follow flow default; it follows other now.",
-		"the plan uses mapping --flow default.",
-		"the plan uses mapping --crew yardmaster=mayor.",
-		"the plan uses mapping --group builders=takers.",
-		"the plan uses mapping --bind reviewers=claude:opus.",
-		"the plan uses mapping --members decisions=mckean.",
-		"the plan uses mapping --open-threads yardmaster=linear.",
-		"the plan uses mapping --calls builders=crm:read.",
+		"the plan uses 7 mappings: --flow default; --crew yardmaster=mayor; --group builders=takers; --bind reviewers=claude:opus; --members decisions=mckean; --open-threads yardmaster=linear; --calls builders=crm:read.",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("the card lacks %q:\n%s", want, joined)
@@ -1657,7 +1649,7 @@ func TestPackApplyDirectoryCard(t *testing.T) {
 	joined := strings.Join(run.Does, "\n")
 	for _, want := range []string{
 		"line team (directory " + resolved + " in yardr test1), of kind git, into depot web: 3 to create, 0 to change, 0 unchanged, and 0 dropped and left where they stand, digest sha256:" + dirPackDigest + ". It asks nothing.",
-		"the plan uses mapping --flow fresh.",
+		"the plan uses 1 mapping: --flow fresh.",
 		"this is a first install: depot web holds no import of line team.",
 		"file roles/a.md: create, sha256 (none) -> sha256 " + strings.Repeat("b", 64),
 	} {
@@ -2140,7 +2132,7 @@ func TestPackApplyURLCard(t *testing.T) {
 	joined := strings.Join(run.Does, "\n")
 	for _, want := range []string{
 		"line team (" + urlPackURL + "), of kind git, into depot web: 3 to create, 0 to change, 0 unchanged, and 0 dropped and left where they stand, digest sha256:" + urlPackDigest + ". It asks nothing.",
-		"the plan uses mapping --flow fresh.",
+		"the plan uses 1 mapping: --flow fresh.",
 		"this is a first install: depot web holds no import of line team.",
 		"file roles/a.md: create, sha256 (none) -> sha256 " + strings.Repeat("b", 64),
 	} {

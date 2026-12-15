@@ -45,8 +45,10 @@ func depotAddAskOf(command, test string) store.Ask {
 }
 
 // An approved depot add is carried out by the server: it clones the
-// file:// fixture into the yard's depots directory and records the
-// depot with its base and test command, and completes the answer.
+// file:// fixture or makes an empty directory in the yard's depots
+// directory, records the depot and completes the answer. A directory
+// place taken after approval is left alone, and a failed record removes
+// only the empty directory this carrying out made.
 func TestCarryDepotAddClonesAndRecords(t *testing.T) {
 	t.Parallel()
 	st, home, bead := carryYard(t)
@@ -74,6 +76,63 @@ func TestCarryDepotAddClonesAndRecords(t *testing.T) {
 	lines := resolvedLines(t, st, bead, seq)
 	if !strings.Contains(lines, "depot web → "+wantPath+" (git, base origin/main)") || !strings.Contains(lines, "test: sh .yardr/test") {
 		t.Fatalf("the completed card reads:\n%s", lines)
+	}
+
+	seq = askApprove(t, st, bead, depotAddAskOf("depot add notes --kind dir", "sh .yardr/test"))
+	drain(t, st, home, "boot-one")
+	d, err = st.GetDepot(ctx, "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath = filepath.Join(home, store.DepotsDir, "notes")
+	if d.Path != wantPath || d.Kind != store.DepotDir || d.Base != "" || d.Test != "sh .yardr/test" {
+		t.Fatalf("the depot holds %+v, want path %s, dir, no base, its test", d, wantPath)
+	}
+	if entries, err := os.ReadDir(wantPath); err != nil || len(entries) != 0 {
+		t.Fatalf("the directory holds %v, %v: want it standing empty", entries, err)
+	}
+	if rec := carryState(t, st, bead, seq); rec.State != store.CarryDone {
+		t.Fatalf("the carried record stands %q: %s", rec.State, rec.Result)
+	}
+	lines = resolvedLines(t, st, bead, seq)
+	if !strings.Contains(lines, "depot notes → "+wantPath+" (dir: no git, no base)") || !strings.Contains(lines, "test: sh .yardr/test") {
+		t.Fatalf("the completed card reads:\n%s", lines)
+	}
+
+	// A place that appeared after the approval is no one's to take away.
+	seq = askApprove(t, st, bead, depotAddAskOf("depot add taken --kind dir", ""))
+	keep := filepath.Join(home, store.DepotsDir, "taken", "keep.txt")
+	if err := os.MkdirAll(filepath.Dir(keep), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keep, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, st, home, "boot-one")
+	if rec := carryState(t, st, bead, seq); rec.State != store.CarryFailed || !strings.Contains(rec.Result, "the directory of depot taken was not made") {
+		t.Fatalf("the record with the place taken = %+v", rec)
+	}
+	if _, err := st.GetDepot(ctx, "taken"); err == nil {
+		t.Fatal("a taken place recorded the depot")
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("a taken place lost what stood there: %v", err)
+	}
+
+	// A record the yard refuses leaves no directory where a card filed again
+	// would go.
+	seq = askApprove(t, st, bead, depotAddAskOf("depot add late --kind dir", ""))
+	st.SetPolicy(denyPolicy{act: store.ActAddDepot, name: "late"})
+	drain(t, st, home, "boot-one")
+	st.SetPolicy(nil)
+	if rec := carryState(t, st, bead, seq); rec.State != store.CarryFailed || !strings.Contains(rec.Result, "depot late was not recorded") {
+		t.Fatalf("the record the yard refused = %+v", rec)
+	}
+	if _, err := st.GetDepot(ctx, "late"); err == nil {
+		t.Fatal("a refused record left the depot")
+	}
+	if _, err := os.Stat(filepath.Join(home, store.DepotsDir, "late")); !os.IsNotExist(err) {
+		t.Fatalf("a refused record left its directory: %v", err)
 	}
 }
 

@@ -108,6 +108,14 @@ func TestSocketServesTheDaemonsWritesToTheDaemonAlone(t *testing.T) {
 		t.Errorf("crew member after refused starting handle = %+v, %v: want no starting handle", got, err)
 	}
 
+	// A clear of a start in progress is the operator's to make too: this
+	// process is in no pane of the yard's and is not the daemon.
+	must(st.CrewStartingFor(ctx, "yardmaster", "", map[string]any{"agent": "yard-yardmaster"}))
+	must(c.CrewStartingFor(ctx, "yardmaster", "", nil))
+	if got, err := st.GetCrew(ctx, "yardmaster"); err != nil || got.Starting != nil {
+		t.Errorf("crew member after the operator's clear = %+v, %v: want no starting handle", got, err)
+	}
+
 	// The holder passes: the lock names this process now.
 	me, err := peer.Describe(os.Getpid())
 	must(err)

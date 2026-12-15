@@ -94,13 +94,24 @@ func TestRunAskSourceMove(t *testing.T) {
 // A source move ask is refused, storing nothing, for what the row refuses
 // and the fold refuses: a destination the yard does not declare, the same
 // source twice, a name no source has, a source that keeps nothing, an
-// identity the two sources hold and disagree on, the wrong number of words,
-// an asker who may fold the records themselves, and a writer who is no one
-// of the yard.
+// identity the two sources hold and disagree on, two speakers one sender
+// would name, the wrong number of words, an asker who may fold the records
+// themselves, and a writer who is no one of the yard.
 func TestRunAskSourceMoveRefusals(t *testing.T) {
 	t.Parallel()
 	y := recordsYard(t)
 	if err := y.SetIdentity(y.ctx, "yardmaster", "lin2", Identity{ID: "U2"}, "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	// lin3 hears by identity, and bo holds there the id ada holds in linear.
+	heard := strings.Replace(strings.Replace(hookLinear, "name: linear", "name: lin3", 1), "calls:\n", "hear:\n  field: team\n  by: identity\ncalls:\n", 1)
+	if _, err := y.PutSource(y.ctx, "lin3.yaml", heard, "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := y.AddUser(y.ctx, "bo", "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	if err := y.SetIdentity(y.ctx, "bo", "lin3", Identity{ID: "A1"}, "mckean"); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -110,6 +121,7 @@ func TestRunAskSourceMoveRefusals(t *testing.T) {
 		{"itself", "source move linear linear", "yardmaster", "move records from linear to itself: give two sources"},
 		{"a name no source has", "source move linear Lin_2", "yardmaster", `source "Lin_2": use lowercase letters`},
 		{"a clash of identities", "source move linear lin2", "yardmaster", "crew member yardmaster has one linear identity and another lin2 identity"},
+		{"two speakers one sender would name", "source move linear lin3", "yardmaster", "user ada and user bo would both name one sender in lin3"},
 		{"one word", "source move linear", "yardmaster", "two sources, not 1 words"},
 		{"three words", "source move linear lin2 crm", "yardmaster", "two sources, not 3 words"},
 		{"the operator asks", "source move linear lin2", "mckean", "needs no approval: run it yourself"},

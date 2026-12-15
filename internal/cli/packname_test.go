@@ -201,7 +201,7 @@ func TestPackApplyTheContributorsPack(t *testing.T) {
 	requireNonInteractive(t)
 	ctx := context.Background()
 	flags := []string{"--depot", "web", "--yes", "--crew", "yardmaster=boss", "--bind", "crew:yardmaster=claude", "--bind", "builders=claude", "--bind", "reviewers=claude",
-		"--members", "backlog=", "--members", "decisions=", "--members", "outside="}
+		"--members", "backlog=", "--members", "decisions=", "--members", "outside=", "--members", "merging="}
 	out, err := run(t, a.packCmd(), append([]string{"apply", "contributors"}, flags...)...)
 	want := "--bind pr-reviewers=<kind>[:<model>]\n--members maintainers=<users>\n"
 	if !errors.Is(err, errCheckFailed) || out != want {

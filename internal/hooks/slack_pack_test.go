@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -17,8 +18,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,7 +84,9 @@ func slackDecl(t *testing.T) (hooks.Declared, string) {
 // verified over v0:{timestamp}:{body} with the url_verification challenge
 // answered after verification, the channel, team, sender and room keys,
 // hearing by identity on the sender field, and thread commands to answer
-// in the thread. No notify key: a first version cannot tell through Slack.
+// in the thread and to fetch the files a message carried. No notify key: a
+// first version cannot tell through Slack, and no thread.files: a reply
+// sends no files.
 func TestSlackPackDeclaration(t *testing.T) {
 	d, _, _ := slackParse(t)
 	if d.Name != "slack" {
@@ -138,8 +143,11 @@ func TestSlackPackDeclaration(t *testing.T) {
 		t.Fatal("the pack declares no thread key")
 	}
 	if strings.Join(th.Reply, " ") != "slack/thread reply" || strings.Join(th.Posted, " ") != "slack/thread posted" ||
-		strings.Join(th.Read, " ") != "slack/thread read" {
-		t.Errorf("thread = reply %q posted %q read %q", th.Reply, th.Posted, th.Read)
+		strings.Join(th.Read, " ") != "slack/thread read" || strings.Join(th.File, " ") != "slack/thread file" {
+		t.Errorf("thread = reply %q posted %q read %q file %q", th.Reply, th.Posted, th.Read, th.File)
+	}
+	if th.Files {
+		t.Error("the pack declares thread.files: a reply with files is not built, and the reply command sends none")
 	}
 	if len(th.Open) > 0 || len(th.Opened) > 0 || len(th.State) > 0 || th.Place != "" || len(th.States) > 0 || d.Link != nil {
 		t.Error("the pack declares an open, state or link key: a thread is answered in, nothing else")
@@ -160,7 +168,9 @@ func TestSlackPackDeclaration(t *testing.T) {
 // channel. The threaded reply carries its thread's parent, the bot's own
 // message names the bot as actor — by its user where Slack sends one,
 // by its bot id alone where the echo carries no user — and the message
-// with no plain text is noted as a file.
+// with no plain text is noted as a file and names its files as refs, one
+// each by Slack's file id with the name, the kind its mimetype says and the
+// size the event gave: a caption stays the text beside them.
 func TestSlackPackNormalize(t *testing.T) {
 	ad, _ := slackDecl(t)
 	may := append(append([]string{}, store.WhereKeys...), ad.D.Hook.Keys...)
@@ -168,6 +178,10 @@ func TestSlackPackNormalize(t *testing.T) {
 		return hooks.Envelope{Source: "slack", Type: "message", Action: "create",
 			Actor: hooks.Party{ID: actor}, Thread: hooks.Thread{ID: thread},
 			Mentions: mentions, Text: text, Message: message, Parent: parent, Fields: fields}
+	}
+	withFiles := func(e hooks.Envelope, files ...hooks.FileRef) hooks.Envelope {
+		e.Files = files
+		return e
 	}
 	for _, tc := range []struct {
 		name string
@@ -192,9 +206,14 @@ func TestSlackPackNormalize(t *testing.T) {
 		{"slack_bot_own_message_bot_id_only.json", msg("B012AB3CD", "D012AB3CD:1729157100.000400",
 			"1729157100.000400", "1729157100.000400", "Noted; I will post here when it lands.", []string{},
 			map[string][]string{"channel": {"D012AB3CD"}, "team": {"T012AB3CD"}, "sender": {"B012AB3CD"}, "room": {"dm"}})},
-		{"slack_message_file.json", msg("U012AB3CD", "D012AB3CD:1729157200.000500",
+		{"slack_message_file.json", withFiles(msg("U012AB3CD", "D012AB3CD:1729157200.000500",
 			"1729157200.000500", "1729157200.000500", "[file]", []string{},
-			map[string][]string{"channel": {"D012AB3CD"}, "team": {"T012AB3CD"}, "sender": {"U012AB3CD"}, "room": {"dm"}})},
+			map[string][]string{"channel": {"D012AB3CD"}, "team": {"T012AB3CD"}, "sender": {"U012AB3CD"}, "room": {"dm"}}),
+			hooks.FileRef{ID: "F012AB3CD", Name: "shed.png", Type: "photo"})},
+		{"slack_message_file_pdf.json", withFiles(msg("U012AB3CD", "D012AB3CD:1729157300.000600",
+			"1729157300.000600", "1729157300.000600", "the plans, for Monday", []string{},
+			map[string][]string{"channel": {"D012AB3CD"}, "team": {"T012AB3CD"}, "sender": {"U012AB3CD"}, "room": {"dm"}}),
+			hooks.FileRef{ID: "F034EF56G", Name: "shed-plans.pdf", Type: "document", Size: 123456})},
 	} {
 		got, err := ad.Normalize(nil, fixture(t, tc.name))
 		if err != nil {
@@ -230,7 +249,11 @@ func TestSlackPackNormalize(t *testing.T) {
 // noted as a message. An event the yard never subscribes to is answered
 // as type event and matches no subscription, as an edit or a delete in
 // a direct message is: both arrive through message.im, carrying no
-// top-level user or text, and are ignored rather than delivered.
+// top-level user or text, and are ignored rather than delivered. A message's
+// files are named as refs, each item with a string id one: its kind by its
+// mimetype, its size only where Slack gave a number, and an item with no id
+// skipped, so that a message of no other item leaves no files and keeps the
+// note of its text.
 func TestSlackPackNormalizeNotes(t *testing.T) {
 	ad, _ := slackDecl(t)
 	event := func(ev string) []byte {
@@ -290,6 +313,35 @@ func TestSlackPackNormalizeNotes(t *testing.T) {
 			t.Errorf("%s: thread = %q, want %q", tc.name, got.Thread.ID, tc.wantThread)
 		}
 	}
+	withFiles := func(items string) []byte {
+		return event(`{"type":"message","channel_type":"im","user":"U012AB3CD","text":"","ts":"1729156800.000100","channel":"D012AB3CD","files":` + items + `}`)
+	}
+	for _, tc := range []struct {
+		name string
+		body []byte
+		want []hooks.FileRef
+	}{
+		{"a video, an audio and a document by their mimetypes",
+			withFiles(`[{"id":"F1","name":"clip.mp4","mimetype":"video/mp4","size":9},{"id":"F2","name":"memo.m4a","mimetype":"audio/mp4"},{"id":"F3","name":"notes.txt","mimetype":"text/plain","size":4}]`),
+			[]hooks.FileRef{{ID: "F1", Name: "clip.mp4", Type: "video", Size: 9}, {ID: "F2", Name: "memo.m4a", Type: "audio"}, {ID: "F3", Name: "notes.txt", Type: "document", Size: 4}}},
+		{"no mimetype is a document",
+			withFiles(`[{"id":"F4"}]`), []hooks.FileRef{{ID: "F4", Type: "document"}}},
+		{"a size that is no number is left out",
+			withFiles(`[{"id":"F5","name":"a.png","mimetype":"image/png","size":"7"}]`), []hooks.FileRef{{ID: "F5", Name: "a.png", Type: "photo"}}},
+		{"an item with no string id is skipped",
+			withFiles(`[{"name":"x.png","mimetype":"image/png"},{"id":7},{"id":""},null,"F8",{"id":"F6","mimetype":"image/gif"}]`), []hooks.FileRef{{ID: "F6", Type: "photo"}}},
+		{"items with no id leave no files", withFiles(`[{"name":"x.png"}]`), nil},
+		{"files that are no list leave no files", withFiles(`"x"`), nil},
+	} {
+		got, err := ad.Normalize(nil, tc.body)
+		if err != nil {
+			t.Errorf("%s: normalize: %v", tc.name, err)
+			continue
+		}
+		if got.Type != "message" || got.Text != "[file]" || !reflect.DeepEqual(got.Files, tc.want) {
+			t.Errorf("%s: type %q text %q files %+v, want message [file] %+v", tc.name, got.Type, got.Text, got.Files, tc.want)
+		}
+	}
 }
 
 // A normalize that exits non-zero is logged with its stderr and answered
@@ -324,7 +376,7 @@ func TestSlackPackNormalizeNeverPrintsBody(t *testing.T) {
 	for _, name := range []string{
 		"slack_app_mention_channel.json", "slack_app_mention_group.json", "slack_message_dm.json",
 		"slack_app_mention_thread.json", "slack_bot_own_message.json", "slack_bot_own_message_bot_id_only.json",
-		"slack_message_file.json", "slack_message_changed.json",
+		"slack_message_file.json", "slack_message_file_pdf.json", "slack_message_changed.json",
 	} {
 		bodies[name] = fixture(t, name)
 	}
@@ -663,13 +715,10 @@ func TestSlackPackThread(t *testing.T) {
 
 // The bot's token is sent as an Authorization header, and an argument of
 // a running command can be read by every process on the machine: curl is
-// handed the header on its stdin, never as an argument. The stand-in curl
-// here records its arguments and runs the real one.
+// handed the header on its stdin, never as an argument, for a file's fetch
+// as for a reply and a read. The stand-in curl here records its arguments
+// and runs the real one (slackCurl).
 func TestSlackPackThreadKeepsTheTokenOutOfArguments(t *testing.T) {
-	curl, err := exec.LookPath("curl")
-	if err != nil {
-		t.Skip("curl is not installed, and the pack's thread command calls the service with it")
-	}
 	ad, _ := slackDecl(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -678,19 +727,17 @@ func TestSlackPackThreadKeepsTheTokenOutOfArguments(t *testing.T) {
 			_, _ = io.WriteString(w, `{"ok":true,"ts":"1729157300.000900"}`)
 		case "conversations.replies":
 			_, _ = io.WriteString(w, `{"ok":true,"has_more":false,"messages":[]}`)
+		case "files.info":
+			_, _ = io.WriteString(w, `{"ok":true,"file":{"size":3,"url_private_download":"https://files.slack.com/files-pri/T012AB3CD-F012AB3CD/download/shed.png"}}`)
+		case "files-pri/T012AB3CD-F012AB3CD/download/shed.png":
+			_, _ = io.WriteString(w, "abc")
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer srv.Close()
 	ad.D.Base = srv.URL
-	bin := t.TempDir()
-	args := filepath.Join(bin, "args")
-	shim := "#!/bin/sh\nprintf '%s\\n' \"$@\" >>'" + args + "'\nexec '" + curl + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(shim), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	args := slackCurl(t, srv.URL)
 	const cred = "xoxb-MARKER-q2jq-token"
 	env := hooks.Envelope{Source: "slack", Type: "message", Thread: hooks.Thread{ID: "C012AB3CD:1729156800.000100"}}
 	if _, err := ad.Reply(context.Background(), env, "", "hello", "key-1", cred); err != nil {
@@ -699,11 +746,504 @@ func TestSlackPackThreadKeepsTheTokenOutOfArguments(t *testing.T) {
 	if _, err := ad.Thread(context.Background(), env, cred); err != nil {
 		t.Fatal(err)
 	}
+	if data, err := ad.File(context.Background(), hooks.FileRef{ID: "F012AB3CD", Name: "shed.png"}, t.TempDir(), 10, cred); err != nil || string(data) != "abc" {
+		t.Fatalf("file: %q, %v", data, err)
+	}
 	got, err := os.ReadFile(args)
 	if err != nil {
 		t.Fatalf("the stand-in curl was not run: %v", err)
 	}
 	if strings.Contains(string(got), "MARKER-q2jq-token") {
 		t.Error("the bot's token was an argument of curl")
+	}
+}
+
+// slackCurl puts a curl ahead of the real one on PATH for the test. It
+// records the arguments it is given, one a line, in the file it returns,
+// and runs the real one with an address on files.slack.com sent to the
+// stand-in file host instead: the file command fetches from that host
+// alone, which no test can serve under its name. An address on any other
+// host but the stand-in's is refused, so that a test never reaches the
+// network.
+func slackCurl(t *testing.T, filesHost string) string {
+	t.Helper()
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip("curl is not installed, and the pack's thread command calls the service with it")
+	}
+	bin := t.TempDir()
+	args := filepath.Join(bin, "args")
+	shim := `#!/bin/sh
+printf '%s\n' "$@" >>'` + args + `'
+n=$#
+while [ "$n" -gt 0 ]; do
+  a=$1
+  shift
+  n=$((n - 1))
+  case $a in
+  https://files.slack.com/*) a='` + filesHost + `'/${a#https://files.slack.com/} ;;
+  http://127.0.0.1:*) ;;
+  http://* | https://*) echo "stand-in curl: $a is no address the test serves" >&2; exit 99 ;;
+  esac
+  set -- "$@" "$a"
+done
+exec '` + curl + `' "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return args
+}
+
+// slackFile is a file the stand-in holds: what files.info answers of it and
+// what the address it gives serves.
+type slackFile struct {
+	name string
+	data []byte
+	// said is the size files.info gives where it is not the bytes' own.
+	said int
+	// url is the download address files.info gives where it is not the
+	// file's own on files.slack.com; "-" gives none.
+	url string
+	// err is files.info's refusal of the file.
+	err string
+	// status is what the file host answers in place of the bytes.
+	status int
+	// endless has the file host stream until its reader stops.
+	endless bool
+}
+
+// slackFiles stands in for the two hosts a file is fetched from: the Web
+// API's files.info, a read method that takes its argument form-encoded, and
+// the file host, which serves a download address's bytes to the bot's
+// bearer token alone. Each request is counted by its path, and those to the
+// file host apart, since a command that is refused has asked it nothing.
+type slackFiles struct {
+	token   string
+	files   map[string]slackFile
+	liedone chan struct{}
+
+	mu        sync.Mutex
+	seen      []string
+	downloads int
+	sent      int
+}
+
+func (s *slackFiles) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.seen = append(s.seen, r.URL.Path)
+	s.mu.Unlock()
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/files-pri/T012AB3CD-"); ok {
+		s.download(w, r, strings.SplitN(rest, "/", 2)[0])
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path != "/files.info" {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"ok":false,"error":"unknown_method"}`)
+		return
+	}
+	raw, _ := io.ReadAll(r.Body)
+	form, _ := url.ParseQuery(string(raw))
+	id := form.Get("file")
+	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	f, known := s.files[id]
+	switch {
+	case media != "application/x-www-form-urlencoded" || id == "":
+		_, _ = io.WriteString(w, `{"ok":false,"error":"invalid_arguments"}`)
+	case r.Header.Get("Authorization") != "Bearer "+s.token:
+		_, _ = io.WriteString(w, `{"ok":false,"error":"invalid_auth"}`)
+	case !known:
+		_, _ = io.WriteString(w, `{"ok":false,"error":"file_not_found"}`)
+	case f.err != "":
+		_, _ = fmt.Fprintf(w, `{"ok":false,"error":%q,"needed":"files:read"}`, f.err)
+	default:
+		size := len(f.data)
+		if f.said != 0 {
+			size = f.said
+		}
+		addr := f.url
+		if addr == "" {
+			addr = "https://files.slack.com/files-pri/T012AB3CD-" + id + "/download/" + f.name
+		}
+		file := map[string]any{"id": id, "name": f.name, "mimetype": "image/png", "size": size}
+		if addr != "-" {
+			file["url_private_download"] = addr
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "file": file})
+	}
+}
+
+func (s *slackFiles) download(w http.ResponseWriter, r *http.Request, id string) {
+	s.mu.Lock()
+	s.downloads++
+	s.mu.Unlock()
+	f, known := s.files[id]
+	switch {
+	case r.Header.Get("Authorization") != "Bearer "+s.token || !known:
+		http.Error(w, "forbidden", http.StatusForbidden)
+	case f.status != 0:
+		if f.status >= 300 && f.status < 400 {
+			w.Header().Set("Location", "http://"+r.Host+"/redirect-target")
+		}
+		http.Error(w, "refused", f.status)
+	case f.endless:
+		// Flushing first omits Content-Length: the reader must stop a
+		// chunked stream at its bound instead of trusting a size. The body
+		// is unbounded, so the count cannot depend on how much the kernel's
+		// buffers hold: writes repeat until one fails, stopping only at
+		// lyingStop.
+		flusher := w.(http.Flusher)
+		flusher.Flush()
+		chunk := bytes.Repeat([]byte("l"), 1024)
+		sent := 0
+		for sent < lyingStop {
+			n, err := w.Write(chunk)
+			sent += n
+			flusher.Flush()
+			if err != nil {
+				break
+			}
+		}
+		s.mu.Lock()
+		s.sent = sent
+		s.mu.Unlock()
+		select {
+		case s.liedone <- struct{}{}:
+		default:
+		}
+	default:
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(f.data)
+	}
+}
+
+func (s *slackFiles) requests() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.seen...)
+}
+
+func (s *slackFiles) asked() (downloads, sent int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.downloads, s.sent
+}
+
+// A file is fetched in two calls, files.info and then the address it gives
+// for the file on files.slack.com, the bot's token a bearer header on each,
+// into the directory the core made, and answered as its path and size. The
+// file is called by its id and the extension of its name, and by nothing
+// else of the name. Each of these is refused with nothing left in the
+// directory and the file host asked for nothing: a scope the app lacks
+// (files.info's missing_scope), a file Slack does not know, an address on
+// another host or none, a size over the bound by files.info, and an id or a
+// bound the command was handed that mean nothing. A body over the bound
+// that files.info did not say, by its length or by a stream that never
+// ends, and a download the host refuses or redirects, are refused with
+// nothing left too.
+// The token is in no argument, no error, and no request to another host.
+func TestSlackPackFile(t *testing.T) {
+	ad, _ := slackDecl(t)
+	const cred = "xoxb-MARKER-wcmq-token"
+	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte("p"), 32)...)
+	elsewhere := func(addr string) slackFile { return slackFile{name: "a.png", data: png, url: addr} }
+	stub := &slackFiles{token: cred, liedone: make(chan struct{}, 1), files: map[string]slackFile{
+		"F012AB3CD": {name: "shed.png", data: png},
+		"F0BIG0000": {name: "big.png", data: bytes.Repeat([]byte("b"), 100)},
+		"F0ONEOVER": {name: "over.png", data: append(bytes.Clone(png), 'x'), said: len(png)},
+		"F0LYING00": {name: "lying.png", data: []byte("lying"), said: 4, endless: true},
+		"F0FORBID0": {name: "no.png", data: png, status: http.StatusForbidden},
+		"F0NOSCOPE": {name: "a.png", data: png, err: "missing_scope"},
+		"F0OTHER00": elsewhere("https://evil.example/files-pri/T012AB3CD-F0OTHER00/download/a.png"),
+		"F0LOOKS00": elsewhere("https://files.slack.com.evil.example/files-pri/T012AB3CD-F0LOOKS00/download/a.png"),
+		"F0PLAIN00": elsewhere("http://files.slack.com/files-pri/T012AB3CD-F0PLAIN00/download/a.png"),
+		"F0USER000": elsewhere("https://files.slack.com@evil.example/files-pri/T012AB3CD-F0USER000/download/a.png"),
+		"F0NOURL00": elsewhere("-"),
+		"F0REDIR00": {name: "redirect.png", data: []byte("redirect page"), status: http.StatusFound},
+	}}
+	srv := httptest.NewServer(stub)
+	defer srv.Close()
+	ad.D.Base = srv.URL
+	args := slackCurl(t, srv.URL)
+	// A default curl config can add URLs and redirects to a call. These
+	// credentialed requests ignore it so they use only the address the pack
+	// chose. A command gets HOME and not CURL_HOME, so HOME is where the
+	// config has to stand for curl to find it.
+	curlHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(curlHome, ".curlrc"), []byte("location\nurl = \""+srv.URL+"/curlrc-target\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", curlHome)
+	t.Cleanup(func() {
+		if slices.Contains(stub.requests(), "/curlrc-target") {
+			t.Error("curl read the default config: the stub served /curlrc-target")
+		}
+	})
+	ctx := context.Background()
+	// get fetches one file into a directory of its own and says what is
+	// left there: the core removes the directory after it reads the file.
+	get := func(ref hooks.FileRef, max int64) ([]byte, []string, error) {
+		t.Helper()
+		dir := t.TempDir()
+		data, err := ad.File(ctx, ref, dir, max, cred)
+		var left []string
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			left = append(left, e.Name())
+			if info, err := e.Info(); err == nil && info.Mode().Perm() != 0o600 {
+				t.Errorf("%s is mode %04o, want 0600: the bytes are a stranger's", e.Name(), info.Mode().Perm())
+			}
+		}
+		return data, left, err
+	}
+	// The file at the bound, whose size files.info says: its own bytes, in
+	// a file called by its id and the extension of its name, after the two
+	// calls and no more.
+	data, left, err := get(hooks.FileRef{ID: "F012AB3CD", Name: "shed.png", Type: "photo"}, int64(len(png)))
+	if err != nil || !bytes.Equal(data, png) || !reflect.DeepEqual(left, []string{"F012AB3CD.png"}) {
+		t.Fatalf("shed.png: %q left %q, %v", data, left, err)
+	}
+	if got, want := stub.requests(), []string{"/files.info", "/files-pri/T012AB3CD-F012AB3CD/download/shed.png"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("requests = %q, want %q", got, want)
+	}
+	// A name is the sender's text: nothing of it but a plain extension
+	// reaches the file's name.
+	for name, file := range map[string]string{
+		"archive.tar.gz": "F012AB3CD.gz", "a/../../b.PNG": "F012AB3CD.PNG", "evil.sh;rm": "F012AB3CD",
+		"noext": "F012AB3CD", "": "F012AB3CD", "..": "F012AB3CD", "x.": "F012AB3CD", ".png": "F012AB3CD.png",
+	} {
+		if _, left, err := get(hooks.FileRef{ID: "F012AB3CD", Name: name}, 50); err != nil || !reflect.DeepEqual(left, []string{file}) {
+			t.Errorf("a file named %q was left as %q, want %q: %v", name, left, file, err)
+		}
+	}
+	before, _ := stub.asked()
+	for _, tc := range []struct {
+		name string
+		ref  hooks.FileRef
+		max  int64
+		want string
+	}{
+		{"a scope the app lacks", hooks.FileRef{ID: "F0NOSCOPE"}, 50, "slack missing_scope"},
+		{"a file Slack does not know", hooks.FileRef{ID: "F0GONE000"}, 50, "slack file_not_found"},
+		{"an address on another host", hooks.FileRef{ID: "F0OTHER00"}, 50, "no download address on files.slack.com"},
+		{"an address on a host that only starts like Slack's", hooks.FileRef{ID: "F0LOOKS00"}, 50, "no download address on files.slack.com"},
+		{"an address on plain http", hooks.FileRef{ID: "F0PLAIN00"}, 50, "no download address on files.slack.com"},
+		{"an address that has Slack's host for its user", hooks.FileRef{ID: "F0USER000"}, 50, "no download address on files.slack.com"},
+		{"no address", hooks.FileRef{ID: "F0NOURL00"}, 50, "no download address on files.slack.com"},
+		{"a size over the bound", hooks.FileRef{ID: "F0BIG0000"}, 50, "100 bytes, over the limit of 50"},
+		{"a size a byte over the bound", hooks.FileRef{ID: "F012AB3CD"}, int64(len(png)) - 1, "40 bytes, over the limit of 39"},
+		{"an id that is no file id", hooks.FileRef{ID: "../F012AB3CD"}, 50, "no file id"},
+		{"no id", hooks.FileRef{}, 50, "no ref.id"},
+		{"no bound", hooks.FileRef{ID: "F012AB3CD"}, 0, "no max_bytes"},
+	} {
+		_, left, err := get(tc.ref, tc.max)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), cred) || len(left) != 0 {
+			t.Errorf("%s: left %q, err %v, want %q", tc.name, left, err, tc.want)
+		}
+	}
+	if after, _ := stub.asked(); after != before {
+		t.Errorf("the file host was asked %d times for files that are refused before the download", after-before)
+	}
+	// What files.info did not say: the bytes are one over the bound by
+	// their length, a stream never ends, and the host refuses.
+	for _, tc := range []struct {
+		name string
+		ref  hooks.FileRef
+		max  int64
+		want string
+	}{
+		{"a body a byte over the bound", hooks.FileRef{ID: "F0ONEOVER"}, int64(len(png)), "over the limit of 40 bytes"},
+		{"a body that never ends", hooks.FileRef{ID: "F0LYING00"}, 50, "over the limit of 50 bytes"},
+		{"a download the host refuses", hooks.FileRef{ID: "F0FORBID0"}, 50, "did not download (curl exit 22)"},
+		{"a redirect is not a file", hooks.FileRef{ID: "F0REDIR00"}, 50, "file host answered HTTP 302"},
+	} {
+		_, left, err := get(tc.ref, tc.max)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), cred) || len(left) != 0 {
+			t.Errorf("%s: left %q, err %v, want %q", tc.name, left, err, tc.want)
+		}
+	}
+	// The handler may still be writing when the download returns: wait for
+	// its count before reading it.
+	select {
+	case <-stub.liedone:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the endless download's handler never finished")
+	}
+	if _, sent := stub.asked(); sent >= lyingStop {
+		t.Errorf("the reader drained a stream with no end: %d bytes against a 50-byte bound", sent)
+	}
+	// The token went in a header on the stand-in curl's stdin: the file host
+	// served the one fetch it was handed it for, and it is in no argument.
+	got, err := os.ReadFile(args)
+	if err != nil {
+		t.Fatalf("the stand-in curl was not run: %v", err)
+	}
+	if strings.Contains(string(got), "MARKER-wcmq-token") {
+		t.Error("the bot's token was an argument of curl")
+	}
+	if !strings.Contains(string(got), "https://files.slack.com/files-pri/T012AB3CD-F012AB3CD/download/shed.png") || strings.Contains(string(got), "evil.example") {
+		t.Errorf("curl was handed addresses other than Slack's: %s", got)
+	}
+}
+
+// A kept Slack delivery's files are fetched after it is answered, with the
+// bot's token from the source's env file, into the blob store, and
+// recorded beside the event, and a hook_files event says so: the delivery
+// path as the yard runs it, from the signed post to the blob. A source with
+// no token set keeps the refs alone and has no such event; a file over the
+// yard's limit by the size the event gave is recorded as not taken and is
+// never asked for; and a redelivery fetches nothing twice.
+func TestSlackPackFetchesFiles(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq is not installed, and the pack's commands are written in it")
+	}
+	ctx := context.Background()
+	const cred = "xoxb-MARKER-wcmq-fetch-token"
+	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte("p"), 100)...)
+	stub := &slackFiles{token: cred, files: map[string]slackFile{"F012AB3CD": {name: "shed.png", data: png}}}
+	srv := httptest.NewServer(stub)
+	defer srv.Close()
+	slackCurl(t, srv.URL)
+
+	home := t.TempDir()
+	r := newDepot(t)
+	r.home = home
+	r.rc = hooks.NewReceiver(r.own, home, nil)
+	r.rc.SetClock(func() time.Time { return r.now })
+	r.srv.Config.Handler = r.rc.Handler()
+	d, dir, text := slackParse(t)
+	if err := d.CopyCommandFiles(dir, home); err != nil {
+		t.Fatal(err)
+	}
+	scripttest.Relink(t, filepath.Join(home, "sources", d.Name))
+	if _, err := r.st.PutSource(ctx, "slack.yaml", strings.Replace(text, "base: https://slack.com/api", "base: "+srv.URL, 1), "me"); err != nil {
+		t.Fatal(err)
+	}
+	signing := filepath.Join(home, "slack.secret")
+	if err := os.WriteFile(signing, []byte(secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.PutHook(ctx, store.Hook{Name: "slack", Source: "slack", SecretFile: signing}, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.AddUser(ctx, "ada", "me"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.SetIdentity(ctx, "ada", "slack", store.Identity{ID: "U012AB3CD"}, "ada"); err != nil {
+		t.Fatal(err)
+	}
+	r.now = time.Now()
+	post := func(body []byte) uint64 {
+		t.Helper()
+		ts := strconv.FormatInt(r.now.Unix(), 10)
+		req, err := http.NewRequest(http.MethodPost, r.srv.URL+"/hooks/slack", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Slack-Request-Timestamp", ts)
+		req.Header.Set("X-Slack-Signature", "v0="+slackSign(secret, ts, body))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("answered %d %s", resp.StatusCode, raw)
+		}
+		r.rc.Wait()
+		if strings.Contains(string(raw), `"duplicate"`) {
+			return 0
+		}
+		return telegramSeq(t, string(raw))
+	}
+	files := func(seq uint64) []store.BlobRef {
+		t.Helper()
+		got, err := r.st.DeliveryFiles(ctx, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	// The deliveries the hook_files events name, oldest first: a device
+	// reads their files again on each.
+	landed := func() []uint64 {
+		t.Helper()
+		var seqs []uint64
+		for _, e := range r.eventsOfKind(t, store.HookFiles) {
+			n, _ := e.Data["seq"].(float64)
+			seqs = append(seqs, uint64(n))
+		}
+		return seqs
+	}
+	// No token set for the source: the delivery keeps its ref alone, and
+	// the service is asked nothing.
+	photo := fixture(t, "slack_message_file.json")
+	first := post(photo)
+	if got := files(first); got != nil || landed() != nil {
+		t.Fatalf("fetched without a token: %+v, hook_files for %v", got, landed())
+	}
+	if got := stub.requests(); len(got) != 0 {
+		t.Fatalf("the service was asked %q without a token", got)
+	}
+	env := filepath.Join(t.TempDir(), "slack.env")
+	if err := os.WriteFile(env, []byte("SLACK_BOT_TOKEN="+cred+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.SetSource(ctx, "slack", store.SourceEnvFile, env, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.SetSetting(ctx, store.BlobMaxSetting, "8192", "me"); err != nil {
+		t.Fatal(err)
+	}
+	// The photo, sent again as another message, is fetched, kept as a blob
+	// and recorded on its delivery.
+	var body map[string]any
+	if err := json.Unmarshal(photo, &body); err != nil {
+		t.Fatal(err)
+	}
+	body["event_id"] = "Ev012AB3CD60"
+	again, _ := json.Marshal(body)
+	seq := post(again)
+	got := files(seq)
+	if len(got) != 1 || got[0].NotTaken != "" || got[0].Kind() != "image" || got[0].Bytes != int64(len(png)) || got[0].Name != "shed.png" {
+		t.Fatalf("the photo's files = %+v", got)
+	}
+	if kept, err := os.ReadFile(r.own.BlobPath(got[0].Hash)); err != nil || !bytes.Equal(kept, png) {
+		t.Fatalf("the photo's blob: %q, %v", kept, err)
+	}
+	if want := []uint64{seq}; !reflect.DeepEqual(landed(), want) {
+		t.Fatalf("hook_files after the photo's fetch names %v, want %v", landed(), want)
+	}
+	asked := len(stub.requests())
+	if asked != 2 {
+		t.Fatalf("the photo took %d requests: %q", asked, stub.requests())
+	}
+	// The PDF is over the yard's limit by the size the event says: its
+	// reason says it, and it is never downloaded.
+	pdf := post(fixture(t, "slack_message_file_pdf.json"))
+	got = files(pdf)
+	if len(got) != 1 || got[0].Hash != "" || got[0].Name != "shed-plans.pdf" || got[0].Bytes != 123456 ||
+		!strings.Contains(got[0].NotTaken, "document of 123456 bytes, over the yard's limit of 8192") {
+		t.Fatalf("the PDF's files = %+v", got)
+	}
+	if len(stub.requests()) != asked {
+		t.Fatalf("the PDF over the limit was asked for: %q", stub.requests()[asked:])
+	}
+	if want := []uint64{seq, pdf}; !reflect.DeepEqual(landed(), want) {
+		t.Fatalf("hook_files after the PDF names %v, want %v", landed(), want)
+	}
+	// A redelivery of the photo is a duplicate, and fetches nothing again.
+	if dup := post(again); dup != 0 {
+		t.Fatalf("a redelivery was kept as %d", dup)
+	}
+	if len(stub.requests()) != asked {
+		t.Fatalf("a redelivery was fetched: %q", stub.requests()[asked:])
+	}
+	// Nothing is left where the files were fetched to.
+	if left, _ := os.ReadDir(filepath.Join(home, "tmp")); len(left) != 0 {
+		t.Fatalf("left behind under tmp: %v", left)
 	}
 }

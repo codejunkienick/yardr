@@ -203,6 +203,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /sessions", s.handleSessions)
 	s.mux.HandleFunc("GET /crew", s.handleCrew)
 	s.mux.HandleFunc("GET /previews", s.handlePreviews)
+	s.mux.HandleFunc("GET /pages", s.handlePages)
+	s.mux.HandleFunc("GET /pages/{id}", s.handlePage)
 	s.mux.HandleFunc("GET /flows", s.handleFlows)
 	s.mux.HandleFunc("GET /beads", s.handleBeads)
 	s.mux.HandleFunc("GET /beads/{id}", s.handleBead)
@@ -221,9 +223,12 @@ func (s *Server) routes() {
 	// the Config entry, with /config as their hub.
 	s.mux.HandleFunc("GET /pairing", s.handlePairing)
 	s.mux.HandleFunc("GET /pairing.png", s.handlePairingPNG)
+	s.mux.HandleFunc("GET /pairing/fresh/{ask}/{state}", s.handlePairingFresh)
 	s.mux.HandleFunc("GET /config", s.handleConfig)
-	// The delegation toggle's return from its sign-in, and the delegated
-	// records' list and a record's page (delegation.go).
+	s.mux.HandleFunc("GET /people", s.handlePeople)
+	// The return from a Config toggle's sign-in, the delegation switch's or
+	// the Shell cards switch's, and the delegated records' list and a
+	// record's page (delegation.go).
 	s.mux.HandleFunc("GET /config/delegation/fresh/{state}", s.handleDelegationFresh)
 	s.mux.HandleFunc("GET /delegations", s.handleDelegations)
 	s.mux.HandleFunc("GET /delegations/{id}", s.handleDelegation)
@@ -405,23 +410,7 @@ func (s *Server) PagesHandler() http.Handler {
 			return
 		}
 		r = verified
-		h := w.Header()
-		h.Set("Content-Security-Policy", scriptedPolicy)
-		// The policy cannot keep a running script from navigating the
-		// page away with its words in the address, from opening a
-		// preconnect, or from WebRTC. Where a browser honours this header
-		// (Chromium 152 and later) the navigation and the preconnect are
-		// stopped and WebRTC is narrowed to one STUN request; the price
-		// is the page's links, since a click cannot be told from a
-		// script. A browser that does not know it ignores it. Only this
-		// origin carries it: a page opened on the view runs no script
-		// and keeps its links (docs/web.md).
-		h.Set("Connection-Allowlist", "(response-origin)")
-		h.Set("Cross-Origin-Resource-Policy", "same-origin")
-		h.Set("X-Content-Type-Options", "nosniff")
-		// no-referrer stays here: the sandbox origin is opaque, has no
-		// forms (form-action 'none'), and must leak nothing.
-		h.Set("Referrer-Policy", "no-referrer")
+		scriptedHeaders(w.Header())
 		s.pagesMux.ServeHTTP(w, r)
 	})
 }
@@ -446,8 +435,14 @@ func (s *Server) SetPagesHost(host string) { s.pagesHost = host }
 // reaches it, without a scheme: a reader on this machine goes straight
 // to where the origin listens, and a reader elsewhere goes by the name
 // it reached the view by — the origin's public one where one is given —
-// on the origin's port, which a proxy forwards beside the view's.
-func (s *Server) runBase(hostport string) string {
+// on the origin's port, which a proxy forwards beside the view's. When
+// the request came through the edge (a non-empty base-path prefix), it
+// returns "" so templates omit Run links: the edge forwards only the
+// view's address, not the sandbox origin's.
+func (s *Server) runBase(ctx context.Context, hostport string) string {
+	if prefixOf(ctx) != "" {
+		return ""
+	}
 	host, port, err := net.SplitHostPort(s.pagesAddr)
 	if err != nil {
 		host, port, _ = net.SplitHostPort(store.DefaultWebPagesAddr)
@@ -537,6 +532,9 @@ type Page struct {
 	// sign-in lands on is read at the bead's own address, since the return's
 	// is spent.
 	self string
+	// bare draws the page in an error page's shell (view.Bare), which reads
+	// nothing of the yard: the pairing pages', whose viewer reads no bead.
+	bare bool
 }
 
 // Overview is the overview the page was drawn from, for the two pages that
@@ -611,7 +609,7 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, p Page) {
 		return
 	}
 	v := s.bare(r, p)
-	if p.Template != "error" && p.Template != "unbuilt" {
+	if p.Template != "error" && p.Template != "unbuilt" && !p.bare {
 		v.Bare, v.Head, v.Stream, v.Live = false, p.head, p.stream, p.live
 		if p.self != "" {
 			v.Self = p.self
@@ -870,16 +868,20 @@ func (s *Server) ActAs(user string) (token string) {
 }
 
 // postRoutes registers the routes that take a write: the talk page's
-// form, the bead page's own, pairing's, and the Previews page's. ActAs
-// and UseJWT each register them once, and never together: a view acts
-// as its fixed user or per request, not both.
+// form, the bead page's own, pairing's, the People page's invite, and the
+// Previews page's. ActAs and UseJWT each register them once, and never
+// together: a view acts as its fixed user or per request, not both.
 func (s *Server) postRoutes() {
 	s.mux.HandleFunc("POST /talk", s.handleTalkPost)
 	s.mux.HandleFunc("POST /beads/{id}", s.handleBeadPost)
+	s.mux.HandleFunc("POST /pages/{id}", s.handlePagePost)
 	s.mux.HandleFunc("POST /pairing", s.handlePairingPost)
+	s.mux.HandleFunc("POST /pairing/{ask}", s.handlePairingApprove)
+	s.mux.HandleFunc("POST /people", s.handlePeoplePost)
 	s.mux.HandleFunc("POST /previews", s.handlePreviewsPost)
 	s.mux.HandleFunc("POST /telemetry", s.handleTelemetryPost)
 	s.mux.HandleFunc("POST /config/delegation", s.handleDelegationPost)
+	s.mux.HandleFunc("POST /config/switch/shell_cards", s.handleShellCardsPost)
 }
 
 // As is the user the view acts as, "" when it acts as none.

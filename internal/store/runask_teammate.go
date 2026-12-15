@@ -180,7 +180,7 @@ func (w *wtx) userInviteCard(argv []string, asking bool) (AskRun, error) {
 	does := []string{
 		fmt.Sprintf("adds the user %s with the role %s, and maps %s to %s in %s: signed in at the edge as %s, they act as %s.", name, role, email, name, WebJWTUsersSetting, email, name),
 		fmt.Sprintf("reports the invite to the edge for the yard %s/%s (member add): until the report lands the card reads as not yet at the edge, and nobody is admitted meanwhile.", edge.Handle, edge.Name),
-		"they set a password from the mail the edge sends to this email, then sign in; nothing the operator holds admits them.",
+		"the edge mails this email a link to set a password unless an account there holds it already, and the result says which; they then sign in, and nothing the operator holds admits them.",
 	}
 	if !crewTalk {
 		does = append(does, fmt.Sprintf("%s can write to no crew member on the operator's subscription. They are marked own-login-only; each crew member serves them only where its for= allows them and their env with it stands.", name))
@@ -468,9 +468,9 @@ func (w *wtx) inviteTeammate(ctx context.Context, name, email, role string, crew
 	}
 }
 
-// InviteTeammate is inviteTeammate as its own write, for the server that
+// WriteInvite is inviteTeammate as its own write, for the server that
 // carries an approved invite out.
-func (s *Store) InviteTeammate(ctx context.Context, name, email, role string, crewTalk bool, actor string) error {
+func (s *Store) WriteInvite(ctx context.Context, name, email, role string, crewTalk bool, actor string) error {
 	return s.write(func(w *wtx) error { return w.inviteTeammate(ctx, name, email, role, crewTalk, actor) })
 }
 

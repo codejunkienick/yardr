@@ -1,0 +1,33 @@
+{{- /* /pages, a list page: published pages the acting user may read at the
+       boundary, newest first. A view with no acting user lists none. */}}
+{{define "content"}}
+{{- with .Data}}
+{{- $d := .}}
+<article class="wv-page" data-kind="{{$.Kind}}">
+  <header class="wv-head">
+    <h1 class="wv-title">Pages</h1>
+    <p class="wv-meta">{{.Line}}</p>
+  </header>
+  {{- if .Pages}}
+  <ol>
+    {{- range .Pages}}
+    <li>
+      <a class="wv-srow" href="{{at "/pages/"}}{{.ID}}">
+        <span class="wv-dot"></span>
+        <span>
+          <span class="wv-srow__name">{{.Title}}</span><br>
+          <span class="wv-srow__meta"><span class="wv-id">{{.ID}}</span><span class="wv-sep">·</span>v{{.Version}}{{with .Originator}}<span class="wv-sep">·</span>for {{.}}{{end}}{{with .Author}}<span class="wv-sep">·</span>by {{.}}{{end}}{{if .Shared}}<span class="wv-sep">·</span>shared{{end}}</span>
+        </span>
+        <span class="wv-srow__end"><span>{{$d.RowAge .PublishedAt}}</span></span>
+      </a>
+    </li>
+    {{- end}}
+  </ol>
+  {{- else if .As}}
+  <p class="wv-none">No pages yet. Publish one with <code>yardr page publish</code>.</p>
+  {{- else}}
+  <p class="wv-none">Start the view with <code>--as</code> to see your published pages.</p>
+  {{- end}}
+</article>
+{{- end}}
+{{end}}

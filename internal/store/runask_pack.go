@@ -61,16 +61,13 @@ type AskPlanObject struct {
 	Env []string `json:"env,omitempty"`
 	// Of a file: its hashes whole, old and new, the pack's text and the
 	// unified diff old against new. OldText is carried only for a replaced
-	// file, so a card can show the yard's side whole without implying that
-	// other changes carry it too.
-	FileOldSHA string `json:"file_old_sha256,omitempty"`
-	FileNewSHA string `json:"file_new_sha256,omitempty"`
-	// OldText is carried for a replaced file so a card can show what it
-	// overwrites; nil means it was not carried, while a pointer to empty is an
-	// existing empty file.
-	OldText *string `json:"old_text,omitempty"`
-	Text    string  `json:"text,omitempty"`
-	Diff    string  `json:"diff,omitempty"`
+	// file, so a card shows what it overwrites; nil means it was not carried,
+	// while a pointer to empty is an existing empty file.
+	FileOldSHA string  `json:"file_old_sha256,omitempty"`
+	FileNewSHA string  `json:"file_new_sha256,omitempty"`
+	OldText    *string `json:"old_text,omitempty"`
+	Text       string  `json:"text,omitempty"`
+	Diff       string  `json:"diff,omitempty"`
 }
 
 // AskChange is one change of a plan object, as printPlan prints it.
@@ -466,8 +463,10 @@ func (w *wtx) packApplyCard(run AskRun, asking bool) (AskRun, error) {
 		for _, o := range reading.Plan.Objects {
 			if o.OldText != nil {
 				payload += len(*o.OldText)
+			} else {
+				payload += len(o.Diff) // a whole card shows it; beside OldText it is derived
 			}
-			payload += len(o.Text) + len(o.Diff)
+			payload += len(o.Text)
 		}
 		does, err := w.packDepotDoes(packName, reading, carried, decls)
 		if err != nil {

@@ -33,7 +33,7 @@ import (
 // design yardr-xdg5 3.1): how far the yardmaster may run an operator's
 // commands for them without asking. The value is stored as typed and read as
 // a DelegationStep. Unset, it reads as hosted reads. It is Alone
-// (settingAsk's default), and the run ask's one exception is settingSetAsk's.
+// (settingAsk's default), and its run ask is one of settingSetAsk's exceptions.
 const DelegationSetting = "yardmaster_delegation"
 
 // DelegationStep is how far the switch opens the yardmaster's hands, each step
@@ -99,26 +99,37 @@ func delegationOn(tx *bolt.Tx) (bool, error) {
 }
 
 // settingSetAsk is the mark a settings set proposal carries: each value of
-// the switch is Askable, so an operator with no terminal sets its step by
-// approving a card (3.1); unsetting it, and every other key, keep
-// settingAsk's mark.
+// yardmaster_delegation is Askable, so an operator with no terminal sets its
+// step by approving a card (3.1), and so are on and off for ask_defaults and
+// any span for ask_default_min; unsetting any of the three, and every other
+// key, keep settingAsk's mark.
 func settingSetAsk(key, value string) AskClass {
-	if key == DelegationSetting && slices.Contains(delegationValues, value) {
+	if key == DelegationSetting && slices.Contains(delegationValues, value) ||
+		key == AskDefaultsSetting && checkAskDefaults(value) == nil ||
+		key == AskDefaultMinSetting && checkAskDefaultMin(value) == nil {
 		return Askable
 	}
 	return settingAsk(key)
 }
 
 // settingSetWeight weighs a settings set card: raising the step of the switch
-// is trust, so its approval takes the fresh sign-in a strong card takes. The
-// step it stands at is read in this write, since a value at it or below it
-// narrows or changes nothing; every other setting is routine as before.
+// is trust, so its approval takes the fresh sign-in a strong card takes, and
+// so are turning ask_defaults on and any span for ask_default_min, which let
+// the yard answer an agent's ask itself. What narrows or changes nothing weighs
+// nothing: off, and a step at or below the one the switch stands at, which is
+// read in this write. Every other setting is routine as before.
 func settingSetWeight(w *wtx, run AskRun) ([]AskWeight, error) {
-	if run.Argv[2] != DelegationSetting {
+	key, value := run.Argv[2], run.Argv[3]
+	switch {
+	case key == AskDefaultsSetting && value == "on":
+		return []AskWeight{weighs(WeightTrust, "the yard answers an agent's ask with its default when nobody has answered by the time named, and tells nobody")}, nil
+	case key == AskDefaultMinSetting:
+		return []AskWeight{weighs(WeightTrust, "the soonest the yard may answer an ask with its default: "+value)}, nil
+	case key != DelegationSetting:
 		return nil, nil
 	}
 	now, err := delegationStep(w.Tx)
-	if to := DelegationStepOf(run.Argv[3]); err == nil && to > now {
+	if to := DelegationStepOf(value); err == nil && to > now {
 		return []AskWeight{weighs(WeightTrust, "the yardmaster may run more of the operator's commands without asking: "+to.String())}, nil
 	}
 	return nil, err

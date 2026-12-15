@@ -25,6 +25,9 @@ const (
 	metaMergeHead = "merge_head"
 )
 
+// askBeside is all a stage card's pick may write (records:, labels:, stagehead.go).
+var askBeside = map[string][]string{"records": {metaAcceptedHead, metaMergeHead}, "labels": {labelMergeOK}}
+
 // prAgent holds records from a bead's agent (beadAgent) or a crew member's
 // pane. A crew member owns no bead, so its pane reaches no own-bead exception;
 // other caller classes keep beadAgent's existing treatment.

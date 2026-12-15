@@ -1,8 +1,6 @@
-// The user identity row of the run-ask list (runList): a user's
-// identity in a source. It has what a row has: how its words are read
-// into one stored form, the command's own check as the asker, the card
-// the yard writes from its records, why an approval of an older card
-// is refused, and the store function that makes the change.
+// The identity rows of the run-ask list (runList): who a user or a crew
+// member is in a source. They are one shape, and an identityParty holds
+// what differs between them.
 package store
 
 import (
@@ -12,29 +10,72 @@ import (
 	"strings"
 )
 
-// userIdentityUse is how a refusal names the user identity a run ask takes.
-const userIdentityUse = "yardr user identity <user> --source <source> [--id <id>] [--key <key>]"
+// identityParty is whose identity a row says: word begins its command and
+// names its events' party and its Seen key, says is the card's first
+// sentence (of the name, who, the source and who) and weighs the weight's
+// line (of who, the source and the name).
+type identityParty struct {
+	word, noun, they, have, use string
+	says, heard, weight, weighs string
+	act                         Action
+	bucket                      []byte
+}
 
-// parseUserIdentity reads the words of user identity <user> with its
-// --source and --id and --key, one of the two at least, as the crew
-// row reads its. Listing (--source left out) and removing (--rm) are
-// no run ask: one needs no approval, and the other is typed.
-func parseUserIdentity(rest []string) ([]string, error) {
-	args, values, err := runWords(userIdentityUse, "user identity", "the operator's", rest, map[string]bool{"--source": true, "--id": true, "--key": true})
+var userParty = identityParty{
+	word: "user", noun: "user", they: "They are", have: "They have", act: ActIdentify, bucket: bUsers,
+	use:    "yardr user identity <user> --source <source> [--id <id>] [--key <key>]",
+	says:   "says the user %s is %s in %s: a thread opened there for them is assigned to %s.",
+	heard:  "heard as theirs",
+	weight: WeightAsUser, weighs: "%s in %s counts as the user %s",
+}
+
+var crewParty = identityParty{
+	word: "crew", noun: "crew member", they: "It is", have: "It has", act: ActMapIdentity, bucket: bCrew,
+	use:    "yardr crew identity <crew> --source <source> [--id <id>] [--key <key>]",
+	says:   "says the crew member %s is %s in %s: a mention or an assignment of %s there then reaches it.",
+	heard:  "dropped as the yard's own post",
+	weight: WeightTrust, weighs: "a mention of %s in %s reaches the crew member %s",
+}
+
+// row is the run list's row of the party's identity command. A user's is
+// theirs to say beside the operator, and a crew member's is not.
+func (p identityParty) row() runCommand {
+	c := runCommand{
+		words:       []string{p.word, "identity"},
+		use:         p.use,
+		description: "Who a " + p.noun + " is in a source (no --source: list)",
+		parse:       p.parse,
+		check:       p.check,
+		card:        p.card,
+		stale:       p.stale,
+		weigh:       p.weigh,
+		run:         p.run,
+	}
+	if p.word == userParty.word {
+		c.whose = func(argv []string) string { return argv[2] }
+	}
+	return c
+}
+
+// parse reads the name with its --source and --id and --key, one of the two
+// at least. Listing (--source left out) and removing (--rm) are no run ask:
+// one needs no approval, and the other is typed.
+func (p identityParty) parse(rest []string) ([]string, error) {
+	args, values, err := runWords(p.use, p.word+" identity", "the operator's", rest, map[string]bool{"--source": true, "--id": true, "--key": true})
 	if err != nil {
 		return nil, err
 	}
 	switch {
 	case len(args) != 1:
-		return nil, fmt.Errorf("--run takes %s: one user, not %d words", userIdentityUse, len(args))
+		return nil, fmt.Errorf("--run takes %s: one %s, not %d words", p.use, p.noun, len(args))
 	case len(values["--source"]) != 1:
-		return nil, fmt.Errorf("--run takes %s: one --source, not %d", userIdentityUse, len(values["--source"]))
+		return nil, fmt.Errorf("--run takes %s: one --source, not %d", p.use, len(values["--source"]))
 	case len(values["--id"]) > 1:
-		return nil, fmt.Errorf("--run takes %s: --id once, not %d times", userIdentityUse, len(values["--id"]))
+		return nil, fmt.Errorf("--run takes %s: --id once, not %d times", p.use, len(values["--id"]))
 	case len(values["--key"]) > 1:
-		return nil, fmt.Errorf("--run takes %s: --key once, not %d times", userIdentityUse, len(values["--key"]))
+		return nil, fmt.Errorf("--run takes %s: --key once, not %d times", p.use, len(values["--key"]))
 	case len(values["--id"]) == 0 && len(values["--key"]) == 0:
-		return nil, fmt.Errorf("--run takes %s: --id and/or --key", userIdentityUse)
+		return nil, fmt.Errorf("--run takes %s: --id and/or --key", p.use)
 	}
 	out := []string{args[0], "--source", values["--source"][0]}
 	for _, flag := range []string{"--id", "--key"} {
@@ -45,10 +86,10 @@ func parseUserIdentity(rest []string) ([]string, error) {
 	return out, nil
 }
 
-// userIdentityOf is the user, the source and the id and key of a parsed
-// user identity, each "" when the command leaves it out.
-func userIdentityOf(argv []string) (user, source, id, key string) {
-	user = argv[2]
+// identityWords are the name, the source and the id and key of a parsed
+// identity command, each of id and key "" when the command leaves it out.
+func identityWords(argv []string) (name, source, id, key string) {
+	name = argv[2]
 	for i := 3; i+1 < len(argv); i += 2 {
 		switch argv[i] {
 		case "--source":
@@ -59,69 +100,76 @@ func userIdentityOf(argv []string) (user, source, id, key string) {
 			key = argv[i+1]
 		}
 	}
-	return user, source, id, key
+	return name, source, id, key
 }
 
-// checkUserIdentity is saying who a user is in a source's own check as
-// the asker: it is that user's to say, or the operator's for them
-// (mayIdentify), and a crew member's proposal of it is the one's to
-// approve whom the ask is put to. It returns nil where the asker may
-// say it themselves, which askedRun refuses as needing no approval.
-func checkUserIdentity(ctx context.Context, w *wtx, argv []string, actor string) error {
-	user, _, _, _ := userIdentityOf(argv)
-	if err := w.may(ctx, actor, ActIdentify, Object{Kind: KindUser, Name: user}); err != nil {
-		// A crew member (or anyone else) may not say it, so the ask
-		// stands: say whose approval it takes, in mayIdentify's words.
+// check is the command's own check as the asker (mayIdentify for a user,
+// the operator's alone for a crew member): nil where the asker may say it
+// themselves, which askedRun refuses as needing no approval.
+func (p identityParty) check(ctx context.Context, w *wtx, argv []string, actor string) error {
+	if err := w.may(ctx, actor, p.act, Object{Kind: ObjectKind(p.word), Name: argv[2]}); err != nil {
+		// The asker may not say it, so the ask stands: say whose approval
+		// it takes, in the gate's words.
 		return &OperatorOnlyError{msg: err.Error(), ask: Askable}
 	}
 	return nil
 }
 
-// userIdentityCard is the card of user identity: which user and which
-// source, that threads opened there for them are then assigned to the
-// id or key, and what stood. Where the source hears by identity it
-// says the sender is then heard as theirs, and where the id or key
-// stands on the source's ignore list it says the mapping clears it, as
-// the write does. Asking refuses an identity that would change nothing.
-func (w *wtx) userIdentityCard(argv []string, asking bool) (AskRun, error) {
-	user, source, id, key := userIdentityOf(argv)
+// card says which party and source, what the mapping does and what stood.
+// Where the source hears by identity it says what becomes of a delivery
+// from the id or key, and where a user's mapping clears it from the
+// source's ignore list it says so, as the write does. Asking refuses what
+// would change nothing, or an identity another speaker of the yard holds.
+func (p identityParty) card(w *wtx, argv []string, asking bool) (AskRun, error) {
+	name, source, id, key := identityWords(argv)
 	src, d, err := sourceIn(w.Tx, source)
 	if err != nil {
 		return AskRun{}, err
 	}
-	u, err := getUser(w.Tx, user)
-	if err != nil {
+	var held struct{ Identities map[string]Identity }
+	if ok, err := get(w.Tx, p.bucket, name, &held); err != nil {
 		return AskRun{}, err
+	} else if !ok {
+		return AskRun{}, fmt.Errorf("%s %s: %w", p.noun, name, ErrNotFound)
 	}
 	unfolded, folded := key, foldIdentityKey(w.Tx, source, key)
 	key = folded
 	who := identitySays(id, key)
-	cur, had := u.Identities[source]
+	cur, had := held.Identities[source]
 	if asking && had && cur.ID == id && cur.Key == key {
-		return AskRun{}, fmt.Errorf("user %s is %s in %s already: the command would change nothing", user, who, source)
+		return AskRun{}, fmt.Errorf("%s %s is %s in %s already: the command would change nothing", p.noun, name, who, source)
 	}
-	does := []string{fmt.Sprintf("says the user %s is %s in %s: a thread opened there for them is assigned to %s.", user, who, source, who)}
+	if asking {
+		check := checkUserIdentityOneToOne
+		if p.word == crewParty.word {
+			check = checkCrewIdentityOneToOne
+		}
+		if err := check(w.Tx, name, source, Identity{ID: id, Key: key}); err != nil {
+			return AskRun{}, err
+		}
+	}
+	does := []string{fmt.Sprintf(p.says, name, who, source, who)}
 	if d.HearsByIdentity() {
-		does = append(does, fmt.Sprintf("%s hears by identity, so a delivery from %s is then heard as theirs.", source, who))
+		does = append(does, fmt.Sprintf("%s hears by identity, so a delivery from %s is then %s.", source, who, p.heard))
 	}
 	if unfolded != folded {
 		does = append(does, fmt.Sprintf("%s carries keys lowercase, so %s is stored as %s.", source, unfolded, folded))
 	}
 	if had {
-		does = append(does, fmt.Sprintf("They are %s in %s now.", identitySays(cur.ID, cur.Key), source))
+		does = append(does, fmt.Sprintf("%s %s in %s now.", p.they, identitySays(cur.ID, cur.Key), source))
 	} else {
-		does = append(does, fmt.Sprintf("They have no identity in %s now.", source))
+		does = append(does, fmt.Sprintf("%s no identity in %s now.", p.have, source))
 	}
 	var cleared []string
-	for _, held := range []string{id, key} {
-		if held != "" && slices.Contains(src.Ignored, held) {
-			cleared = append(cleared, held)
+	for _, ignored := range []string{id, key} {
+		if p.word == userParty.word && ignored != "" && slices.Contains(src.Ignored, ignored) {
+			cleared = append(cleared, ignored)
 		}
 	}
 	if len(cleared) > 0 {
 		does = append(does, fmt.Sprintf("%s is ignored in %s now, and the mapping clears that entry in the same write.", strings.Join(cleared, " and "), source))
 	}
-	back := []string{"user", "identity", user, "--source", source}
+	back := []string{p.word, "identity", name, "--source", source}
 	if had {
 		if cur.ID != "" {
 			back = append(back, "--id", cur.ID)
@@ -136,47 +184,65 @@ func (w *wtx) userIdentityCard(argv []string, asking bool) (AskRun, error) {
 	if err != nil {
 		return AskRun{}, err
 	}
+	backBy := "only the operator"
+	if p.word == userParty.word {
+		backBy = name + " or the operator"
+	}
 	return AskRun{
 		Argv:   argv,
 		Does:   does,
 		Back:   runCommandLine(back),
-		BackBy: user + " or the operator",
-		Seen:   map[string]string{"user " + user: seen(cur.ID, cur.Key), "source " + source: fingerprint},
+		BackBy: backBy,
+		Seen:   map[string]string{p.word + " " + name: seen(cur.ID, cur.Key), "source " + source: fingerprint},
 	}, nil
 }
 
-// userIdentityStale says why the ask seq for user identity is approved
-// no more: the source is another under its name, or the user holds
-// another identity there than the card says.
-func (w *wtx) userIdentityStale(seq uint64, was, now AskRun) error {
-	user, source, _, _ := userIdentityOf(was.Argv)
+// stale says why the ask seq is approved no more: the source is another
+// under its name, or the party holds another identity there than the card
+// says.
+func (p identityParty) stale(w *wtx, seq uint64, was, now AskRun) error {
+	name, source, _, _ := identityWords(was.Argv)
 	if err := w.staleSource(seq, source, was, now); err != nil {
 		return err
 	}
-	if key := "user " + user; was.Seen[key] != now.Seen[key] {
-		match := func(e Event) bool { return e.Data["user"] == user && e.Data["source"] == source }
+	if key := p.word + " " + name; was.Seen[key] != now.Seen[key] {
+		match := func(e Event) bool { return e.Data[p.word] == name && e.Data["source"] == source }
 		set, removed := lastEvent(w.Tx, "identity_set", match), lastEvent(w.Tx, "identity_removed", match)
 		switch {
 		case set != nil && (removed == nil || set.Seq > removed.Seq):
-			return fmt.Errorf("ask %d was written when the user %s held another identity in %s: it was set since%s. %s", seq, user, source, since(set), nothingRan)
+			return fmt.Errorf("ask %d was written when the %s %s held another identity in %s: it was set since%s. %s", seq, p.noun, name, source, since(set), nothingRan)
 		case removed != nil:
-			return fmt.Errorf("ask %d was written when the user %s held another identity in %s: it was removed since%s. %s", seq, user, source, since(removed), nothingRan)
+			return fmt.Errorf("ask %d was written when the %s %s held another identity in %s: it was removed since%s. %s", seq, p.noun, name, source, since(removed), nothingRan)
 		}
-		return fmt.Errorf("ask %d was written when the user %s held another identity in %s. %s", seq, user, source, nothingRan)
+		return fmt.Errorf("ask %d was written when the %s %s held another identity in %s. %s", seq, p.noun, name, source, nothingRan)
 	}
 	return staleCard(seq, was, now)
 }
 
-// runUserIdentity says who the user is in the source as actor through
-// setUserIdentity, and answers the identity as it is stored, with each
-// ignore entry the mapping cleared beside it.
-func runUserIdentity(ctx context.Context, w *wtx, argv []string, actor string, by *approvedOn) (string, error) {
-	user, source, id, key := userIdentityOf(argv)
-	cleared, _, err := w.setUserIdentity(ctx, user, source, Identity{ID: id, Key: key}, actor, by)
+// weigh weighs the mapping: what the id or key says then counts as the
+// user's, or widens who the yard listens to.
+func (p identityParty) weigh(w *wtx, run AskRun) ([]AskWeight, error) {
+	name, source, id, key := identityWords(run.Argv)
+	who := identitySays(id, foldIdentityKey(w.Tx, source, key))
+	return []AskWeight{weighs(p.weight, fmt.Sprintf(p.weighs, who, source, name))}, nil
+}
+
+// run says who the party is in the source as actor through the command's own
+// store function, and answers the identity as it is stored, with each ignore
+// entry the mapping cleared beside it.
+func (p identityParty) run(ctx context.Context, w *wtx, argv []string, actor string, by *approvedOn) (string, error) {
+	name, source, id, key := identityWords(argv)
+	var cleared []string
+	var err error
+	if to := (Identity{ID: id, Key: key}); p.word == crewParty.word {
+		err = w.setCrewIdentity(ctx, name, source, to, actor, by)
+	} else {
+		cleared, _, err = w.setUserIdentity(ctx, name, source, to, actor, by)
+	}
 	if err != nil {
 		return "", err
 	}
-	out := fmt.Sprintf("user %s is %s in %s", user, identitySays(id, foldIdentityKey(w.Tx, source, key)), source)
+	out := fmt.Sprintf("%s %s is %s in %s", p.noun, name, identitySays(id, foldIdentityKey(w.Tx, source, key)), source)
 	for _, held := range cleared {
 		out += fmt.Sprintf("\n%s is no longer ignored in %s", held, source)
 	}

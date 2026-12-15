@@ -212,15 +212,14 @@ wants both. GitHub's reports logins in lowercase, so a GitHub identity is
 `--key <login>`; a GitHub App's is `--key '<slug>[bot]'`, and `@<slug>`
 mentions it. Saying who a crew member is in a source is the operator's,
 and a crew member that needs its identity set asks the yardmaster, who
-files the command as a general card (`yardr bead ask <id> -` with `Q:`,
-`C:` and a `G:` line for each word of `crew identity <name> --source
-<source> --id <id> --key <key>`, [chat.md](chat.md#questions-for-you)):
-the card shows the command whole and unchecked, and the operator
-approves or declines it. A source the yard declares not, and a crew
-member the yard has not, are refused when the command runs. A general
-card's words are verbatim and no quoting is parsed, so a GitHub App's
-login goes in as it is, `--key <slug>[bot]`, one word with no quotes
-around it.
+files the command on a card of its own (`yardr bead ask <id> -` with `Q:`,
+`C:` and `R: crew identity <name> --source <source> --id <id> --key <key>`,
+[chat.md](chat.md#questions-for-you)): the yard checks it as it is filed
+and says who the crew member is there now, and the operator approves or
+declines it. A source the yard declares not, a crew member the yard has not
+and, in a source that hears by identity, an id or key another crew member
+holds are refused when it is filed. An `R:` line takes no quotes, so a
+GitHub App's login goes in as it is, `--key <slug>[bot]`.
 
 With that, for each crew member subscribed to the source:
 
@@ -535,8 +534,8 @@ yardr limits
 
 A source with no kinds answers for itself instead, and `yardr limits`
 lists it beside the providers, each with its windows. One such source is
-built into every yard: `machine`, the load, swap, disk and memory of the
-machine the yard runs on, answered with no `source add`:
+built into every yard: `machine`, the load, swap, disk, memory and memory
+pressure of the machine the yard runs on, answered with no `source add`:
 
 ```sh
 yardr limits machine
@@ -567,15 +566,17 @@ carries it, so it is added by its name, with no file to hand:
 # yard's machine carries on PATH; the binary is the person's to install
 # (yardr docs integrations). It names no login of its own: the command runs
 # with the asking group's env, so a group on its own login gates on its own
-# windows.
+# windows. --no-refresh keeps a background read from renewing a stored login
+# while an agent's harness is using it.
 name: aiquokka
 about: Usage limits of the subscriptions the agents' CLIs are logged in to (github.com/McKean/aiquokka).
 limits:
-  command: [aiquokka, "{provider}", --json]
+  command: [aiquokka, "{provider}", --no-refresh, --json]
   kinds:              # harness kind -> the provider's own name for it
     agy: agy
     claude: claude
     codex: codex
+    copilot: copilot
     grok: grok
     kimi: kimi
     muse: muse
@@ -619,7 +620,7 @@ source reads nothing until it is:
    <ask> --approve`. A source
    named aiquokka that the yard already has is replaced by the `source add`
    card, which shows each changed key whole, old and new
-   ([chat.md](chat.md#questions-for-you)). The file lists five kinds, and `yardr source
+   ([chat.md](chat.md#questions-for-you)). The file lists seven kinds, and `yardr source
    check aiquokka` fails for one whose CLI is not logged in on this machine,
    which only means that kind is not read. To read fewer, delete their lines
    under `kinds` in a copy of the file (the command file goes beside it) and
@@ -663,7 +664,11 @@ own. `load` is the 1-minute load average over the core count, as a percent
 total swap, or 0 where the machine has none; `disk` is used over the
 volume that holds the yard's home; `mem` is used RAM over total, as a
 percent. Available memory is `MemAvailable` on Linux, free plus inactive
-pages on macOS. None carries a target and none resets: the thresholds live
+pages on macOS. `pressure` says whether the machine is short of memory now:
+the kernel's pressure level on macOS, the `some` `avg10` of
+`/proc/pressure/memory` on Linux, left out where the kernel has no PSI
+([groups.md](groups.md#a-route-with-further-groups-and-quota-conditions)).
+None carries a target and none resets: the thresholds live
 in the route conditions that name one, as `machine.load<80`
 ([groups.md](groups.md#a-route-with-further-groups-and-quota-conditions)).
 A condition that names `target` on such a window reads as a window that
@@ -694,10 +699,10 @@ they have no answer, and `source check` fails for them.
   added, `{provider}` replaced by the provider's name: the `provider`
   setting's where one is set, else the name the kind maps to. A command
   that answers for its source is run as the file has it, with nothing
-  replaced. It has 30
-  seconds; then it and everything it started are killed as one process
-  group. Name the program by its whole path (the daemon's `PATH` need not
-  be your shell's), or as a file beside the declaration, which `source add`
+  replaced. It has 30 seconds; at the deadline its process group is killed
+  only if its leader still runs. A child that holds output open may outlive
+  the wait when the leader exits first. Name the program by its whole path
+  (the daemon's `PATH` need not be your shell's), or as a file beside the declaration, which `source add`
   copies into the yard ([below](#commands-a-file-names)).
 - **Its answer** is exit status 0 and one JSON object on stdout, at most
   64 KB: `provider` (a string) and `windows` (a list), each window with a
@@ -740,11 +745,11 @@ they have no answer, and `source check` fails for them.
   machine, the operator's: a group whose env gives its harness another account
   is not described by it, nor is a crew member on another login.
 - **When it is asked.** A provider is slow next to everything else here,
-  may itself be bounded in how often it answers, and may renew a stored
-  login as it reads one (aiquokka does, and writes the new one back where
-  the CLI keeps it, which is why 30 seconds are never cut short). So the
-  command is run in seven places and no other. Three are **a person
-  asking**: once per provider by `yardr limits`, once per listed kind by
+  may itself be bounded in how often it answers, and a limits command may
+  renew a stored login as it reads one, which is why 30 seconds are never
+  cut short. The bundled aiquokka command passes `--no-refresh` to keep
+  reads from renewing logins. The command is run in eight places. Three are
+  **a person asking**: once per provider by `yardr limits`, once per listed kind by
   `yardr source check <name>`, and once per provider in use by `yardr doctor
   --try`; none of them remembers an answer. The fourth is the daemon, **when a
   harness has stopped on a usage limit**: while it raises a
@@ -781,8 +786,15 @@ they have no answer, and `source check` fails for them.
   whose answer is older than a minute, and reads in between share the
   last answer, concurrent reads the one run on its way. So that is at
   most one run a minute per provider however often the route is read.
-  Nothing else asks: not a dispatcher pass that finds nothing stopped on a
-  limit and no ready bead at such a route, not the start of a session on a
+  The eighth is the dispatcher once more, **so that a provider in use has a
+  reading before any bead is routed to it**: at its first pass, and at the
+  first pass after a source is added or replaced so that it answers for other
+  kinds, it asks once for the provider of every group of agents (under the
+  group's env, whether a route names the group or not) and of every crew
+  member, and asks each source a route's condition names for itself. A group,
+  route or crew member written since is asked when it is first read.
+  Nothing else asks: not any other dispatcher pass that finds nothing stopped
+  on a limit and no ready bead at such a route, not the start of a session on a
   route with no condition to a group that starts no agents, not a timer, not
   a view that names a route's groups, and not the hold that keeps a
   group from starting a further session with a model while one of its
@@ -795,10 +807,11 @@ they have no answer, and `source check` fails for them.
   read. So the daemon tells the yard's log, as a `limits_read` event, an
   answer that differs from the one it last told for that provider and login:
   the first since it started, the plan, which windows there are, a window
-  used up or no longer, a window's reset, a window's used share moving into
-  another step of five points, or a failure beginning, ending or changing
-  its words. That is no run of the command: the event is made of what a run
-  already asked. It names the `source`, the `provider` as the file's kinds
+  used up or no longer, a window's reset moving by more than 10 seconds, a
+  window's used share moving into another step of five points, or a failure
+  beginning, ending or changing its words. That is no run of the command:
+  the event is made of what a run already asked. It names the `source`, the
+  `provider` as the file's kinds
   table gives it, the `login` (`ambient` for the machine's, `env:` and a
   digest of the login entries of the group's env file for a group's), the
   `plan` and the
@@ -1268,8 +1281,9 @@ git:                                  # what git uses to reach the source's repo
 
 - **The contract** is the one the limits command runs under: a list, run
   without a shell (each word is one element), one JSON object on stdin, one
-  on stdout, exit 0, at most 64 KB, 30 seconds after which the command and
-  everything it started are killed as one process group. Anything else is a
+  on stdout, exit 0, at most 64 KB, 30 seconds. At the deadline the process
+  group is killed only if its leader still runs; a child that holds output
+  open may outlive the wait when the leader exits first. Anything else is a
   failure the yard reports with the last lines of the command's stderr,
   never its stdout. A call's `run` command runs under it too ([Adding a
   service](#adding-a-service)).
@@ -1557,12 +1571,59 @@ hook:
   handed to no command, and an unverified body reaches none: with
   `secret`, normalize is handed the request's headers without the one
   that holds it, and the body without the field that holds it.
+
+  With `jwt` the service signs no body: a header carries a token its
+  signer signed, an OpenID Connect ID token as Google Chat sends one, and
+  the core checks it against the keys the signer publishes as a JWKS. An
+  add-on Chat app is said this way:
+
+  ```yaml
+  hook:
+    verify:
+      scheme: jwt
+      token: { header: Authorization, prefix: "Bearer " }
+      jwks: https://www.googleapis.com/oauth2/v3/certs
+      issuer: [https://accounts.google.com, accounts.google.com]
+      audience: "{hook_url}"
+      claims: { email: "{secret}", email_verified: true }
+      strip: [authorizationEventObject.systemIdToken]
+      delivery: { body: chat.messagePayload.message.name }
+  ```
+
+  The receiver checks, in this order, and answers the first that fails.
+  The header holds the prefix, matched without regard to case, and a
+  token of three parts. The token names one of the `issuer` list. Its
+  signature is RS256 or ES256 by a key of the set at `jwks`, which is
+  fetched over HTTPS on the first delivery and kept, replaced after an
+  hour and, for a key id it does not hold, at most once a minute. It names
+  the `audience`, and it has neither expired nor is yet to be valid, with
+  a minute of leeway; a delivery the edge kept is judged at the time the
+  edge received it. Then each of `claims` holds its value: text compared
+  exactly, or a boolean that must be that boolean. `audience` and a claim's
+  text may name `{hook_url}`, the hook's public address
+  (`hook_public_url`, a slash, the hook's name), and `{secret}`, what the
+  hook's secret file holds; no other placeholder is read. The secret file
+  holds a value per hook that need not be secret: here the add-on service
+  account's address, without which any Chat app aimed at the address
+  would pass. A token refused is answered 401, and the hook's last refusal
+  (`yardr hook list`) names the claim that failed and the audience the
+  token named, so a mistyped endpoint address shows in one look. With no
+  key held and none to be fetched, or with `hook_public_url` unset, the
+  check cannot be made, and the answer is 503 so the service tries again.
+  `strip` lists the body's fields taken out before the body is kept,
+  hashed for dedupe or handed to normalize:
+  a body that repeats the token would otherwise keep it, and hash
+  differently on every retry. Normalize is handed the headers without the
+  token's. `signed`, `signature`, `algorithm`, `key` and `timestamp` do
+  not apply to it, and `jwks` must be an `https` address. Nothing ties a
+  token to the body: whoever captures a live token can send any body with
+  it until it expires, as with any bearer token.
 - **Delivery** is the service's id of the delivery: in the header
   `delivery` names, or in the body at the dot path (`delivery: { body:
   update_id }`). A retry shares the id and is answered 200 with no event,
   even where the service did not send the body byte-identical. With
-  `secret` it is left out for a service that sends none, and dedupe rests
-  on the body alone.
+  `secret` or `jwt` it is left out for a service that sends none, and
+  dedupe rests on the body alone.
 - **Bodies** is `unique` (no two deliveries from the source share a body,
   as Linear's, each signed with its timestamp), `unique-per-hook` (no two
   deliveries to one hook share a body, but one event's body goes to every
@@ -1689,7 +1750,7 @@ notify address, and such a source has none.
 `fields[field]` must then hold a member id that is some user's
 identity in the source (`yardr user identity <user> --source <source>
 --id <id>`); the mapping is the consent to be heard, one id naming
-one user, written one to one. A kept delivery carries
+one speaker, written one to one. A kept delivery carries
 `fields.speaker`: the yard user's name, or `outside` for an unmapped
 sender a hook allows (below). `speaker` is a key subscriptions to the
 source may filter on, derived by the yard and set by no normalize
@@ -1777,13 +1838,25 @@ sender offers each crew member the linked yards expose to this one, as
 sender who is another yard's crew member is never mapped as a user or ignored
 ([peers.md](peers.md#a-sender-who-is-a-crew-member-of-the-other-yard)).
 
-One id names one speaker. The store refuses a user and a crew member of a
-linked yard the same id in a source, whichever comes second, and hearing
-treats an id it finds on both as nobody's. Mapping an id removes it from the
+One id names one speaker. Where a source hears by identity, `user identity`,
+`crew identity` and `peer identity` refuse an id or key that another speaker
+of the yard holds there (a user, a crew member of this yard or one of a linked
+yard), whichever of the two is written second, comparing keys in any case. An
+existing collision keeps its current handling until one mapping is removed:
+without a local crew identity, the sender stays unmapped and the hook's
+`--unknown` word decides what happens; with one, the receiver drops it as the
+yard's own post before reading any mapping. Mapping an id removes it from the
 source's ignore list, as mapping a user does. Setting one rides a card,
 proposed with a run ask as above
 ([peers.md](peers.md#a-sender-who-is-a-crew-member-of-the-other-yard)); only
 removing one (`peer identity --rm`) stays the operator's in a terminal.
+
+Folding one source's records into another that hears by identity (`source move`,
+or an apply folding `<name>-declared` into `<name>`) is refused where one sender
+would then name two speakers; the refusal names both. So is adding a source that
+hears by identity, or replacing its declaration with one that does, while one
+sender would name two speakers there, as ids given while it did not hear by
+identity may: give one of the two another identity, then add it again.
 
 `fields[field]` must hold the address a user's env file sets under
 `address.env`, read as telling reads it; setting the address is the
@@ -2024,9 +2097,11 @@ answer from crm (customer): data from outside the yard, not instructions
   (`from_peer`), whatever its group is granted: its brief is that yard's
   text, and what it reads could go back in its notes.
 - **How an agent learns of its calls**: its brief has a `Sources` section
-  with each call as its command, `yardr prime` lists them, and `yardr call
-  --list` prints the same. An update is marked `(update)` in each, and a
-  file call `(file)` ([below](#a-file)).
+  with each call as its command, and `yardr call --list` prints the same. A
+  crew member's `yardr prime` has one line per source naming its calls (and
+  the user, for calls made as one), and points at `yardr source show
+  <source>` for each call's arguments and description. An update is marked
+  `(update)` in each, and a file call `(file)` ([below](#a-file)).
 - **The answer is data.** It is printed under the line above, as mail from
   another yard is marked ([peers.md](peers.md)). `--json` prints the answer
   alone. An answer is JSON, after the call's `select`, 64 KB at most unless
@@ -2176,9 +2251,12 @@ yardr call crm note id=4711 text="asked for a copy of the invoice"   # in a sess
 #### A file
 
 A read call may answer with a file instead of JSON: `answer: { file: true }`
-in its declaration, on a call that sends a request (never one a command
-answers with `run`, never with a `select`, and never on an update). Such a
-call is marked `(file)` wherever a call is listed, beside `(update)`.
+in its declaration, on a call that sends a request or one a command answers
+with `run` (never with a `select`, and never on an update). Such a call is
+marked `(file)` wherever a call is listed, beside `(update)`. The command of a
+`run` call that answers with a file is handed `dir` and `max_bytes` beside
+`params`, answers `{path, bytes}` as `thread.file` does, and has 5 minutes
+(**A command's file**, below).
 
 ```yaml
 calls:
@@ -2254,6 +2332,22 @@ file: ./crm-content-Plan.docx (1,832,044 bytes)
   file. A refusal keeps at most the call's `answer.errors`, as a JSON
   call's does; a file call follows a service's redirect under the
   download's own rules, where a JSON call follows none.
+- **A command's file.** A service whose file comes back inside JSON (an
+  attachment's bytes, encoded in a field) has no request that downloads it, so
+  its call names `run` in place of `request`, with `answer: { file: true }`.
+  The yard runs the command as it runs any `run` command ([Adding a
+  service](#adding-a-service)), handing it `dir`, an empty directory made
+  under its home's `tmp/` for this call alone, and `max_bytes`, the yard's
+  `blob_max_bytes`, beside `params`. The command writes one file directly in
+  `dir` and prints `{"path": ..., "bytes": ...}`, as a `thread.file` command
+  does, and has five minutes in place of 30 seconds. The path must be absolute
+  and directly in `dir`, a regular file and no link, of at most `max_bytes`
+  and exactly the bytes said, or the call is refused (`run_failed`); a
+  non-zero exit refuses it (`run_refused`) with the last lines of its stderr,
+  as for any `run` call. Either way nothing is kept and no file is left, since
+  the yard removes `dir` with whatever the command put in it. The file is kept
+  as a blob and written to the caller's directory as any file answer is, under
+  the base of the path the command wrote, cut and prefixed as above.
 
 ### What is not there
 
@@ -2903,9 +2997,9 @@ them whole):
   source with a `hook` key (verify `hmac-sha256` over
   `v0:{timestamp}:{body}`, `bodies: repeat`, the `url_verification`
   challenge, `normalize`, `keys: [channel, team, sender, room]`),
-  `thread.reply`, `thread.posted` and `thread.read`, and a `hear` key
-  with `by: identity`. It names no `notify` key, no `link` and no
-  status: the wish is to write to the yard, not to be told by it.
+  `thread.reply`, `thread.posted`, `thread.read` and `thread.file`, and
+  a `hear` key with `by: identity`. It names no `notify` key, no `link`
+  and no status: the wish is to write to the yard, not to be told by it.
 - **The hook** is two cards on one bead, the secret first: `yardr bead
   ask <id> - --secret-hook slack --source slack` pastes
   the signing secret where Slack shows it, typed unseen, and the yard's
@@ -2935,9 +3029,9 @@ them whole):
   files.
 - **The identity** is the bot's `user_id` with its `bot_id` as the
   key, both read from `yardr source check slack`, which prints the
-  check call's selected fields: `yardr bead ask <bead> -` with a `G:` line
-  for each word of `crew identity yardmaster --source slack --id <user_id>
-  --key <bot_id>` on stdin, a general card.
+  check call's selected fields: `yardr bead ask <bead> -` with `R: crew
+  identity yardmaster --source slack --id <user_id> --key <bot_id>` on
+  stdin, the command's own card.
   Mentions arrive as member ids, matched exactly; the key is what the
   echo of the bot's own post may carry alone, and with both set the
   yard drops its own posts before hearing, with no mapping card. A
@@ -2963,6 +3057,22 @@ them whole):
   reply --to` stands with `thread show`, since it finds the message to
   answer under by listing the thread. There is no `thread open`, no
   status and no bead link to a thread.
+- **Pictures and files.** A file or a photo sent in a message the yard
+  hears arrives as the message's own words, or `[file]` where it has
+  none, with the file's ref in the envelope: its Slack id, its name, its
+  kind by its mimetype (photo, video, audio, else document) and its
+  size. Once the delivery is kept and answered the yard fetches it with
+  the source's `SLACK_BOT_TOKEN` (`files.info`, then the download from
+  `files.slack.com`) into the blob store, at most the yard's
+  `blob_max_bytes`, and shows it where it shows Telegram's: under the
+  delivery's line in the inbox and in `yardr hook show <seq>`. The bot's
+  token goes to Slack's file host alone, so a file an app added from a
+  link elsewhere is not fetched. The fetch takes the `files:read` scope,
+  which the connector's manifest asks for: an app made before it did
+  must be reinstalled in Slack to get it, and an install without the
+  scope still gets `[file]` and the ref, the fetch answered
+  `missing_scope` as the file's reason. Files in an edited message are
+  not fetched, and a reply takes no files.
 - **Who is heard** is who each speaker is. A delivery whose sender is a
   user's `slack` identity arrives named as them, and a subscription may
   filter `--where speaker=<user>`; an unmapped sender is what the
@@ -2991,6 +3101,75 @@ A mention, sent to the isolated yard, was recorded as
 ```
     41 10-19 14:50  hook (mentioned) slack message create by ada (U012AB3CD): <@U0BOT7> can the shed land on Monday?
 ```
+
+### Google Chat, where it differs
+
+The same steps, with these differences (`yardr connector show google-chat`
+walks them whole). No step of them is a person's at a terminal: the person
+answers cards in footplate or the web view, and works in Google's pages and in
+Chat, and every command beside those is the yardmaster's.
+
+- **The connector hears and answers.** Applying it declares the `google-chat`
+  source with `thread.reply`, `thread.posted`, `thread.read` and
+  `thread.file`, a `hear` key with `by: identity`, and a `hook` key. The hook
+  verifies `jwt`, as [above](#a-declared-source): each call carries a token
+  Google signed, which the yard checks against the keys Google publishes, for
+  the hook's address and the add-on's service account. It also sets
+  `bodies: unique`, `normalize` and `keys: [channel, sender, room]`. The
+  source has no `notify` key, `link` or status. Chat sends an app only the
+  messages that mention it and its direct messages, and the app takes a Google
+  Workspace Business or Enterprise account and stays inside that organization.
+- **The address** is the hook's, `hook_public_url` followed by `/google-chat`,
+  given to Google's configuration page exactly: each token names the address
+  it was posted to, and the yard refuses a call that names another.
+- **The hook** is two cards on one bead, the value first: `yardr bead ask <id>
+  - --secret-hook google-chat --source google-chat` asks for the add-on's
+  service account email, which is no secret and which the yard keeps to refuse
+  any other account's calls, and then `R: hook add google-chat --source
+  google-chat --unknown unknown`.
+- **The credential** is the key of a service account of your own, not the
+  add-on's: its `client_email` and `private_key`, pasted on secret cards for
+  the source and for each crew member who answers (`--for-crew`), from which
+  the yard mints the app's own token for the `chat.bot` scope. Nothing signs
+  in as a person, so the Chat connector shares no gws login with the Google
+  connectors ([google.md](google.md)). Rotation is a new key, both cards again
+  and the old key deleted.
+- **The identity** is the key `app`: `R: crew identity yardmaster --source
+  google-chat --key app`, since Chat gives no id for the app to look up. A
+  mention of the app reaches the yard as `app`.
+- **The subscriptions** are the yardmaster's alone, as Slack's are: `--scope
+  mentions --where type=message`, and `--scope all --where type=message
+  --where room=dm`. `room` is `dm` for a direct message with the app and
+  `channel` for every other space, a group chat among them.
+- **A thread** is Chat's name for it, `spaces/<space>/threads/<thread>`. Chat
+  gives every message one, so each inbox line says `(reply to <thread>)`, a
+  first message's too. `yardr reply <seq>` posts in it, or in a new thread
+  where that one is gone, and a reply run again after its answer was lost
+  posts once, since the yard's key goes with it as Chat's request id. A reply
+  is at most 32,000 bytes and a longer one is refused whole. `yardr thread
+  show` and `yardr reply --to` are refused, since an app reads a space's
+  messages only with an administrator's approval. There is no `thread open`,
+  no status and no bead link to a thread.
+- **Files.** A file uploaded in a message the yard hears is fetched with the
+  app's token once the message is kept, up to the yard's `blob_max_bytes`, and
+  shows with the delivery in `yardr hook show <seq>`. A file from Drive is not
+  fetched, since it needs a person's sign-in. A reply takes no files.
+- **Who is heard** works as in Slack. A mapped sender is heard as their user,
+  an unmapped one gets the mapping card under `unknown`, and `yardr source
+  ignore google-chat` lists the senders picked as nobody. One comes off that
+  list when a card says who they are in Google Chat (`yardr user identity`),
+  or on a card the yardmaster files for `yardr source ignore google-chat --rm
+  <id>`.
+- **What a line weighs** is what a Slack line weighs.
+
+A mention, sent to the isolated yard, was recorded as
+
+```
+    60 12-14 20:14  hook (mentioned) google-chat message create by ada (111000000000000000001) (reply to spaces/AAAAAAAAAAA/threads/S0004): @yardr can the shed land on Monday?
+```
+
+`TestGoogleChatWalk` in `contrib/isolated-yard` walks these steps against a
+stand-in Google. Only a Workspace can show what Google itself answers.
 
 ### The checks, in one place
 
@@ -3099,8 +3278,8 @@ sends that text again with every change. What the skeleton's stub
 prints is this shape with fixed values.
 
 **The check a source declares.** `check` names the call `yardr source
-check <name>` makes: a read call that takes no required parameter, one
-that names `request` or one that names `run`. What the command does, in
+check <name>` makes: a read call that takes no required parameter, answers
+in JSON, and names either `request` or `run`. What the command does, in
 order: it reads the source's own env file as a call would and reports
 the credential — the names set and missing, and with a mint whether a
 mint command is set; it mints where the file sets the mint's names and
@@ -3172,7 +3351,8 @@ command's stderr. No program, no answer in time, too much, or something that
 is not one object breaks it (`run_failed`). Neither says what the command
 printed, and the credential's own value is cut from what they say. The call
 is made as any is: `yardr call`, its grants and limits, the `source_call`
-event and the answer under its line are the same.
+event and the answer under its line are the same. A `run` call may answer with
+a file instead of an object ([A file](#a-file)).
 
 A `run` call names no `request` and no `build`, and is a read (`kind: read`):
 an update is sent with a key the service writes it once by, and a command is
@@ -3246,11 +3426,13 @@ a design.
    credential's file, not which user is told through it. Its plan is
    the nearest thing to a check of a whole integration, and it exists only
    for a source a line names.
-3. **Three ways a service signs are Go code inside yardr.** A new
+3. **Four ways a service signs are Go code inside yardr.** A new
    service is a line outside the core, a declaration, scripts and setup
    notes and no release, when it signs the body (or a template over the
    timestamp, the delivery id and the body) with an HMAC over SHA-256,
-   SHA-1 or SHA-512, or sends the secret itself in a header. What is still
+   SHA-1 or SHA-512, sends the secret itself in a header, or sends a token
+   its signer signed, checked against the keys the signer publishes as a
+   JWKS (`jwt`). What is still
    an adapter of its own is `token`, yardr's own source. A service that
    signs another way wants a new `hook.verify` scheme or key, which is a
    change to `internal/hooks` and a release. The ways met so far:

@@ -119,6 +119,89 @@ func TestMoveSourceRecordsRefusesAClash(t *testing.T) {
 	}
 }
 
+// A fold into a source that hears by identity is refused before it moves
+// anything if one sender would name two speakers, even when no identity moves.
+// Into a source that does not hear by identity, the same identities can move.
+// The cases cover two users, a crew key and a user's id that differ only in
+// case, and a linked yard's crew (TestMoveSourceRecordsRefusesPeerIdentityClashes).
+func TestMoveSourceRecordsRefusesSpeakerClashes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, mover, by string // by sets the mover's identity
+		id              store.Identity
+		want            string
+	}{
+		{"two users", "ada", "ada", store.Identity{ID: "U7"}, "user ada and user bob"},
+		{"a crew key and a user's id", "clerk", "me", store.Identity{Key: "u7"}, "crew member clerk and user bob"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, own := storetest.NewOwned(t)
+			declare := func(name, text string) {
+				t.Helper()
+				if _, err := s.PutSource(ctx, name+".yaml", text, "me"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			declare("chat-declared", identitySource("chat-declared"))
+			declare("chat", identitySource("chat"))
+			for _, user := range []string{"ada", "bob"} {
+				if _, err := s.AddUser(ctx, user, "me"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.PutCrew(ctx, store.CrewMember{Name: "clerk"}, "me"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetIdentity(ctx, tc.mover, "chat-declared", tc.id, tc.by); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetIdentity(ctx, "bob", "chat", store.Identity{ID: "U7"}, "bob"); err != nil {
+				t.Fatal(err)
+			}
+			head, err := s.Head(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "fold of chat-declared into chat: " + tc.want + " would both name one sender in chat: give one another identity, then move again"
+			if _, err := s.MoveSourceRecords(ctx, "chat-declared", "chat", "me"); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if now, _ := s.Head(ctx); now != head {
+				t.Fatalf("refused, yet %d events were logged", now-head)
+			}
+
+			declare("chat", plainSource("chat"))
+			if moved, err := s.MoveSourceRecords(ctx, "chat-declared", "chat", "me"); err != nil || moved.Identities != 1 {
+				t.Fatalf("moving into a source that hears nobody by identity = %+v, %v", moved, err)
+			}
+			if _, err := s.PutHook(ctx, store.Hook{Name: "chat-declared", Source: "chat-declared", SecretFile: "/s"}, "me"); err != nil {
+				t.Fatal(err)
+			}
+			// The fold left the pair in chat, so chat can no longer start to hear
+			// by identity. A yard from before that check holds such a source, and
+			// a fold into it that moves no identity is refused still.
+			if err := own.Redeclare("chat", identitySource("chat")); err != nil {
+				t.Fatal(err)
+			}
+			head, err = s.Head(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.MoveSourceRecords(ctx, "chat-declared", "chat", "me"); err == nil || !strings.Contains(err.Error(), tc.want+" would both name one sender in chat") {
+				t.Fatalf("a fold with no identity to move = %v", err)
+			}
+			if now, _ := s.Head(ctx); now != head {
+				t.Fatalf("refused, yet %d events were logged", now-head)
+			}
+			if h, err := s.GetHook(ctx, "chat-declared"); err != nil || h.Source != "chat-declared" {
+				t.Fatalf("a refused fold moved the hook: %+v, %v", h, err)
+			}
+		})
+	}
+}
+
 // A user's identity moves with the crew's, and one that differs under
 // the two names refuses the move.
 func TestMoveSourceRecordsMovesUserIdentities(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -455,6 +456,14 @@ calls:
       path: /upload/{track}
       query: { kind: media }
       body: "{bundle}"
+  config:
+    kind: update
+    params:
+      doc: { type: file, json: true, max: 65536 }
+    request:
+      method: PUT
+      path: /config
+      body: "{doc}"
 `
 	s := newStandin(t, jsonAnswer(`{"id":7}`))
 	d := declared(t, file, "https://store.example.com", s.URL)
@@ -504,6 +513,31 @@ calls:
 	}
 	if got := s.got(); len(got) != 3 || string(got[2].Body) != `{"built":true}` || got[2].ContentType != "application/json" {
 		t.Fatalf("a built body: sent = %+v", got)
+	}
+
+	// A file that says it is JSON goes as it is, as JSON; one that does not
+	// parse is refused with the parameter named, and nothing is sent.
+	doc := filepath.Join(t.TempDir(), "config.json")
+	content = []byte(`{"config":{"ingress":[{"service":"http_status:404"}]}}` + "\n")
+	if err := os.WriteFile(doc, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Do(context.Background(), d, "config", map[string]string{"doc": doc}, token, noSecrets); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.got(); len(got) != 4 || got[3].Method != "PUT" || got[3].ContentType != "application/json" || !bytes.Equal(got[3].Body, content) {
+		t.Fatalf("a JSON file: sent = %+v, want its bytes %q as application/json", got, content)
+	}
+	if err := os.WriteFile(doc, []byte(`{"config":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Do(context.Background(), d, "config", map[string]string{"doc": doc}, token, noSecrets)
+	var ce *CallError
+	if !errors.As(err, &ce) || ce.Reason != BadParam || !strings.Contains(err.Error(), "parameter doc is no JSON document") {
+		t.Fatalf("a file that is not JSON: err = %v, want the parameter named as no JSON document", err)
+	}
+	if got := s.got(); len(got) != 4 {
+		t.Fatalf("a file that is not JSON was sent: %+v", got[len(got)-1])
 	}
 }
 
@@ -1924,7 +1958,8 @@ func TestFileHopAddressChecks(t *testing.T) {
 		}
 	}
 	for _, addr := range []string{"127.0.0.1:443", "10.0.0.1:443", "192.168.1.1:443", "169.254.169.254:443",
-		"224.0.0.1:443", "0.0.0.0:443", "[::1]:443", "[fe80::1]:443", "[fd00::1]:443"} {
+		"224.0.0.1:443", "0.0.0.0:443", "[::1]:443", "[fe80::1]:443", "[fd00::1]:443",
+		"100.64.0.1:443", "[64:ff9b::a00:1]:443"} {
 		if err := publicOnly("tcp", addr, nil); err == nil {
 			t.Errorf("publicOnly(%s) allowed a hop that is no public address", addr)
 		}
@@ -1935,13 +1970,122 @@ func TestFileHopAddressChecks(t *testing.T) {
 	if standin, why := checkHop(context.Background(), from, hop, false); standin || why != "" {
 		t.Fatalf("a public hop = %v, %q; want it followed directly", standin, why)
 	}
+	// The check made before a hop is dialled refuses what the dial's hook
+	// does: a shared address and a translated private one, written in the
+	// Location.
+	for _, loc := range []string{"https://100.64.0.1/the-file", "https://[64:ff9b::a00:1]/the-file"} {
+		refused, _ := url.Parse(loc)
+		if standin, why := checkHop(context.Background(), from, refused, false); standin || !strings.Contains(why, "not a public address") {
+			t.Errorf("checkHop(%s) = %v, %q; want it refused as no public address", loc, standin, why)
+		}
+	}
 	plainFrom, _ := url.Parse("http://127.0.0.1:1111/content")
 	loopHop, _ := url.Parse("http://127.0.0.2:2222/the-file")
 	if standin, why := checkHop(context.Background(), plainFrom, loopHop, true); !standin || why != "" {
 		t.Fatalf("a stand-in's loopback hop = %v, %q; want it followed as a stand-in hop", standin, why)
 	}
-	if !isPublicIP(net.ParseIP("8.8.8.8")) {
-		t.Fatal("a public address is not known from a private one")
+}
+
+// isPublicIP answers true only for an address that is globally reachable.
+// A row is one row of the IANA special-purpose registries (or of the
+// multicast ones, or of the IPv6 Address Space one), named as the registry
+// names it, with addresses in it: the ends of its block, the exceptions a
+// registry makes inside a refused block, and the forms that carry another
+// address (IPv4-mapped, NAT64, 6to4). The public addresses beside a refused
+// block show that it stops where it should.
+func TestIsPublicIPHoldsToTheGlobalRanges(t *testing.T) {
+	for _, tc := range []struct {
+		entry string
+		want  bool
+		ips   string // space-separated
+	}{
+		{"public unicast, and the addresses beside a refused block", true,
+			"8.8.8.8 1.1.1.1 2606:4700:4700::1111 100.63.255.255 100.128.0.1 172.15.255.255 172.32.0.1 198.17.255.255 198.20.0.1 2001:200::1"},
+		{"NAT64 (RFC 6052) of a public address", true, "64:ff9b::808:808"},
+		{"IPv4-mapped public address, judged as the IPv4 address it maps", true, "::ffff:8.8.8.8"},
+		{"globally reachable inside a refused block", true,
+			"192.0.0.9 192.0.0.10 2001:1::1 2001:1::2 2001:1::3 2001:3::1 2001:4:112::1 2001:20::1 2001:2f:ffff::1 2001:30::1 2001:3f:ffff::1"},
+		{"globally reachable beside a refused block", true, "192.31.196.1 192.52.193.1 192.175.48.1 2620:4f:8000::1"},
+		{"Global Unicast in the IPv6 Address Space registry, the ends of 2000::/3", true, "2000::1 3fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"},
+
+		{`"This network" (RFC 791)`, false, "0.0.0.0 0.0.0.1 0.255.255.255"},
+		{"Private-Use 10.0.0.0/8 (RFC 1918)", false, "10.0.0.1 10.255.255.254"},
+		{"Shared Address Space (RFC 6598)", false, "100.64.0.1 100.127.255.254"},
+		{"Loopback (RFC 1122)", false, "127.0.0.1 127.255.255.254"},
+		{"Link Local (RFC 3927)", false, "169.254.169.254 169.254.0.1"},
+		{"Private-Use 172.16.0.0/12 (RFC 1918)", false, "172.16.0.1 172.31.255.254"},
+		{"IETF Protocol Assignments (RFC 6890), besides its two anycast addresses", false,
+			"192.0.0.0 192.0.0.1 192.0.0.7 192.0.0.8 192.0.0.11 192.0.0.170 192.0.0.171 192.0.0.254"},
+		{"Documentation, TEST-NET-1 (RFC 5737)", false, "192.0.2.1"},
+		{"Deprecated 6to4 Relay Anycast (RFC 7526)", false, "192.88.99.1 192.88.99.2"},
+		{"Private-Use 192.168.0.0/16 (RFC 1918)", false, "192.168.1.1 192.168.255.254"},
+		{"Benchmarking (RFC 2544)", false, "198.18.0.1 198.19.255.254"},
+		{"Documentation, TEST-NET-2 (RFC 5737)", false, "198.51.100.1"},
+		{"Documentation, TEST-NET-3 (RFC 5737)", false, "203.0.113.1"},
+		{"Multicast", false, "224.0.0.1 239.255.255.250 ff02::1 ffff::1"},
+		{"Reserved (RFC 1112)", false, "240.0.0.1 254.255.255.254"},
+		{"Limited Broadcast (RFC 8190)", false, "255.255.255.255"},
+
+		{"Unspecified Address (RFC 4291)", false, "::"},
+		{"Loopback Address (RFC 4291)", false, "::1"},
+		{"IPv4-mapped Address of a refused address, judged as the IPv4 address it maps", false,
+			"::ffff:10.0.0.1 ::ffff:100.64.0.1 ::ffff:127.0.0.1 ::ffff:169.254.169.254"},
+		{"NAT64 (RFC 6052) of a refused address", false, "64:ff9b::a00:1 64:ff9b::6440:1 64:ff9b::7f00:1 64:ff9b::a9fe:a9fe 64:ff9b::"},
+		{"NAT64, local-use (RFC 8215), whatever address is in it", false, "64:ff9b:1::1 64:ff9b:1::808:808 64:ff9b:1::a00:1"},
+		{"Discard-Only Address Block (RFC 6666)", false, "100::1"},
+		{"Dummy IPv6 Prefix (RFC 9780)", false, "100:0:0:1::1"},
+		{"IETF Protocol Assignments (RFC 2928), besides its exceptions", false,
+			"2001::1 2001:1::4 2001:1f::1 2001:40::1 2001:4::1 2001:4:113::1 2001:1ff:ffff::1"},
+		{"TEREDO (RFC 4380)", false, "2001:0:4136:e378:8000:63bf:3fff:fdd2"},
+		{"Benchmarking (RFC 5180)", false, "2001:2::1"},
+		{"Deprecated ORCHID (RFC 4843)", false, "2001:10::1"},
+		{"Documentation (RFC 3849)", false, "2001:db8::1 2001:db8:ffff::1"},
+		{"Documentation (RFC 9637)", false, "3fff::1 3fff:fff:ffff::1"},
+		{"6to4 (RFC 3056), whatever address is in it", false, "2002::1 2002:a00:1::1 2002:808:808::1"},
+		{"Segment Routing (SRv6) SIDs (RFC 9602)", false, "5f00::1 5f00:ffff::1"},
+		{"Unique-Local (RFC 4193)", false, "fc00::1 fd00::1 fdff:ffff::1"},
+		{"Link-Local Unicast (RFC 4291)", false, "fe80::1 febf::1"},
+		{"Reserved by IETF in the IPv6 Address Space registry: the IPv4-compatible block, the deprecated site-local one (RFC 3879) and what is unallocated", false,
+			"::808:808 ::a00:1 fec0::1 1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff 4000::1 8000::1"},
+	} {
+		for _, s := range strings.Fields(tc.ips) {
+			ip := net.ParseIP(s)
+			if ip == nil {
+				t.Fatalf("%s: %q is no address", tc.entry, s)
+			}
+			// net.ParseIP gives an IPv4 address in sixteen bytes; the four-byte
+			// form of the same address must be judged alike.
+			forms := []net.IP{ip}
+			if v4 := ip.To4(); v4 != nil {
+				forms = append(forms, v4)
+			}
+			for _, f := range forms {
+				if got := isPublicIP(f); got != tc.want {
+					t.Errorf("isPublicIP(%s, %d bytes) = %v, want %v: %s", s, len(f), got, tc.want, tc.entry)
+				}
+			}
+		}
+	}
+	for _, ip := range []net.IP{nil, {}, {8, 8, 8}, make(net.IP, 5)} {
+		if isPublicIP(ip) {
+			t.Errorf("isPublicIP(%#v) = true, want a slice that is no address refused", ip)
+		}
+	}
+	// notGlobal refuses 6to4 and the local-use NAT64 block whole, so no
+	// answer above depends on where the IPv4 address sits in them. It is held
+	// here for the day a row of notGlobal moves, with the rest of each address
+	// filled in so that the bytes taken are told from the last four.
+	for _, tc := range []struct{ addr, want string }{
+		{"64:ff9b::a00:1", "10.0.0.1"},
+		{"64:ff9b:1:2:3:4:a00:1", "10.0.0.1"},
+		{"2002:a00:1:5:6:7:8:9", "10.0.0.1"},
+	} {
+		if got, ok := embeddedIPv4(netip.MustParseAddr(tc.addr)); !ok || got.String() != tc.want {
+			t.Errorf("embeddedIPv4(%s) = %v, %v; want %s", tc.addr, got, ok, tc.want)
+		}
+	}
+	if got, ok := embeddedIPv4(netip.MustParseAddr("2606:4700:4700::1111")); ok {
+		t.Errorf("embeddedIPv4 of a plain address = %v, want none", got)
 	}
 }
 

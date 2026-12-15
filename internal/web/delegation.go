@@ -8,8 +8,10 @@ package web
 // approval takes (approve.go): a fresh sign-in by this operator, held in a
 // one-use state bound to the toggle and its step and spent on the write.
 // Anywhere but a hosted web with a gateway, raising it stays a terminal's, as
-// a strong card does. A delegated record's page and the list of them are an
-// operator's alone, as the store's reads of them are.
+// a strong card does. The Shell cards switch (shellcards.go) returns through
+// the same route, told apart by the name of its challenge. A delegated
+// record's page and the list of them are an operator's alone, as the store's
+// reads of them are.
 
 import (
 	"errors"
@@ -120,9 +122,42 @@ func (s *Server) raiseDelegation(w http.ResponseWriter, r *http.Request, step st
 	freshRedirect(w, r, "/config/delegation/fresh/"+state)
 }
 
+// freshReturn is what a toggle's sign-in does on its return, by the challenge
+// its state was raised under: the words that say to raise the toggle again,
+// why a window that cannot prove a fresh sign-in cannot raise it, and the
+// write. A state no toggle raised, or none at all, has the words alone and
+// names both toggles, since a state that is spent or was never minted cannot
+// say whose it was.
+type freshReturn struct {
+	again    string
+	terminal string
+	write    func()
+}
+
+// sentence is the words that say to raise the toggle again, as a sentence of
+// their own.
+func (f freshReturn) sentence() string { return strings.ToUpper(f.again[:1]) + f.again[1:] }
+
+// freshReturnOf is what the state raised under challenge does on its return
+// to the request r, ok false for a challenge that neither toggle raised: a
+// card's, the pairing's, or none.
+func (s *Server) freshReturnOf(w http.ResponseWriter, r *http.Request, challenge string) (back freshReturn, ok bool) {
+	if name, found := strings.CutPrefix(challenge, delegationChallenge); found {
+		if step, named := delegationStepNamed(name); named {
+			return freshReturn{"raise delegation again", delegationTerminal(step), func() { s.writeDelegation(w, r, step) }}, true
+		}
+	}
+	if key, found := strings.CutPrefix(challenge, switchChallenge); found && key == store.ShellCardsSetting {
+		return freshReturn{"turn shell cards on again", shellCardsTerminal(true), func() { s.writeShellCards(w, r, true) }}, true
+	}
+	return freshReturn{again: "raise delegation or turn shell cards on again"}, false
+}
+
 // handleDelegationFresh takes the gateway's return after a toggle's
-// sign-in: it spends the one-use state and raises the switch to the step the
-// toggle was raised for, or re-reads the hub with why it did not.
+// sign-in, the delegation switch's or the Shell cards switch's: it spends the
+// one-use state and does what the toggle was raised for, which its challenge
+// names, raising the delegation to the step or turning shell cards on, or
+// re-reads the hub with why it did not.
 func (s *Server) handleDelegationFresh(w http.ResponseWriter, r *http.Request) {
 	state := r.PathValue("state")
 	s.freshMu.Lock()
@@ -130,17 +165,16 @@ func (s *Server) handleDelegationFresh(w http.ResponseWriter, r *http.Request) {
 	s.freshMu.Unlock()
 	ctx := r.Context()
 	user := s.acting(ctx)
-	name, bound := strings.CutPrefix(ch.bead, delegationChallenge)
-	step, named := delegationStepNamed(name)
+	back, bound := s.freshReturnOf(w, r, ch.bead)
 	switch {
 	case !ok:
-		s.configAgain(w, r, "that sign-in was used already, expired, or never started: raise delegation again")
-	case !bound || !named || ch.user != user:
-		s.configAgain(w, r, "that sign-in was raised for something else: raise delegation again")
+		s.configAgain(w, r, "that sign-in was used already, expired, or never started: "+back.again)
+	case !bound || ch.user != user:
+		s.configAgain(w, r, "that sign-in was raised for something else: "+back.again)
 	case !s.freshSession(ctx, ch.at):
-		s.configAgain(w, r, "that sign-in is not fresh: the gateway authenticated before the toggle's challenge, or outside its window. Raise delegation again")
+		s.configAgain(w, r, "that sign-in is not fresh: the gateway authenticated before the toggle's challenge, or outside its window. "+back.sentence())
 	case !s.consumeFresh(state, ch, user, jwtIdentityOf(ctx).authTime):
-		s.configAgain(w, r, "that sign-in was used already, expired, or never started: raise delegation again")
+		s.configAgain(w, r, "that sign-in was used already, expired, or never started: "+back.again)
 	default:
 		settings, err := s.st.Settings(ctx)
 		if err != nil {
@@ -148,10 +182,10 @@ func (s *Server) handleDelegationFresh(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if settings[store.HostedSetting] != "true" {
-			s.configAgain(w, r, delegationTerminal(step))
+			s.configAgain(w, r, back.terminal)
 			return
 		}
-		s.writeDelegation(w, r, step)
+		back.write()
 	}
 }
 

@@ -574,8 +574,7 @@ func (s *Store) PeerBeadSend(ctx context.Context, session string) (*BeadPeer, er
 	return b.Away(), nil
 }
 
-// queued reports whether the message id waits in the outbox for the peer
-// name.
+// queued reports whether the message id waits in the outbox for the peer name.
 func queued(tx *bolt.Tx, name, id string) bool {
 	found := false
 	_ = each(tx, bPeerOut, join(name, ""), func(_ []byte, m *PeerOut) error {
@@ -837,14 +836,14 @@ func (s *Store) owedSettles() ([]string, error) {
 	return pending, err
 }
 
-// settleSent applies the outcome of the bead's stay at a peer to the bead:
-// the peer's notes are added, each under its author's name with @<peer>
-// but for one someone of this yard wrote there or answered (peerNotes),
-// and the outcome is reported as Done reports one, by peer:<name> for the
-// peer's own and by the yard for refused and undelivered, with a note that
-// says why. A stage that does not name the outcome keeps the bead, held,
-// with a note naming the outcome and the stage's own: a hold reaches the
-// yardmaster. A bead that has left the stage meanwhile is left alone.
+// settleSent applies the outcome of the bead's stay at a peer to the bead: the
+// peer's notes are added, each under its author's name with @<peer> but for one
+// someone of this yard wrote there or answered (peerNotes), and the outcome is
+// reported as Done reports one, its branch's tip kept, by peer:<name> for the
+// peer's own and by the yard for refused and undelivered, with a note that says
+// why. A stage that does not name the outcome keeps the bead, held, with a note
+// naming the outcome and the stage's own: a hold reaches the yardmaster. A bead
+// that has left the stage meanwhile is left alone.
 func (s *Store) settleSent(ctx context.Context, uuid string) error {
 	pending := func(tx *bolt.Tx) (*peerSent, error) {
 		rec, err := peerSentOf(tx, uuid)
@@ -879,6 +878,7 @@ func (s *Store) settleSent(ctx context.Context, uuid string) error {
 	if err != nil {
 		return err
 	}
+	tip := s.branchTip(ctx, uuid)
 	return s.write(func(w *wtx) error {
 		rec, err := pending(w.Tx)
 		if err != nil || rec == nil {
@@ -987,10 +987,10 @@ func (s *Store) settleSent(ctx context.Context, uuid string) error {
 			})
 			return err
 		}
-		_, err = w.moveBead(ctx, Expect{}, uuid, actor, repo, home, func(_ *Flow, _ *beadRow, data map[string]any) (string, error) {
+		_, err = w.moveBead(ctx, Expect{}, uuid, actor, repo, home, withTip(func(_ *Flow, _ *beadRow, data map[string]any) (string, error) {
 			data["outcome"], data["peer"] = rec.Outcome, name
 			return to, nil
-		})
+		}, tip))
 		return err
 	})
 }

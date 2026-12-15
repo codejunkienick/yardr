@@ -1,0 +1,51 @@
+{
+  "commonEventObject": {
+    "userLocale": "en",
+    "hostApp": "CHAT",
+    "platform": "WEB"
+  },
+  "authorizationEventObject": {
+    "systemIdToken": "stand-in-token"
+  },
+  "chat": {
+    "user": {
+      "name": "users/111000000000000000001",
+      "displayName": "Ada",
+      "type": "HUMAN"
+    },
+    "eventTime": "2026-12-14T09:00:00.000000Z",
+    "appCommandPayload": {
+      "appCommandMetadata": {
+        "appCommandId": 1,
+        "appCommandType": "SLASH_COMMAND"
+      },
+      "space": {
+        "name": "spaces/AAAAAAAAAAA",
+        "spaceType": "SPACE",
+        "displayName": "Shed works"
+      },
+      "thread": {
+        "name": "spaces/AAAAAAAAAAA/threads/KKKK"
+      },
+      "message": {
+        "name": "spaces/AAAAAAAAAAA/messages/KKKK.KKKK",
+        "sender": {
+          "name": "users/111000000000000000001",
+          "displayName": "Ada",
+          "type": "HUMAN"
+        },
+        "createTime": "2026-12-14T09:00:00.000000Z",
+        "thread": {
+          "name": "spaces/AAAAAAAAAAA/threads/KKKK"
+        },
+        "space": {
+          "name": "spaces/AAAAAAAAAAA"
+        },
+        "text": "/status",
+        "slashCommand": {
+          "commandId": "1"
+        }
+      }
+    }
+  }
+}

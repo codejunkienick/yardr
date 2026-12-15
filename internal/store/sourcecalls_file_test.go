@@ -1,7 +1,10 @@
 package store_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +16,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"yardr.dev/yardr/internal/scripttest"
+	"yardr.dev/yardr/internal/source"
 	"yardr.dev/yardr/internal/store"
 	"yardr.dev/yardr/internal/storetest"
 )
@@ -139,6 +144,110 @@ func TestSourceFileCallGrantedByName(t *testing.T) {
 	}
 	if _, data := lastCall(t, s); !strings.Contains(data, `"status":"limit"`) {
 		t.Fatalf("event = %s", data)
+	}
+}
+
+// mailFileCalls is a mailbox whose attachment call answers with a file its
+// command writes, for a service whose file comes back inside JSON.
+const mailFileCalls = `name: mail
+base: http://127.0.0.1:1143
+credential:
+  env: MAIL_PASSWORD
+calls:
+  attachment:
+    kind: read
+    about: Save one attachment as a file in the working directory
+    params:
+      id: { type: string, pattern: "^[a-z0-9]{1,12}$", log: true }
+    run: [mail/imap, attachment]
+    answer: { file: true }
+`
+
+// A file call that a command answers is a file call as any is: granted by its
+// name alone, its file kept as a blob, and answered by the blob's hash, its
+// size and the suggested name, with no bytes. The command is told the yard's
+// bound, and a file over it is refused whole, with nothing kept and nothing
+// left in the yard's staging.
+func TestSourceFileCallRunGrantedByName(t *testing.T) {
+	t.Parallel()
+	_, s := storetest.NewOwned(t)
+	ctx, _ := docsYard(t, s)
+	home := s.HomeDir()
+	const attachment = "the attachment bytes are no JSON"
+	if _, err := s.PutSource(ctx, "mail.yaml", mailFileCalls, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	env := filepath.Join(t.TempDir(), "mail.env")
+	if err := os.WriteFile(env, []byte("MAIL_PASSWORD=mail-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetSource(ctx, "mail", store.SourceEnvFile, env, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+cat > run-stdin.json
+dir=$(sed -n 's/^{"dir":"\([^"]*\)".*/\1/p' run-stdin.json)
+printf '%%s' '%s' > "$dir/Plan.pdf"
+printf '{"path":"%%s/Plan.pdf","bytes":%d}' "$dir"
+`, attachment, len(attachment))
+	if err := source.WriteCopies(home, "mail", []source.FileCopy{{Program: "mail/imap", Data: []byte(script)}}); err != nil {
+		t.Fatal(err)
+	}
+	scripttest.Relink(t, filepath.Join(home, "sources", "mail"))
+	if _, err := s.GrantSource(ctx, "mail", "attachment", store.Grantee{Group: "builders"}, "", "jo"); err != nil {
+		t.Fatal(err)
+	}
+	_, sess := session(t, s, "builders")
+	call := store.SourceCall{Source: "mail", Call: "attachment", Session: sess.ID, Actor: "x", Params: map[string]string{"id": "a1"}}
+
+	res, err := s.CallSource(ctx, call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.File == nil || len(res.File.Hash) != 64 || res.File.Name != "mail-attachment-Plan.pdf" || res.File.Bytes != int64(len(attachment)) ||
+		len(res.Answer) != 0 || res.Status != 200 {
+		t.Fatalf("answer = %+v", res)
+	}
+	if data, err := os.ReadFile(s.BlobPath(res.File.Hash)); err != nil || string(data) != attachment {
+		t.Fatalf("the blob = %q, %v", data, err)
+	}
+	if in, _ := os.ReadFile(filepath.Join(home, "run-stdin.json")); !strings.Contains(string(in), fmt.Sprintf(`"max_bytes":%d,"params":{"id":"a1"}}`, store.DefaultBlobMax)) {
+		t.Fatalf("the command was handed %s: the yard's bound and the parameters were to follow its directory", in)
+	}
+	if _, data := lastCall(t, s); !strings.Contains(data, `"status":200`) || !strings.Contains(data, `"bytes":`+fmt.Sprint(len(attachment))) || strings.Contains(data, "mail-secret") {
+		t.Fatalf("event = %s", data)
+	}
+	may, err := s.SessionCalls(ctx, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := false
+	for _, c := range may.Calls {
+		listed = listed || c.Name == "attachment" && c.File
+	}
+	if !listed {
+		t.Fatalf("the granted call is not listed as a file call: %+v", may.Calls)
+	}
+
+	// A file over the yard's bound is refused whole: the command is told the
+	// bound, the call says it was over, and no blob or staging is left.
+	if err := s.PutSettingRaw(store.BlobMaxSetting, "5"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.CallSource(ctx, call)
+	var failed *source.CallError
+	if !errors.As(err, &failed) || failed.Reason != source.RunFailed || !strings.Contains(err.Error(), fmt.Sprintf("%d bytes, over the limit of 5", len(attachment))) {
+		t.Fatalf("a file over the bound = %v", err)
+	}
+	if _, data := lastCall(t, s); !strings.Contains(data, `"status":"run_failed"`) {
+		t.Fatalf("event = %s", data)
+	}
+	if blobs, err := os.ReadDir(filepath.Join(home, store.BlobsDir)); err != nil || len(blobs) != 1 {
+		t.Fatalf("the blobs = %v, %v: the refused file was kept", blobs, err)
+	}
+	if left, err := os.ReadDir(filepath.Join(home, "tmp")); err != nil || len(left) != 0 {
+		t.Fatalf("the yard's staging holds %v after the calls (%v)", left, err)
 	}
 }
 
@@ -353,6 +462,34 @@ func TestSuggestedFileName(t *testing.T) {
 	want := src + "-" + call + "-" + strings.Repeat("a", 125)
 	if got := store.SuggestedFileName(src, call, strings.Repeat("a", 300), pdf); got != want || len(got) != store.MaxBlobName {
 		t.Errorf("suggestedFileName with the longest names = %q (%d bytes), want %q", got, len(got), want)
+	}
+
+	// An unnamed Office Open XML container gets its own extension rather than
+	// .zip, while a plain zip keeps .zip.
+	zipBytes := func(entries [][2]string) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for _, e := range entries {
+			w, err := zw.Create(e[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte(e[1])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	docx := zipBytes([][2]string{{"[Content_Types].xml", "<Types/>"}, {"word/document.xml", "<doc/>"}})
+	if got := store.SuggestedFileName("docs", "content", "", docx); got != "docs-content.docx" {
+		t.Errorf("suggestedFileName for unnamed docx = %q, want docs-content.docx", got)
+	}
+	plainZip := zipBytes([][2]string{{"readme.txt", "hello"}})
+	if got := store.SuggestedFileName("docs", "content", "", plainZip); got != "docs-content.zip" {
+		t.Errorf("suggestedFileName for unnamed plain zip = %q, want docs-content.zip", got)
 	}
 }
 

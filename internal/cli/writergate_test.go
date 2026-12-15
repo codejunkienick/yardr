@@ -24,7 +24,7 @@ var streamKept = []struct{ file, text, why string }{
 	{"identity.go", `warn = os.Stderr`,
 		"the process's stderr is the preset where no run recorded a writer, a direct subcommand call that bypassed pre-run (design yardr-14tr, 3.1: unset means the process's)"},
 	{"init.go", `return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))`, keptTerminal},
-	{"ops.go", `return server.Run(ctx, cfg, slog.New(slog.NewTextHandler(os.Stderr, nil)))`, keptLog},
+	{"ops.go", `return server.Run(ctx, cfg, slog.New(slog.NewTextHandler(os.Stderr, nil)), keptPages())`, keptLog},
 	{"ops.go", `log := slog.New(slog.NewTextHandler(os.Stderr, nil))`, keptLog},
 	{"ops.go", `cl.Stdout, cl.Stderr = os.Stderr, os.Stderr`, keptChild + ": git clone's progress"},
 	{"ops.go", `if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {`, keptTerminal},

@@ -34,7 +34,8 @@ func (c *Call) rawFile() (p *Param, ok bool) {
 // requestBody is the body of the call's request and its Content-Type, nil
 // and "" for a call with none: the JSON a build command printed, sent as it
 // is; else, for a body that is one file parameter alone, that file's bytes
-// as an octet stream; else, for one that names a file among other values, a
+// as an octet stream, or as application/json where the parameter says the
+// file is JSON; else, for one that names a file among other values, a
 // multipart upload; else the template filled, as JSON. The errors are fixed
 // words: what a body holds is never said, since it may hold a secret.
 func (c *Call) requestBody(built json.RawMessage, vals map[string]value, credential string) (body io.Reader, contentType string, err error) {
@@ -44,6 +45,8 @@ func (c *Call) requestBody(built json.RawMessage, vals map[string]value, credent
 		return bytes.NewReader(built), "application/json", nil
 	case c.Request.Body == nil:
 		return nil, "", nil
+	case raw && file.JSON:
+		return bytes.NewReader(vals[file.Name].file), "application/json", nil
 	case raw:
 		return bytes.NewReader(vals[file.Name].file), "application/octet-stream", nil
 	case c.hasFileParam():

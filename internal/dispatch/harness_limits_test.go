@@ -339,6 +339,7 @@ func TestCrewMemberAtItsUsageLimitSaysTheWindowAndItsReset(t *testing.T) {
 	now := noon()
 	dispatch.SetClock(d, func() time.Time { return now })
 	p := newStandIn(t, s)
+	dispatch.MarkLimitsWarmed(d) // the stop alone asks: the first pass would warm the member's kind
 	resets := now.Add(42 * time.Minute)
 	p.say(kimiUsed(resets))
 	must(t, d.Reconcile(ctx))
@@ -527,8 +528,10 @@ func limitsYard(t *testing.T, n int, cfg map[string]any) (s store.API, r *agentR
 	}
 	// The provider is declared once the sessions run: a start on a route
 	// with no condition asks it (chooseGroup), and what it said would answer
-	// the stop's read from memory. These tests are about the stop.
+	// the stop's read from memory, as would the warm-up its declaring brings.
+	// These tests are about the stop.
 	p = newStandIn(t, s)
+	dispatch.MarkLimitsWarmed(d)
 	return s, r, d, p, now
 }
 
@@ -766,6 +769,7 @@ func TestHarnessErrorThatIsNoUsageLimitAsksNoLimits(t *testing.T) {
 	} {
 		s, r, d, b := harnessSetup(t, "codex", nil)
 		p := newStandIn(t, s)
+		dispatch.MarkLimitsWarmed(d) // no warm-up of its own: only the passes' reads are counted
 		r.show("idle", tail)
 		must(t, d.Reconcile(context.Background()))
 		must(t, d.Reconcile(context.Background()))

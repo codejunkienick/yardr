@@ -1141,6 +1141,31 @@ func choicesSeveral(to string) store.Ask {
 	}
 }
 
+// An answer that names no waiting question says so and lists the ones that
+// wait (work, number, title), so the client's next call can name the right
+// one; with none waiting it is the refusal alone.
+func TestAnswerMissListsWhatWaits(t *testing.T) {
+	y := newYard(t)
+	y.depot(t, "yardr")
+	s := svc(y, "")
+	const miss = "that question is not among the ones waiting for you"
+	if _, err := s.Answer(y.ctx, mcp.AnswerInput{Work: "yardr-none", Question: 1, Pick: 1}, false); err == nil ||
+		!strings.Contains(err.Error(), miss) || strings.Contains(err.Error(), "These wait for you") {
+		t.Fatalf("with nothing waiting: err = %v", err)
+	}
+	bead := y.work(t, "Move the links", "yardr", "ada")
+	seq := y.ask(t, bead, choicesAsk("ada"))
+	want := fmt.Sprintf("%s; it may be answered already, or not yours to answer. These wait for you:\n- work %s, question %d: Move the links", miss, bead, seq)
+	for _, in := range []mcp.AnswerInput{
+		{Work: bead, Question: seq + 7, Pick: 1},
+		{Work: "Move the links", Question: seq, Pick: 1},
+	} {
+		if _, err := s.Answer(y.ctx, in, false); err == nil || err.Error() != want {
+			t.Errorf("%+v: err = %v, want %q", in, err, want)
+		}
+	}
+}
+
 func TestAnswerForms(t *testing.T) {
 	y := newYard(t)
 	y.depot(t, "yardr")
@@ -1910,6 +1935,10 @@ func TestReadMyMailWithMailReadsTheExchange(t *testing.T) {
 	if messages[1]["answered"] != first || messages[2]["answered"] != second {
 		t.Fatalf("the structured links = %+v", res.Structured)
 	}
+	if messages[1]["answered_preview"] != "when is the freeze over?" ||
+		messages[2]["answered_preview"] != "Friday." {
+		t.Fatalf("the structured answered previews = %+v", res.Structured)
+	}
 	// The named letter alone is marked: the older unread stays unread.
 	if n, err := s.UnreadCount(y.ctx); err != nil || n != 1 {
 		t.Fatalf("unread after the one-letter read = %d, %v", n, err)
@@ -2118,6 +2147,49 @@ func TestReplyToMailRefusesUnlinkedMail(t *testing.T) {
 		}
 	}
 	plain(t, err.Error())
+}
+
+// deviceYard is the yard as a device over the edge is told its settings:
+// Settings answers the keys store.DeviceTold lists for a device that is no
+// operator's, as rpc's Settings does, and nothing else.
+type deviceYard struct{ mcp.Yard }
+
+func (y deviceYard) Settings(ctx context.Context) (map[string]string, error) {
+	all, err := y.Yard.Settings(ctx)
+	told := map[string]string{}
+	for key, value := range all {
+		if store.DeviceTold(key, false) {
+			told[key] = value
+		}
+	}
+	return told, err
+}
+
+// A device's ask_the_yardmaster writes to the yardmaster setting's name when
+// the yard has two or more crew members, where the one crew member no longer
+// names it: the setting is among the ones a device is told, so the mail goes
+// to it and not to the default.
+func TestAskTheYardmasterOverADeviceWritesToTheYardmasterSetting(t *testing.T) {
+	y := newYard(t)
+	for _, name := range []string{"mayor", "clerk"} {
+		if _, err := y.st.PutCrew(y.ctx, store.CrewMember{Name: name, Runner: "herdr"}, "ada"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := y.st.SetSetting(y.ctx, store.YardmasterSetting, "mayor", "ada"); err != nil {
+		t.Fatal(err)
+	}
+	var mailed []string
+	s := &mcp.Service{Yard: mailHookYard{Yard: deviceYard{y.st}, afterMail: func(_ context.Context, who, _, _ string) error {
+		mailed = append(mailed, who)
+		return nil
+	}}, User: "ada", Now: time.Now}
+	if _, err := s.AskTheYardmaster(y.ctx, "what is the answer?", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(mailed, []string{"mayor"}) {
+		t.Errorf("ask_the_yardmaster over a device mailed %v, want the yardmaster setting's name, mayor", mailed)
+	}
 }
 
 func TestAskTheYardmasterWait(t *testing.T) {

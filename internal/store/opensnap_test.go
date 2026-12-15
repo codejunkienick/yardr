@@ -132,7 +132,7 @@ func TestPassQuestionsDecodeOpenBeadsOnce(t *testing.T) {
 		t.Errorf("a pass that expires a memory: expired %d, read %d beads; want 1 and %d (the open ones before it closed, and after)",
 			got.expired, got.reads, open+1+open)
 	}
-	if ms, err := s.Recall(ctx, "", ""); err != nil || len(ms) != 2 {
+	if ms, err := s.Recall(ctx, "", ""); err != nil || len(ms.Memories) != 2 {
 		t.Errorf("memories after the expiry = %+v %v, want the two that stay", ms, err)
 	}
 }
@@ -193,7 +193,7 @@ func TestListedBeadsShareNothing(t *testing.T) {
 	b := store.Bead{ID: "web-1", UUID: "u", Title: "t", Body: "b", Type: "task", Stage: "new", Status: "open", Priority: 1,
 		Depot: str("web"), Labels: []string{"a"}, Metadata: map[string]any{"k": []any{map[string]any{"k": "v"}}}, Hold: true, HeldBy: "me",
 		Group: str("g"), Session: str("s"), CloseReason: str("r"), CreatedAt: at, UpdatedAt: at, ClosedAt: &at,
-		CreatedBy: str("me"), Originator: "me", Rounds: map[string]int{"new": 1}, Visited: []string{"new"}, Revision: "r", Train: "web-e", Notify: "s"}
+		CreatedBy: str("me"), Originator: "me", Rounds: map[string]int{"new": 1}, Visited: []string{"new"}, Revision: "r", Train: "web-e", WaitsOn: []string{"web-2"}, Notify: "s"}
 	c := store.CloneBead(&b)
 	if !reflect.DeepEqual(b, c) {
 		t.Fatalf("clone = %+v, want %+v", c, b)

@@ -1,0 +1,77 @@
+#!/bin/sh
+# A verified Google Chat event to the yard's envelope: stdin
+# {"headers":{…},"body":{…}}, stdout the envelope. Needs jq. The body is what
+# Chat posts to a Google Workspace add-on app, with the token already taken
+# out (the declaration's strip). internal/hooks feeds it the bodies its tests
+# hold and compares the envelopes with the design's (sections 3.5 and 3.8 of
+# docs/design/2026-12-09-yardr-p32z-google-chat.md).
+#
+# Every body gets an envelope. Only a message event, chat.messagePayload with
+# a message that has a name, is a message: an app added to a space, a slash
+# command, a card click and whatever else Chat posts is answered as type
+# event, which matches no subscription and, naming no sender, offers no
+# mapping card. A non-zero exit would be answered 400, which Chat retries.
+# Nothing of the body is ever printed to stderr.
+#
+# Chat sends an app only the messages that mention it and its direct
+# messages, so a mention of a bot is the app itself, written app; the people
+# mentioned beside it are their ids. room is dm for a direct message with the
+# app and channel for every other space, a group chat among them. A message
+# with no words is noted as [file]: it carries an upload or a picture. The
+# core cuts the text and sets the source and the delivery.
+#
+# A message that carries uploads names each in files, by the resource name
+# Chat media.download takes, with the name the sender gave it and the kind its
+# content type says; Chat says no size. The yard fetches them once the
+# delivery is kept (thread file). A file from Drive is left out: its bytes are
+# Drive's, fetched with a person's sign-in.
+exec jq -c '
+def obj: if type == "object" then . else {} end;
+def arr: if type == "array" then . else [] end;
+def str: if type == "string" then . else "" end;
+def ordered: reduce .[] as $x ([]; if index($x) then . else . + [$x] end);
+# userid is the id of a user named users/<id>, which fields.sender and
+# mentions hold.
+def userid: str | ltrimstr("users/");
+def mentions($m):
+  [$m.annotations | arr | .[] | obj | select(.type == "USER_MENTION")
+   | .userMention | obj | .user | obj
+   | if .type == "BOT" then "app" else (.name | userid) end
+   | select(. != "")]
+  | ordered;
+def kind:
+  str | if startswith("image/") then "photo"
+        elif startswith("video/") then "video"
+        elif startswith("audio/") then "audio"
+        else "document" end;
+def files($m):
+  [$m.attachment | arr | .[] | obj | select(.source != "DRIVE_FILE")
+   | (.attachmentDataRef | obj | .resourceName | str) as $ref
+   | select($ref != "")
+   | {id: $ref, type: (.contentType | kind)}
+     + (if (.contentName | str) != "" then {name: .contentName} else {} end)];
+
+(.body | if type == "object" then . else error("google-chat event is not an object") end) as $b
+| ($b.chat | obj | .messagePayload | obj) as $p
+| ($p.message | obj) as $m
+| if ($m.name | str) != "" then
+    ($m.thread | obj | .name | str) as $thread
+    | (($p.space // $m.space) | obj) as $space
+    | ($m.sender | obj) as $sender
+    | ($sender.name | userid) as $id
+    | ($m.text | str) as $raw
+    | {source: "google-chat", type: "message", action: "create",
+       actor: ({id: $id}
+               + (if ($sender.displayName | str) != "" then {name: $sender.displayName} else {} end)),
+       thread: {id: $thread},
+       text: (if $raw != "" then $raw else "[file]" end),
+       mentions: mentions($m),
+       message: $m.name, parent: $thread,
+       fields: {channel: [($space.name | str)], sender: [$id],
+                room: [(if $space.singleUserBotDm == true or $space.spaceType == "DIRECT_MESSAGE"
+                        then "dm" else "channel" end)]}}
+      + (files($m) | if length > 0 then {files: .} else {} end)
+  else
+    {source: "google-chat", type: "event", actor: {}, thread: {}, mentions: []}
+  end
+'

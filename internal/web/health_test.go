@@ -104,6 +104,21 @@ func TestHealth(t *testing.T) {
 	if v := r.header.Get("Cache-Control"); v != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store: the yard moves under the answer", v)
 	}
+	// A view started with --as reports view.as; read-only and JWT mode omit it.
+	if strings.Contains(r.body, `"as"`) {
+		t.Errorf("read-only /health must omit view.as: %s", r.body)
+	}
+	acting := f.as(t, "ada")
+	if got := healthOf(t, acting.get("/health")); got.View.As != "ada" {
+		t.Errorf("--as /health view.as = %q, want ada", got.View.As)
+	}
+	keys := mustJWTTestKeys(t)
+	jwks := newJWKStub(t, jwksDoc(t, rsaJWK("k1", &keys.a.PublicKey)))
+	jwtF := newPagesJWTFixture(t, jwks, map[string]string{"ada@example.net": "ada"})
+	jwtRes := jwtF.get("/health")
+	if got := healthOf(t, jwtRes); got.View.As != "" || strings.Contains(jwtRes.body, `"as"`) {
+		t.Errorf("JWT /health view.as = %q (body %s), want empty", got.View.As, jwtRes.body)
+	}
 }
 
 // GET /health with a part missing answers 200 with status degraded: a

@@ -26,8 +26,8 @@ func (a *app) followsGate(c *cobra.Command, st store.API, id string, seq uint64,
 	}
 	in, warn := c.InOrStdin(), c.ErrOrStderr()
 	if !a.atTerminal(in) {
-		return 0, false, fmt.Errorf("ask %d carries %d more commands that run after its own, and a command with no terminal to show them at cannot %s it. Approve it in footplate, or in a terminal on the yard's machine: yardr bead answer %s %d %s",
-			seq, len(card.Follows), act, id, seq, again)
+		return 0, false, fmt.Errorf("ask %d carries %d more commands that run after its own, and a command with no terminal to show them at cannot %s it. Approve it in footplate, or in a terminal on the yard's machine: %s bead answer %s %d %s",
+			seq, len(card.Follows), act, a.yardrHere(), id, seq, again)
 	}
 	for _, w := range card.Weight {
 		fmt.Fprintln(warn, "  "+w.Marked())

@@ -97,23 +97,17 @@ what a stage means in Linear, not this connector.
    ```sh
    yardr crew identity <name> --source linear --id <user id> --key <handle>
    ```
-   The yardmaster files the command as a general card, which the operator
-   approves; another crew member asks the yardmaster for it by mail:
+   The yardmaster files the command on a card of its own, which the yard
+   checks as it is filed and the operator approves; another crew member asks
+   the yardmaster for it by mail:
    ```sh
    yardr bead ask <bead> - <<'ASK'
    Q: Who is <name> in Linear?
    C: Mentions and assignments of this id and handle in Linear should reach <name>.
-   G: crew
-   G: identity
-   G: <name>
-   G: --source
-   G: linear
-   G: --id
-   G: <user id>
-   G: --key
-   G: <handle>
+   R: crew identity <name> --source linear --id <user id> --key <handle>
    ASK
    ```
+   The card names <name>, the id and handle, and who <name> is in Linear now.
    A mention is matched by the handle when the delivery carries markdown
    only, and by the id otherwise: with the id alone, the test of 11 Oct
    saw a mention arrive as `participant` instead of `mentioned`.
@@ -148,8 +142,8 @@ what a stage means in Linear, not this connector.
    ```
    The same identity names who spoke on their deliveries: a comment or an
    issue from them arrives with them as its speaker, and a subscription
-   may filter `--where speaker=<user>`. An id names one user: one that
-   another user already holds is refused.
+   may filter `--where speaker=<user>`. An id names one speaker: one that
+   another user or a crew member already holds is refused.
 7. **The stage map.** When a bead enters a stage, the issue it tracks under
    this source moves with it: the hook carries the map, and the crew
    member it acts as. `hook add` replaces the definition, so the whole

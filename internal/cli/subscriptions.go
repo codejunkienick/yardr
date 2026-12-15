@@ -358,7 +358,7 @@ yardr: ` + strings.Join(store.YardrWhereKeys, ", ") + `:
           someone in one depot
   stage   the stage entered (created and advanced events); from: the stage left
   group   the group that owns the bead, or whose session the event ended
-  actor   who acted
+  actor   who acted; cause: of a quota_wait (quota, machine, machine_held)
   train    the bead, or a bead it blocks or is the parent of (direct edges)
   state   done: the bead closed, by a terminal stage of its flow or by a
           close; once per bead. --done is short for --where state=done.

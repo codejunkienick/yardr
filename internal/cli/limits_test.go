@@ -472,7 +472,7 @@ func TestLimitsOfTheProvidersInUse(t *testing.T) {
 	out, err = run(t, a.limitsCmd())
 	if err != nil || !strings.Contains(out, "moonshot  quokka says (provider Kimi): burned by groups builders, more (kind kimi)") ||
 		!strings.Contains(out, "  an agent burning moonshot waits for the 5h window, which resets ") ||
-		!strings.Contains(out, "not asked: codex, in use here and listed by no source (limits.kinds)") {
+		!strings.Contains(out, "warning: codex is in use (group reviewers) and no source says its limits (limits.kinds)") {
 		t.Fatalf("limits: %q %v", out, err)
 	}
 	if got := asks(t, asked); got != "moonshot" {
@@ -561,6 +561,30 @@ func TestLimitsOfTheProvidersInUse(t *testing.T) {
 		!strings.Contains(out, "claude  quokka says (provider Kimi): burned by crew member scribe (kind claude)") {
 		t.Fatalf("limits with a crew member and a default: %q %v", out, err)
 	}
+	t.Run("unmapped with no provider asked", func(t *testing.T) {
+		st := storetest.New(t)
+		ctx := context.Background()
+		a := &app{st: st, actor: "jo"}
+		machine := "name: machine\nbase: https://machine.example.com\ncalls:\n  ping: { kind: read, request: { method: GET, path: /ping } }\n"
+		if _, err := st.PutSource(ctx, "machine.yaml", machine, "me"); err != nil {
+			t.Fatal(err)
+		}
+		file, asked := limitsStandIn(t, kimiAnswer())
+		if _, err := run(t, a.sourceCmd(), "add", file); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutGroup(ctx, store.Group{Name: "reviewers", Runner: "herdr", Config: map[string]any{"kind": "codex"}}, "me"); err != nil {
+			t.Fatal(err)
+		}
+		out, err := run(t, a.limitsCmd())
+		if err != nil || !strings.Contains(out, "Nothing was asked") ||
+			!strings.Contains(out, "warning: codex is in use (group reviewers) and no source says its limits (limits.kinds)") {
+			t.Fatalf("limits with only an unmapped kind: %q %v", out, err)
+		}
+		if got := asks(t, asked); got != "" {
+			t.Fatalf("asked for an unmapped kind's provider: %q", got)
+		}
+	})
 }
 
 // selfStandIn is a file of a source, machine, that answers for itself: its
@@ -677,7 +701,7 @@ func TestLimitsProviderWithoutAnySource(t *testing.T) {
 	t.Parallel()
 	st := storetest.New(t)
 	ctx := context.Background()
-	a := &app{st: st, actor: "jo", json: true}
+	a := &app{st: st, actor: "jo"}
 	for _, g := range []store.Group{
 		{Name: "zap", Runner: "herdr", Config: map[string]any{"kind": "pi", "provider": "zai"}},
 		{Name: "reviewers", Runner: "herdr", Config: map[string]any{"kind": "codex"}},
@@ -687,6 +711,12 @@ func TestLimitsProviderWithoutAnySource(t *testing.T) {
 		}
 	}
 	out, err := run(t, a.limitsCmd())
+	if !errors.Is(err, errCheckFailed) ||
+		!strings.Contains(out, "warning: codex is in use (group reviewers) and no source says its limits (limits.kinds)") {
+		t.Fatalf("limits warning without a source: %q %v", out, err)
+	}
+	a.json = true
+	out, err = run(t, a.limitsCmd())
 	var res struct {
 		Limits []struct {
 			Provider string   `json:"provider"`
@@ -914,7 +944,7 @@ func TestBuiltinMachineSourceShownCheckedListedAndRemoved(t *testing.T) {
 	}
 	for _, want := range []string{
 		"machine  no calls, built in\n",
-		"  Load, swap, disk and memory of this machine, as limits windows.\n",
+		"  Load, swap, disk, memory and memory pressure of this machine, as limits windows.\n",
 		"  credential: none: the yard answers it itself\n",
 		"  limits: the yard answers what the source itself carries, in process (yardr limits)\n",
 		"  built in: no file declares it; a declared source named machine wins over it (yardr source add)\n",
@@ -1050,7 +1080,7 @@ func TestDoctorLimitsPart(t *testing.T) {
 		part.Notes[2] != "crew member watcher names provider zai and no source answers for it (limits.kinds)" ||
 		part.Notes[3] != "kimi is in use (group builders) and no source says its limits (limits.kinds)" ||
 		part.Notes[4] != "codex is in use (the yard's default, crew member scribe) and no source says its limits (limits.kinds)" ||
-		!strings.HasPrefix(part.Notes[5], "tried: machine (built in) answered for itself: 4 windows; ") {
+		!strings.HasPrefix(part.Notes[5], "tried: machine (built in) answered for itself:") {
 		t.Fatalf("no source: %+v %v", part, err)
 	}
 	file, asked := limitsStandIn(t, kimiAnswer())
@@ -1072,7 +1102,7 @@ func TestDoctorLimitsPart(t *testing.T) {
 		!strings.HasPrefix(part.Notes[0], "tried: quokka answered for provider moonshot (group builders, group zap): 2 windows; an agent burning moonshot waits for the 5h window, which resets ") ||
 		part.Notes[1] != "group nightshift names provider zai and no source answers for it (limits.kinds)" ||
 		part.Notes[3] != "codex is in use (the yard's default, crew member scribe) and no source says its limits (limits.kinds)" ||
-		!strings.HasPrefix(part.Notes[4], "tried: machine (built in) answered for itself: 4 windows; ") {
+		!strings.HasPrefix(part.Notes[4], "tried: machine (built in) answered for itself:") {
 		t.Fatalf("part under --try = %+v %v", part, err)
 	}
 	if got := asks(t, asked); got != "moonshot" {
@@ -1107,7 +1137,7 @@ func TestAiquokkaFileOfTheDocs(t *testing.T) {
 	if err != nil || d.Limits == nil {
 		t.Fatalf("declaration = %+v, %v", d, err)
 	}
-	if argv, _ := d.Limits.Argv("kimi"); strings.Join(argv, " ") != "aiquokka kimi --json" {
+	if argv, _ := d.Limits.Argv("kimi"); strings.Join(argv, " ") != "aiquokka kimi --no-refresh --json" {
 		t.Fatalf("the command for kimi = %q", argv)
 	}
 }

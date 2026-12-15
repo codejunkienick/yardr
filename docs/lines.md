@@ -427,13 +427,13 @@ so it is imported beside the line that governs the depot's own work:
 ```sh
 yardr line apply contributors --depot web \
   --bind pr-reviewers=codex,read-only \
-  --members maintainers=jo --members outside=
+  --members maintainers=jo --members outside= --members merging=
 ```
 
 | flow | stages |
 |---|---|
 | `issue` | triage → backlog → new → review → review-security → approved → merged, or closed; `decide` holds questions |
-| `pr` | triage → review → review-post → ciwait → approved → merged; `contributor` waits for changes; `fix` → `push` → triage; `decide` holds questions; or closed |
+| `pr` | triage → review → review-post → ciwait → approved → merging → merged; `contributor` waits for changes; `fix` → `push` → triage; `decide` holds questions; or closed |
 
 **Triage and accepted heads.** Triage checks whether the person and code are
 legitimate before a pull request runs. A trusted author's pull request may

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"yardr.dev/yardr/internal/rpc"
 	"yardr.dev/yardr/internal/store"
 )
 
@@ -73,6 +74,10 @@ type AskCard struct {
 	// says so (TakenLine) and offers Change, the options as they were, instead
 	// of the answer row.
 	Taken *cardTaken
+	// Aside says when a card the person put aside comes back, "Put aside until
+	// 15:04", under the question: the card keeps its options and its buttons, so
+	// that it is answered before it does (askaside.go). "" on any other card.
+	Aside string
 	// Files are the ask's context files, a before and an after, above the
 	// options; an option's own file is on the option (OptionRows). Home is the
 	// yard's, where the first of a text is read from.
@@ -414,8 +419,9 @@ type cardSecret struct {
 // sentences for what it does, the command that takes it back with who may
 // run it, and the names its approval gives values for.
 type cardRun struct {
-	Command string
-	Does    []string
+	Command     string
+	Description string
+	Does        []string
 	// Door is the approving surface's own sentence for a card whose
 	// approval answers a secret once (a device pairing): what this
 	// door's carrier can read, said with the card before approval.
@@ -432,6 +438,11 @@ type cardRun struct {
 	Ask      []string
 }
 
+// pairingDoorLine is the hosted web's sentence on a device pairing card:
+// its gateway carries the approval's answer, code and all, so the card says
+// so before approval, as each door says its own.
+const pairingDoorLine = "Approving here answers with the pairing's code in this response alone: show it to the device and to nobody else, since whoever has it within its minutes, the carrier of this approval included, could spend it first. To approve where no carrier can read it, approve at a terminal on the yard's machine or from a device paired by QR code."
+
 // cardFollow is one follow-on of a card: its number on the card, the option
 // whose pick runs it (0 under a command), and the command whole with the
 // yard's sentences for it.
@@ -442,11 +453,17 @@ type cardFollow struct {
 	Does    []string
 }
 
-// cardFollows are a card's follow-ons as the card draws them.
-func cardFollows(follows []store.FollowAsked) []cardFollow {
+// cardFollows are a card's follow-ons as the card draws them, cut as a device
+// is told them (rpc.WithoutRunWords) when the viewer is no operator.
+func cardFollows(follows []store.FollowAsked, operator bool) []cardFollow {
 	var out []cardFollow
 	for i, f := range follows {
-		out = append(out, cardFollow{N: i + 1, Option: f.Option, Command: f.Command, Does: f.Does})
+		cmd, does := f.Command, f.Does
+		if !operator {
+			bare, _ := rpc.WithoutRunWords(&store.RunAsked{Argv: f.Argv, Command: f.Command, Does: f.Does}, nil)
+			cmd, does = bare.Command, bare.Does
+		}
+		out = append(out, cardFollow{N: i + 1, Option: f.Option, Command: cmd, Does: does})
 	}
 	return out
 }
@@ -547,6 +564,9 @@ func (c cardSite) talkTo(as, asker string) string {
 // Card is the bead page's ask as the ask partial renders it: under the
 // page's own head, so with the ask line, and with the page's full form.
 func (p BeadPage) Card(a store.BeadAsk) AskCard {
+	if !p.site.Operator {
+		rpc.MemberAsk(&a)
+	}
 	out := AskCard{
 		Bead: p.Bead.ID, Ask: a.Ask, OnBead: true,
 		Yard:   p.site.Yard,
@@ -557,7 +577,7 @@ func (p BeadPage) Card(a store.BeadAsk) AskCard {
 		Mapping: a.Identity != nil, About: a.About, Held: p.HeldPayloads[a.Ask], User: a.To,
 		Form: true, Rev: p.Bead.Revision, Action: p.Self(),
 		Picks: len(a.Weight) == 0 || a.Identity == nil && len(a.Follows) == 0 || (p.site.Gate && p.site.Operator),
-		Words: a.Secret == nil, Follows: cardFollows(a.Follows),
+		Words: a.Secret == nil, Follows: cardFollows(a.Follows, p.site.Operator),
 	}
 	out.Answer = out.Words && len(a.Options) == 0 && a.Run == nil
 	out.Says = a.Run != nil
@@ -568,6 +588,9 @@ func (p BeadPage) Card(a store.BeadAsk) AskCard {
 	if a.ByDefault && a.State == store.AskAnswered.String() {
 		out.Taken = p.taken(a)
 	}
+	if a.State == store.AskAside.String() && a.ReturnAt != nil {
+		out.Aside = "Put aside until " + store.Clock(*a.ReturnAt, time.Now())
+	}
 	out.Approve = a.Run != nil && approvable(a.Weight, true, p.site.Gate, p.site.Operator, ownCard(a, p.As))
 	out.Give = a.Secret != nil && p.site.Gate && p.site.Operator
 	if a.Secret != nil {
@@ -575,12 +598,9 @@ func (p BeadPage) Card(a store.BeadAsk) AskCard {
 	}
 	out.ShowsCode, out.LoginCode = a.ShowsCode, p.LoginCodes[a.Ask]
 	if a.Run != nil {
-		out.Run = &cardRun{Command: a.Run.Command, Does: a.Run.Does, Back: a.Run.Back, BackBy: a.Run.BackBy, Ask: a.Run.Ask}
+		out.Run = &cardRun{Command: a.Run.Command, Description: a.Run.Description, Does: a.Run.Does, Back: a.Run.Back, BackBy: a.Run.BackBy, Ask: a.Run.Ask}
 		if store.IsDevicePairRun(a.Run.Argv) {
-			// The hosted web is a readable door: its gateway carries the
-			// approval's answer, code and all, so the card says so here,
-			// before approval, as each door says its own.
-			out.Run.Door = "Approving here answers with the pairing's code in this response alone: show it to the device and to nobody else, since whoever has it within its minutes, the carrier of this approval included, could spend it first. To approve where no carrier can read it, approve at a terminal on the yard's machine or from a device paired by QR code."
+			out.Run.Door = pairingDoorLine
 		}
 		// The files behind a summary card open for an operator alone, as the
 		// pages answer: a link to a page that would not open is not drawn.
@@ -607,17 +627,17 @@ func (w Waiting) Card(r Reason) AskCard {
 		Mapping: r.Identity != nil, User: r.To,
 		Form: w.As != "", ReadOnly: w.As == "", Rev: w.Revision, Action: "/beads/" + url.PathEscape(w.Bead),
 		Picks: len(r.Weight) == 0 || r.Identity == nil && len(r.Follows) == 0 || (w.site.Gate && w.site.Operator),
-		Words: r.SecretLine == "", Follows: cardFollows(r.Follows),
+		Words: r.SecretLine == "", Follows: cardFollows(r.Follows, w.site.Operator),
 	}
 	out.ShowsCode, out.LoginCode = r.ShowsCode, r.LoginCode
-	out.Answer = out.Words && len(r.Options) == 0 && r.RunCommand == ""
-	out.Says = r.RunCommand != ""
-	out.Approve = r.RunCommand != "" && approvable(r.Weight, false, w.site.Gate, w.site.Operator, r.Own && r.To == w.As)
+	out.Answer = out.Words && len(r.Options) == 0 && !r.IsRun
+	out.Says = r.IsRun
+	out.Approve = r.IsRun && approvable(r.Weight, false, w.site.Gate, w.site.Operator, r.Own && r.To == w.As)
 	if r.SecretLine != "" {
 		out.Secret = &cardSecret{Line: r.SecretLine, Login: r.SecretLogin, Reach: r.SecretReach}
 	}
-	if r.RunCommand != "" {
-		out.Run = &cardRun{Command: r.RunCommand, Does: r.RunDoes, Back: r.RunBack, BackBy: r.RunBackBy, Ask: r.RunAsk}
+	if r.IsRun {
+		out.Run = &cardRun{Command: r.RunCommand, Description: r.RunDesc, Does: r.RunDoes, Back: r.RunBack, BackBy: r.RunBackBy, Ask: r.RunAsk}
 	}
 	return out
 }

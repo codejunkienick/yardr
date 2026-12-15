@@ -1,0 +1,68 @@
+{
+  "commonEventObject": {
+    "userLocale": "en",
+    "hostApp": "CHAT",
+    "platform": "WEB"
+  },
+  "authorizationEventObject": {
+    "systemIdToken": "stand-in-token"
+  },
+  "chat": {
+    "user": {
+      "name": "users/111000000000000000001",
+      "displayName": "Ada",
+      "type": "HUMAN"
+    },
+    "eventTime": "2026-12-14T09:00:00.000000Z",
+    "messagePayload": {
+      "space": {
+        "name": "spaces/AAAAAAAAAAA",
+        "spaceType": "SPACE",
+        "displayName": "Shed works"
+      },
+      "message": {
+        "name": "spaces/AAAAAAAAAAA/messages/IIII.IIII",
+        "sender": {
+          "name": "users/111000000000000000001",
+          "displayName": "Ada",
+          "type": "HUMAN"
+        },
+        "createTime": "2026-12-14T09:00:00.000000Z",
+        "thread": {
+          "name": "spaces/AAAAAAAAAAA/threads/IIII"
+        },
+        "space": {
+          "name": "spaces/AAAAAAAAAAA"
+        },
+        "text": "@yardr the plans, for Monday",
+        "argumentText": " the plans, for Monday",
+        "annotations": [
+          {
+            "type": "USER_MENTION",
+            "startIndex": 0,
+            "length": 6,
+            "userMention": {
+              "type": "MENTION",
+              "user": {
+                "name": "users/999000000000000000009",
+                "displayName": "yardr",
+                "type": "BOT"
+              }
+            }
+          }
+        ],
+        "attachment": [
+          {
+            "name": "spaces/AAAAAAAAAAA/messages/IIII.IIII/attachments/JJJJ",
+            "contentName": "shed plans",
+            "contentType": "application/vnd.google-apps.document",
+            "source": "DRIVE_FILE",
+            "driveDataRef": {
+              "driveFileId": "1exampledrivefileid"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

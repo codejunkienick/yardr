@@ -105,10 +105,12 @@ func (w *wtx) tellSourceStale(name string, before, after *Source, actor string) 
 // card that wrote it, in whichever function's words, and a write moves the
 // key for that hold only when its own fingerprint crosses. The functions
 // read a standing thing alone; a thing that stands not is the nil set of
-// tellXStale, never a function's answer.
+// tellXStale, never a function's answer. A source, where set, keeps the
+// key to the identity cards of that source: who a party is in one source
+// says nothing to a card of another, though both hold the same key.
 type tellKey[T any] struct {
-	key string
-	fns []func(*T) string
+	key, source string
+	fns         []func(*T) string
 }
 
 // tellXStale tells the askers of the open and put-aside holds naming the
@@ -133,12 +135,13 @@ type tellKey[T any] struct {
 // gets one ask_stale event on its bead, naming the ask, the kind and name
 // and the key that moved. A hold born fresh (its fingerprint in the
 // after-set), one already stale (in neither set) and one that never named
-// the key get none. The event goes through w.event in the transaction, so
-// a batch that runs the write twice ends the same, and a hold that names
-// the thing under several keys still gets one event.
+// the key get none, and a key of a source is read for that source's
+// identity card alone. The event goes through w.event in the transaction,
+// so a batch that runs the write twice ends the same, and a hold that
+// names the thing under several keys still gets one event.
 func (w *wtx) tellXStale[T any](kind, name string, before, after *T, actor string, watched []tellKey[T]) error {
 	type keySets struct {
-		key           string
+		key, source   string
 		before, after map[string]bool
 	}
 	sets := make([]keySets, len(watched))
@@ -154,7 +157,7 @@ func (w *wtx) tellXStale[T any](kind, name string, before, after *T, actor strin
 			}
 			return out
 		}
-		sets[i] = keySets{key: k.key, before: fingerprints(before), after: fingerprints(after)}
+		sets[i] = keySets{key: k.key, source: k.source, before: fingerprints(before), after: fingerprints(after)}
 		if !maps.Equal(sets[i].before, sets[i].after) {
 			moved = true
 		}
@@ -181,9 +184,13 @@ func (w *wtx) tellXStale[T any](kind, name string, before, after *T, actor strin
 			if held == nil {
 				continue
 			}
+			of := "" // the source of an identity card, "" for any other hold
+			if run := r.Ask.Run; run != nil && len(run.Argv) > 2 && run.Argv[0] == kind && run.Argv[1] == "identity" {
+				_, of, _, _ = identityWords(run.Argv)
+			}
 			key := ""
 			for _, s := range sets {
-				if fp, ok := held[s.key]; ok && s.before[fp] && !s.after[fp] {
+				if fp, ok := held[s.key]; ok && s.before[fp] && !s.after[fp] && (s.source == "" || s.source == of) {
 					key = s.key
 					break
 				}
@@ -392,14 +399,15 @@ func granteeCrewFingerprint(r *CrewMember) string {
 // whose "crew <name>" Seen moved between before and after, the member as
 // the write found it and as it leaves it (nil for none: a member added,
 // removed or renamed away). The key is written by the crew set card's
-// four combinations and by the grant and setup cards' whole reading, so
-// the tell carries them all and tells exactly the holds whose own reading
-// of the member it moved. A write that moves only what no reading names
-// — a session's runtime, its subscriptions, an identity, the prompt file
-// a card holds by its digest — moves no fingerprint here and costs no
-// scan.
+// four combinations, by the grant and setup cards' whole reading and by the
+// identity card's one per source, so the tell carries them all, an
+// identity reading for its own source's cards alone, and tells exactly
+// the holds whose own reading of the member it moved. A write that moves
+// only what no reading names — a session's runtime, its subscriptions,
+// the prompt file a card holds by its digest — moves no fingerprint here
+// and costs no scan.
 func (w *wtx) tellCrewStale(name string, before, after *CrewMember, actor string) error {
-	return w.tellXStale("crew", name, before, after, actor, []tellKey[CrewMember]{{
+	watched := []tellKey[CrewMember]{{
 		key: "crew " + name,
 		fns: []func(*CrewMember) string{
 			func(r *CrewMember) string { return crewSetSeen(r, false, false) },
@@ -408,7 +416,9 @@ func (w *wtx) tellCrewStale(name string, before, after *CrewMember, actor string
 			func(r *CrewMember) string { return crewSetSeen(r, true, true) },
 			func(r *CrewMember) string { return granteeCrewFingerprint(r) },
 		},
-	}})
+	}}
+	watched = append(watched, identityReadings("crew "+name, before, after, func(r *CrewMember) map[string]Identity { return r.Identities })...)
+	return w.tellXStale("crew", name, before, after, actor, watched)
 }
 
 // cloneUser is a copy of the user u that shares nothing a user write
@@ -424,18 +434,6 @@ func cloneUser(u *User) *User {
 	out.Subscriptions, out.Tell = slices.Clone(u.Subscriptions), slices.Clone(u.Tell)
 	out.MailRead, out.Pushed = slices.Clone(u.MailRead), slices.Clone(u.Pushed)
 	return &out
-}
-
-// userClones is every user as they stand, cloned by name: the before a
-// write that rewrites users it does not name one by one (a source fold)
-// tells from.
-func (w *wtx) userClones() (map[string]*User, error) {
-	out := map[string]*User{}
-	err := each(w.Tx, bUsers, "", func(_ []byte, u *User) error {
-		out[u.Name] = cloneUser(u)
-		return nil
-	})
-	return out, err
 }
 
 // operatorsAmong is who holds the operator role among users, sorted,
@@ -455,11 +453,9 @@ func operatorsAmong(users []User, setting string) operators {
 // "user <name>" key is written by every card that reads the user — what
 // they are told through, the file that holds their address, their
 // creation and who they are in a source — so the tell carries them all,
-// the identity readings one per source either side holds under that one
-// key: a fold that moves an identity to its new source keeps its
-// fingerprint in the after-set and tells nothing, as a crew fold does.
-// The role key and the operators key stand apart: a role change tells
-// both, the operators fingerprint closing over the two operator sets,
+// an identity reading for its own source's cards alone. The role key and
+// the operators key stand apart: a role change tells both, the operators
+// fingerprint closing over the two operator sets,
 // since no fingerprint function of one user can read the yard. After is
 // operatorsIn as the transaction stands at the tell; before replays the
 // before clone over the user list the tell reads, with the operator
@@ -532,29 +528,35 @@ func (w *wtx) tellUserStale(name string, before, after *User, actor string) erro
 			})
 		}
 	}
+	watched = append(watched, identityReadings("user "+name, before, after, func(u *User) map[string]Identity { return u.Identities })...)
+	return w.tellXStale("user", name, before, after, actor, watched)
+}
+
+// identityReadings are what identity cards hold of a party, a key for each
+// source either side of a write holds, each read for that source's cards
+// alone. Removing the party tells all its identity cards: one more key,
+// of no source, reaches those that held none.
+func identityReadings[T any](key string, before, after *T, ids func(*T) map[string]Identity) []tellKey[T] {
 	sources := map[string]bool{}
-	for _, side := range []*User{before, after} {
+	for _, side := range []*T{before, after} {
 		if side == nil {
 			continue
 		}
-		for source := range side.Identities {
+		for source := range ids(side) {
 			sources[source] = true
 		}
 	}
+	var out []tellKey[T]
 	for _, source := range slices.Sorted(maps.Keys(sources)) {
-		watched[0].fns = append(watched[0].fns, func(u *User) string {
-			cur := u.Identities[source]
+		out = append(out, tellKey[T]{key: key, source: source, fns: []func(*T) string{func(t *T) string {
+			cur := ids(t)[source]
 			return seen(cur.ID, cur.Key)
-		})
+		}}})
 	}
 	if after == nil {
-		// Removing a user stales an open identity hold even for a source
-		// where the user held no identity yet (seen("", "")).
-		watched[0].fns = append(watched[0].fns, func(*User) string {
-			return seen("", "")
-		})
+		out = append(out, tellKey[T]{key: key, fns: []func(*T) string{func(*T) string { return seen("", "") }}})
 	}
-	return w.tellXStale("user", name, before, after, actor, watched)
+	return out
 }
 
 // staleFP is the fingerprint a run ask holds for the source name under the

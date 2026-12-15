@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -93,10 +95,6 @@ func (w *wtx) moveSourceRecords(ctx context.Context, from, to, actor string) (*S
 	if err != nil {
 		return nil, err
 	}
-	userBefore, err := w.userClones()
-	if err != nil {
-		return nil, err
-	}
 	m, err := foldRecords(w.Tx, from, to, false)
 	if err != nil {
 		return nil, err
@@ -108,20 +106,14 @@ func (w *wtx) moveSourceRecords(ctx context.Context, from, to, actor string) (*S
 			return nil, err
 		}
 	}
-	// The fold moves crew identities and grants the same way, and they
-	// are told here from the members as they stood before it.
-	if m.crewIdentities > 0 || m.Grants > 0 {
+	// The fold's crew grants are told here, from the members as they stood
+	// before it but with the identities it leaves them: an identity the
+	// fold moves tells no identity card, a crew member's or a user's, and
+	// the re-read refuses a card the move made stale.
+	if m.Grants > 0 {
 		if err := each(w.Tx, bCrew, "", func(_ []byte, r *CrewMember) error {
+			crewBefore[r.Name].Identities = r.Identities
 			return w.tellCrewStale(r.Name, crewBefore[r.Name], r, actor)
-		}); err != nil {
-			return nil, err
-		}
-	}
-	// The fold moves users' identities the same way, and they are told
-	// here from the users as they stood before it.
-	if m.userIdentities > 0 {
-		if err := each(w.Tx, bUsers, "", func(_ []byte, u *User) error {
-			return w.tellUserStale(u.Name, userBefore[u.Name], u, actor)
 		}); err != nil {
 			return nil, err
 		}
@@ -139,12 +131,13 @@ type recordsFold struct {
 
 // foldRecords is the fold MoveSourceRecords makes, in the order it makes it.
 // Run dry it changes nothing and counts, and refuses what a fold would
-// refuse, so that a card can show the fold by running it: the later steps
-// read what the earlier ones wrote only to refuse a clash among identities
-// that could not stand before the fold either.
+// refuse, so that a card can show the fold by running it.
 func foldRecords(tx *bolt.Tx, from, to string, dry bool) (*recordsFold, error) {
 	out := &recordsFold{}
-	var err error
+	err := foldClash(tx, from, to)
+	if err != nil {
+		return nil, err
+	}
 	if out.Hooks, err = moveHookSource(tx, from, to, dry); err != nil {
 		return nil, err
 	}
@@ -165,6 +158,43 @@ func foldRecords(tx *bolt.Tx, from, to string, dry bool) (*recordsFold, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// foldClash refuses, before anything moves, a fold after which one sender in
+// to would name two speakers, where to hears by identity (from "": as it is).
+func foldClash(tx *bolt.Tx, from, to string) error {
+	if _, d, err := sourceIn(tx, to); err != nil || !d.HearsByIdentity() {
+		return nil
+	}
+	held := map[string]Identity{}                                // What each speaker holds in to after the fold.
+	add := func(speaker string, ids map[string]Identity) error { // Always nil, so that each can return it.
+		held[speaker] = cmp.Or(ids[from], held[speaker], ids[to])
+		return nil
+	}
+	if err := cmp.Or(
+		each(tx, bUsers, "", func(_ []byte, u *User) error { return add("user "+u.Name, u.Identities) }),
+		each(tx, bCrew, "", func(_ []byte, r *CrewMember) error { return add("crew member "+r.Name, r.Identities) }),
+		each(tx, bPeers, "", func(_ []byte, p *Peer) error {
+			for _, i := range p.Identities {
+				add(i.Speaker(p.Name), map[string]Identity{i.Source: {ID: i.ID}})
+			}
+			return nil
+		}),
+	); err != nil {
+		return err
+	}
+	names := slices.Sorted(maps.Keys(held))
+	for i, a := range names {
+		for _, b := range names[:i] {
+			if held[a].overlaps(held[b]) {
+				if from == "" {
+					return fmt.Errorf("source %s hears by identity, but %s and %s would both name one sender in it: give one another identity, then add the source again", to, b, a)
+				}
+				return fmt.Errorf("fold of %s into %s: %s and %s would both name one sender in %s: give one another identity, then move again", from, to, b, a, to)
+			}
+		}
+	}
+	return nil
 }
 
 // moveHookSource points the hooks of from at to.
@@ -315,24 +345,8 @@ func movePeerIdentities(tx *bolt.Tx, from, to string, dry bool) (int, error) {
 			if at := slices.IndexFunc(p.Identities, func(have PeerIdentity) bool { return have.Source == to && have.Crew == id.Crew }); at >= 0 && p.Identities[at].ID != id.ID {
 				return 0, fmt.Errorf("%s@%s has one %s identity and another %s identity: give it one (yardr peer identity %s %s --source %s ...), then move again", id.Crew, p.Name, from, to, p.Name, id.Crew, to)
 			}
-			// User identities have already moved, and earlier peer
-			// identities in this fold have been written in this transaction.
-			// Refuse a destination id that would now name another speaker,
-			// just as either identity setter would.
-			holder, err := speakerHolding(tx, to, id.ID, p.Name, id.Crew)
-			if err != nil {
-				return 0, err
-			}
-			if holder != "" {
-				return 0, fmt.Errorf("%s@%s has identity %s in %s that would clash after moving %s to %s: %s in %s would also name %s; give one speaker another identity, then move again", id.Crew, p.Name, id.ID, from, from, to, id.ID, to, holder)
-			}
 			p.Identities[j].Source = to
 			n++
-			if !dry {
-				if err := put(tx, bPeers, p.Name, p); err != nil {
-					return 0, err
-				}
-			}
 		}
 		slices.SortFunc(p.Identities, comparePeerIdentity)
 		p.Identities = slices.Compact(p.Identities)

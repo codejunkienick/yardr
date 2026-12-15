@@ -23,8 +23,8 @@ yard if it differs.
    `packs/slack/app-manifest.yaml` from a checkout of yardr (or from the
    connector as the yard installed it). The manifest names the bot user and
    the scopes (`app_mentions:read`, `channels:history`,
-   `groups:history`, `im:history`, `mpim:history`, `chat:write` — the
-   four histories are bot scopes, and they are what
+   `groups:history`, `im:history`, `mpim:history`, `chat:write`,
+   `files:read` — the four histories are bot scopes, and they are what
    `conversations.replies` reads a thread back with on the bot token in
    each kind of conversation; `mpim:history` in particular is a reading
    scope only: it lets a heard group thread be read back, and no
@@ -33,7 +33,11 @@ yard if it differs.
    manifest that names events without a Request URL does not validate,
    so the events cannot stand in the document the app is created from
    while its hook address is not yet known; they are added in step 6,
-   once the hook stands and Slack can verify its address. The manifest
+   once the hook stands and Slack can verify its address. `files:read`
+   is what the files and photos of a heard message are fetched with, by
+   `files.info` and then the download: an app without it still hears the
+   message, as `[file]` with the file's ref, and fetches nothing
+   (Existing installs, below). The manifest
    turns the bot's App Home messages tab on, so the app can be sent
    one-to-one direct messages; without it Slack answers "sending
    messages to this app has been turned off" and the `message.im` event
@@ -147,17 +151,13 @@ yard if it differs.
    yardr bead ask <bead> - <<'ASK'
    Q: Whose mention the bot's is
    C: The user_id and bot_id yardr source check slack printed in step 4.
-   G: crew
-   G: identity
-   G: yardmaster
-   G: --source
-   G: slack
-   G: --id
-   G: <user_id>
-   G: --key
-   G: <bot_id>
+   R: crew identity yardmaster --source slack --id <user_id> --key <bot_id>
    ASK
    ```
+   The card is this command's own: the yard checks it as it is filed, and
+   it names the yardmaster, both ids and who the yardmaster is in Slack
+   now. Press **Approve**.
+
    The key is the bot id because the echo of the bot's own post may
    carry only `bot_id`: with both set the yard drops its own posts
    before hearing, under any Unknown word, and offers no mapping card
@@ -209,6 +209,28 @@ yard if it differs.
    event for it under step 6's two subscriptions — and a group mention
    is not tried here: group direct messages stay untested until the
    live trial.
+
+**Files and photos.** A file or a photo sent in a message the yard hears
+arrives as the message's own words, or as `[file]` where it has none,
+with the file's ref in the delivery. Once the delivery is kept the yard
+fetches the file into its blob store with the bot token (`files.info`,
+then the download from files.slack.com), at most the yard's
+`blob_max_bytes`, and shows it with the delivery as it shows any
+delivery's files (`yardr hook show <seq>`); one it could not take shows
+the reason instead. A file Slack does not host itself, one an app added
+from a link elsewhere, is never fetched, since the bot token goes to
+Slack's file host alone. Files in an edited message are not fetched.
+
+**Existing installs.** An app made before `files:read` joined the
+manifest hears as it did, and a message with a file in it still lands as
+`[file]` with the file's ref and no bytes: the fetch is answered `slack
+missing_scope`, which the file's `not taken:` reason in `yardr hook show
+<seq>` carries. Slack gives a token a new scope only when the app is
+installed again, so to get the files, add `files:read` under OAuth &
+Permissions (or paste the manifest of the connector as the yard
+installed it under App Manifest) and Reinstall to Workspace there. If
+Slack then shows another bot token, give it again as steps 3 and 8 do.
+Files sent before the reinstall stay as they landed.
 
 Who is heard is what the subscriptions above carry, and who each
 speaker is. The connector hears mapped members as themselves: a delivery

@@ -86,8 +86,10 @@ func holdYard(t *testing.T, kinds ...string) (s store.API, r *paneRunner, d *dis
 	must(t, d.Reconcile(ctx)) // seen working
 	// The provider is declared once the session runs: a start on a route
 	// with no condition asks it (chooseGroup), and what it said would answer
-	// the stop's read from memory. These tests are about the stop.
+	// the stop's read from memory, as would the warm-up its declaring brings.
+	// These tests are about the stop.
 	p = newStandIn(t, s)
+	dispatch.MarkLimitsWarmed(d)
 	return s, r, d, *bead, p, now
 }
 
@@ -172,6 +174,7 @@ func TestGroupStartsNoFurtherSessionWithAModelThatWaitsForItsReset(t *testing.T)
 	must(t, d.Reconcile(ctx))
 	d2 := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"fake": r}, Backoff: time.Hour}
 	dispatch.SetClock(d2, func() time.Time { return *now })
+	dispatch.MarkLimitsWarmed(d2)
 	must(t, d2.Reconcile(ctx))
 	must(t, d2.Reconcile(ctx))
 	if got := r.starts(); !slices.Equal(got, []string{b.ID, b3.ID}) {
@@ -360,6 +363,7 @@ func TestPassesThatStartSessionsWithNothingStoppedAskLimitsOnceInFiveMinutes(t *
 	}
 	d2 := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"fake": r}, Backoff: time.Hour}
 	dispatch.SetClock(d2, func() time.Time { return *now })
+	dispatch.MarkLimitsWarmed(d2) // the warm-up of its first pass is not what this counts
 	must(t, d2.Reconcile(ctx))
 	if got := r.starts(); !slices.Equal(got, []string{b.ID, beads[0], beads[1]}) {
 		t.Fatalf("starts = %v, want the group filled to its limit of 3", got)

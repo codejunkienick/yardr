@@ -50,10 +50,10 @@ const (
 	// with legitimate calls, ask 24349): past either the pack is read at a desk.
 	MaxRunPackDeclarations = 256 << 10
 	MaxRunPackFiles        = 128 << 10
-	// MaxRunPackReplace is the most carried file text and diffs a --replace
-	// card holds together: it is never summarised and carries both the yard's
-	// full text and the pack's full text beside their diff, so a large script
-	// needs room above MaxRunPackFiles while staying below MaxRunPackCarried.
+	// MaxRunPackReplace is the most file text a --replace card carries whole,
+	// the yard's and the pack's, so a large script has room above
+	// MaxRunPackFiles; their diff, derived from them and at most twice their
+	// bytes, is not counted again and keeps the card below MaxRunPackCarried.
 	MaxRunPackReplace = 256 << 10
 	// MaxRunDepotTest is the most a depot test ask carries: a card
 	// shows the command whole, so past this it is the operator's to
@@ -90,6 +90,7 @@ type AskRun struct {
 	// too, so every argv renderer keeps working. Nil on every other
 	// row; an old build ignores it.
 	General []string `json:"general,omitempty"`
+	Shell   bool     `json:"shell,omitempty"` // General is an absolute directory and a /bin/sh line (runask_shell.go)
 	// Description is the command's one-line Short from its help, shown
 	// beneath the command so the person asked need not parse its flags.
 	Description string `json:"description,omitempty"`
@@ -130,6 +131,7 @@ type AskRun struct {
 	// Test is the test command a depot test or depot add row carries
 	// beside argv, in the ask's --run-test. No other row keeps it.
 	Test string `json:"test,omitempty"`
+	Cmd  string `json:"cmd,omitempty"` // a group set or group add's whole cmd, beside argv (--run-cmd)
 	// Flow is the whole flow a flow set row carries beside argv, in the
 	// ask's --run-flow, as the line format writes it, or the text of the
 	// stage file a flow set-stage row carries there. No other row keeps it.
@@ -485,18 +487,7 @@ var runList = []runCommand{{
 	run:         runCrewGrant,
 	link:        crewGrantLink,
 	commas:      true,
-}, {
-	words:       []string{"user", "identity"},
-	use:         "yardr user identity <user> --source <source> [--id <id>] [--key <key>]",
-	description: "Who a user is in a source (no --source: list)",
-	parse:       parseUserIdentity,
-	check:       checkUserIdentity,
-	card:        (*wtx).userIdentityCard,
-	stale:       (*wtx).userIdentityStale,
-	weigh:       userIdentityWeight,
-	run:         runUserIdentity,
-	whose:       func(argv []string) string { return argv[2] },
-}, {
+}, userParty.row(), crewParty.row(), {
 	words:       []string{"settings", "set"},
 	use:         "yardr settings set <key> <value>",
 	description: "Change a setting, as the operator; an empty value unsets it",
@@ -602,7 +593,7 @@ func (w *wtx) askedRun(ctx context.Context, run AskRun, to, actor string) (*AskR
 	// The command in the yard's own form, with what the writer carried
 	// beside it: the carried bytes are the row's to keep or throw away,
 	// as Does and Seen are.
-	sent := AskRun{Argv: argv, Carried: run.Carried, Test: run.Test, Role: run.Role, HookTable: run.HookTable, Flow: run.Flow}
+	sent := AskRun{Argv: argv, Carried: run.Carried, Test: run.Test, Cmd: run.Cmd, Role: run.Role, HookTable: run.HookTable, Flow: run.Flow}
 	check := c.check
 	if c.checkRun != nil {
 		check = func(ctx context.Context, w *wtx, _ []string, actor string) error {

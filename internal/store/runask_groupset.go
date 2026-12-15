@@ -29,6 +29,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -36,6 +37,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // groupSetUse is how a refusal names the group set row.
@@ -64,6 +66,9 @@ func init() {
 // row's: the other settings of a group are the operator's alone, or the
 // yardmaster's for the operator, and askedRun refuses them in those words.
 func parseGroupSet(rest []string) ([]string, error) {
+	if len(rest) == 1 && !strings.HasPrefix(rest[0], "-") && !strings.Contains(rest[0], "=") {
+		return rest, nil // its cmd rides beside it (AskRun.Cmd), held by groupSetProposal
+	}
 	name, sets, err := strongSetWords(groupSetUse, "group set", "group", groupSetKeys, rest)
 	if err != nil {
 		return nil, err
@@ -114,6 +119,11 @@ func (w *wtx) groupSetProposal(run AskRun) (groupSetSpec, error) {
 		return groupSetSpec{}, fmt.Errorf("group %s: %w", name, ErrNotFound)
 	}
 	subject := "group " + name
+	if err := carriedCmd(subject, run.Cmd, sets); err != nil {
+		return groupSetSpec{}, err
+	} else if len(sets) == 0 {
+		return groupSetSpec{}, fmt.Errorf("--run takes %s: it sets nothing: name a setting, or carry the cmd beside it (--run-cmd)", groupSetUse)
+	}
 	if path, ok := sets["prompt"]; ok {
 		saved, err := w.heldPrompt(name, subject, path, run.Role, promptWords{
 			otherwise: "the prompt is set in a terminal, with yardr group set " + name + " prompt=<file>", spelled: "prompt=<path>"})
@@ -253,7 +263,26 @@ func (w *wtx) groupSetCard(run AskRun, _ bool) (AskRun, error) {
 		BackBy: "only the operator",
 		Seen:   seenMap,
 		Role:   spec.prompt,
+		Cmd:    run.Cmd,
 	}, nil
+}
+
+// carriedCmd puts the cmd an ask carries beside argv into sets, where it
+// carries one: one line a card shows whole, and text, as an inline cmd= is.
+func carriedCmd(subject, cmd string, sets map[string]string) error {
+	var js any
+	switch _, dup := sets["cmd"]; {
+	case cmd == "":
+		return nil
+	case dup:
+		return fmt.Errorf("%s: the ask gives cmd twice, in the command and beside it (--run-cmd): give it once", subject)
+	case strings.TrimSpace(cmd) == "" || len(cmd) > MaxRunDepotTest || strings.ContainsFunc(cmd, unicode.IsControl) || NoteLetters(cmd) != cmd:
+		return fmt.Errorf("%s: the cmd beside the command is one line of at most %d bytes with no control character, which a card shows whole", subject, MaxRunDepotTest)
+	case json.Unmarshal([]byte(cmd), &js) == nil:
+		return fmt.Errorf("%s: cmd %s reads as JSON, which the terminal stores as a value of its own type and not as text: name a command that is plain text", subject, cmd)
+	}
+	sets["cmd"] = cmd
+	return nil
 }
 
 // effortLines are the card's lines for an effort set where the config old
@@ -310,6 +339,7 @@ func (w *wtx) groupSetStale(seq uint64, was, now AskRun) error {
 // program, so it is routine.
 func groupSetWeight(_ *wtx, run AskRun) ([]AskWeight, error) {
 	name, sets := strongSetOf(run.Argv)
+	_ = carriedCmd("", run.Cmd, sets) // held already, at the card
 	if len(strongChanged(sets)) == 0 {
 		return nil, nil
 	}

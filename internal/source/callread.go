@@ -80,8 +80,8 @@ func (r *reader) call(e entry, credential, inPath, address bool) Call {
 	if !kind {
 		r.errf(e.v, join(e.path, "kind"), "missing: %s or %s", Read, Update)
 	}
-	// A file answer is held to what makes it one, beside what the call
-	// names for its answer: a read, by a request, with no JSON to select.
+	// A file answer is held to what makes it one, beside what the call names
+	// for its answer, a request or a command: a read, with no JSON to select.
 	if c.Answer.File && fileE != nil {
 		if c.Kind == Update {
 			r.errf(fileE.v, fileE.path, "a file call is a read: an update changes something in the service, and a file it answered with would be a second effect under one grant")
@@ -93,9 +93,6 @@ func (r *reader) call(e entry, credential, inPath, address bool) Call {
 	// A command answers the call: there is no request to read, and what
 	// else the call names says how it would be sent.
 	if run != nil {
-		if c.Answer.File && fileE != nil {
-			r.errf(fileE.v, fileE.path, "a file call is answered by a request, never run: a command that answers a call prints one JSON object, and a file is no object")
-		}
 		switch {
 		case request != nil:
 			r.errf(request.v, request.path, "a call names request or run, never both: a request is sent to the base, and a call that names run is answered by a command and sends none")
@@ -140,8 +137,8 @@ func (r *reader) callCommand(f entry, whose string) []string {
 func (r *reader) param(e entry) Param {
 	p := Param{Name: e.key}
 	typed := false
-	var pattern, most, values, defaultValue, logE *entry
-	for _, f := range r.entries(e.v, e.path, "type", "pattern", "max", "values", "optional", "default", "log") {
+	var pattern, most, values, defaultValue, logE, jsonE *entry
+	for _, f := range r.entries(e.v, e.path, "type", "pattern", "max", "values", "optional", "default", "log", "json") {
 		switch f.key {
 		case "type":
 			typed = true
@@ -163,6 +160,8 @@ func (r *reader) param(e entry) Param {
 		case "log":
 			logE = &f
 			p.Log, _ = r.boolean(f.v, f.path)
+		case "json":
+			jsonE = &f
 		}
 	}
 	if e.v.Kind != yaml.MappingNode {
@@ -202,6 +201,9 @@ func (r *reader) param(e entry) Param {
 		p.Max, _ = r.count(most.v, most.path, AnswerLimit)
 	default:
 		p.Max, _ = r.count(most.v, most.path, 0)
+	}
+	if only(jsonE, "file") {
+		p.JSON, _ = r.boolean(jsonE.v, jsonE.path)
 	}
 	if only(values, "enum") {
 		p.Values = r.strs(values.v, values.path)

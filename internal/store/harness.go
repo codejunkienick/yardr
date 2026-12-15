@@ -104,7 +104,7 @@ type Harness struct {
 	// wherever it shows. An entry with no cursor is answered with
 	// Enter alone, without moving one. nil when the file names none.
 	Onboarding []Trust `yaml:"onboarding" json:"onboarding,omitempty"`
-	// Background are the lines the harness draws around its input while
+	// Background are the lines the harness draws under its input while
 	// work its agent started in the background still runs (a shell): the
 	// agent waits for it and the harness wakes it, so it is idle to herdr
 	// and not to yardr's idle limit.

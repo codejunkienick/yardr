@@ -1,0 +1,117 @@
+#!/bin/bash
+# save-attachment: the attachment_file call's command: one attachment of a
+# message, saved as a file. One JSON object on stdin, {"params": {id,
+# attachmentId[, name]}, "dir": ..., "max_bytes": ...}, and one on stdout,
+# {"path": ..., "bytes": ...}, as a thread.file command answers: the file is
+# written directly in dir, the directory the yard made for this call and
+# removes after it, and the yard checks the file and keeps it. GOOGLE_TOKEN and
+# YARDR_SOURCE_BASE, the declaration's base, are in the environment. Needs
+# curl and jq; base64, tr, wc, head and mktemp from the system's core tools.
+#
+# Gmail has no request that downloads an attachment as it is: attachments.get
+# answers {attachmentId, data, size}, the part's bytes base64url-encoded in
+# data, so a request's file answer would keep that JSON and not the file. This
+# command decodes it. An attachment over max_bytes is refused with nothing left
+# in dir: by the size Gmail says, or, where the size is not the truth, by the
+# length of its answer, which is read no further than a file of max_bytes could
+# make it.
+#
+# The file is called name, the filename message lists for the part, and
+# attachment where none is given. It is text from outside, and the name of the
+# file only until the yard names the file it gives the caller.
+set -euo pipefail
+# Character classes and the length of a name count the bytes they are, in any
+# locale the yard runs in.
+export LC_ALL=C
+in=$(cat)
+refuse() { echo "$1" >&2; exit 1; }
+curl_quote() {
+  local value=$1
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  printf '"%s"' "$value"
+}
+
+id=$(jq -r '.params.id // ""' <<<"$in")
+attachment=$(jq -r '.params.attachmentId // ""' <<<"$in")
+name=$(jq -r '.params.name // ""' <<<"$in")
+dir=$(jq -r '.dir // ""' <<<"$in")
+max=$(jq -r '(.max_bytes // 0) | if type == "number" then floor else 0 end' <<<"$in")
+
+# The two ids go into the address on a curl config line, so each is held here
+# to the alphabet the declaration gives it, though the yard has checked them: a
+# line break or a quote in one would add an option, or a second address that
+# the credential goes to.
+case $id in "" | *[!0-9a-f]*) refuse "id is no message id: hexadecimal digits" ;; esac
+case $attachment in "" | *[!A-Za-z0-9_-]*) refuse "attachmentId is no attachment id: letters, digits, - and _" ;; esac
+[ -d "$dir" ] || refuse "no directory to write the file in"
+if ! [[ $max =~ ^[0-9]+$ ]] || [ "$max" -lt 1 ]; then refuse "no max_bytes to hold the file to"; fi
+: "${GOOGLE_TOKEN:?GOOGLE_TOKEN is not set}"
+: "${YARDR_SOURCE_BASE:?YARDR_SOURCE_BASE is not set}"
+[ -n "$name" ] || name=attachment
+case $name in . | .. | */*) refuse "name is no file's name: not . or .., and no /" ;; esac
+[ "${#name}" -le 255 ] || refuse "name is ${#name} bytes, and a file's name is at most 255"
+
+# The attachment is a stranger's, so the file is the yard's user's alone.
+# Whatever the way out, the work directory goes, and so does a file that was
+# begun and not answered.
+umask 077
+out=$dir/$name
+work=""
+started=""
+finished=""
+cleanup() {
+  [ -z "$work" ] || rm -rf "$work"
+  [ -z "$started" ] || [ -n "$finished" ] || rm -f "$out"
+}
+trap cleanup EXIT
+work=$(mktemp -d "$dir/.work.XXXXXX")
+answer=$work/answer.json
+
+# The answer holds the bytes four characters to three, with Gmail's size and
+# the attachment's id beside them. What is longer than a file of max bytes
+# comes as, with room for those and for escapes, is over the limit whatever
+# size says, and head stops it there, so that no more than that is written
+# for a file the yard will refuse. The token goes to curl as a config line on
+# its stdin, as build-draft's does: an argument can be read by every process on
+# the machine while curl runs. -q is first so a user's default curl config
+# cannot add an address that the credential would go to.
+groups=$(((max + 2) / 3))
+bound=$((groups * 4 + 4096))
+code=0
+{
+  printf 'url = '
+  curl_quote "$YARDR_SOURCE_BASE/gmail/v1/users/me/messages/$id/attachments/$attachment"
+  printf '\nheader = '
+  curl_quote "Authorization: Bearer $GOOGLE_TOKEN"
+  printf '\n'
+} | curl -q -sS --fail-with-body -K - 2>/dev/null | head -c "$((bound + 1))" >"$answer" || code=$?
+n=$(wc -c <"$answer" | tr -d ' ')
+[ "$n" -le "$bound" ] || refuse "over the limit of $max bytes"
+if [ "$code" -ne 0 ]; then
+  detail=$(jq -r '.error.message // empty' "$answer" 2>/dev/null) || detail=""
+  [ -n "$detail" ] || detail="curl exit $code"
+  refuse "attachment of message $id could not be read: $detail"
+fi
+size=$(jq -r 'select((.size | type) == "number" and .size >= 0 and (.data | type) == "string") | .size | floor' "$answer" 2>/dev/null) || size=""
+[[ $size =~ ^[0-9]+$ ]] || refuse "Gmail answered no size and data for the attachment of message $id"
+if [ "$size" -gt "$max" ]; then refuse "$size bytes, over the limit of $max"; fi
+
+# base64url back to base64: its two characters as base64 has them, and the
+# padding made whole, since Gmail's answer may carry it or not and base64 -d
+# wants it. The data is on a file of its own so that its length is known.
+data=$work/data
+jq -j '.data' "$answer" | tr '_-' '/+' >"$data"
+len=$(wc -c <"$data" | tr -d ' ')
+case $((len % 4)) in
+0) pad="" ;;
+2) pad="==" ;;
+3) pad="=" ;;
+*) refuse "the attachment's data is no base64url: it ends a character into a group of four" ;;
+esac
+started=1
+{ cat "$data"; printf '%s' "$pad"; } | base64 -d >"$out" || refuse "the attachment's data is no base64url"
+n=$(wc -c <"$out" | tr -d ' ')
+[ "$n" -eq "$size" ] || refuse "the attachment's data decoded to $n bytes, and Gmail said $size"
+finished=1
+jq -n -c --arg p "$out" --argjson n "$n" '{path: $p, bytes: $n}'

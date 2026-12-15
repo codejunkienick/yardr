@@ -238,7 +238,7 @@ var _ dispatch.OnboardingMarker = (*Herdr)(nil)
 // MarkOnboarded marks the onboarding of kind's harness done in the home its
 // sessions start in (dispatch.OnboardingMarker), at the key its file names
 // (seed.onboarded): the dispatcher asks for it when a login the yard led has
-// been made, before the sessions at the login screen start again. A login
+// been made, before the sessions not logged in start again. A login
 // command may write no such mark on the path the yard leads (Claude Code's
 // browser path, read in 2.1.310), so a session started on the new login
 // would draw the harness's first-start flow again, which can include its

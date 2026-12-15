@@ -24,6 +24,7 @@ import (
 	"yardr.dev/yardr/internal/source"
 	"yardr.dev/yardr/internal/store"
 	"yardr.dev/yardr/internal/storetest"
+	"yardr.dev/yardr/packs"
 )
 
 // Fake executables, by what `--version` does in each.
@@ -266,7 +267,7 @@ func TestDoctorFreshYard(t *testing.T) {
 		!rep.State.Yardmaster.CrewMember || rep.State.Yardmaster.Running || rep.Next != nil || len(rep.Steps) != 1 || rep.Steps[0].Key != stepLimits || len(rep.Optional) != 8 {
 		t.Fatalf("json: %v %+v", err, rep)
 	}
-	if rep.Steps[0].Depot != "" || rep.Steps[0].Next != "yardr source add aiquokka, once aiquokka is on PATH (installing it: yardr docs integrations)" {
+	if rep.Steps[0].Depot != "" || rep.Steps[0].Next != aiquokkaInstallAndAdd {
 		t.Errorf("json limits step = %+v", rep.Steps[0])
 	}
 	if after, _ := st.Head(ctx); after != before {
@@ -2116,8 +2117,9 @@ func TestDoctorStrayMemory(t *testing.T) {
 
 // Doctor names a declared program the machine lacks with the command
 // that installs it, per pack that brought its source, and stays
-// silent where the program stands. The test sets the process PATH,
-// so it stays sequential.
+// silent where the program stands. A program whose need names no
+// install is named as the operator's to install, with a pack or
+// without. The test sets the process PATH, so it stays sequential.
 func TestDoctorNamesMissingPackPrograms(t *testing.T) {
 	st := storetest.New(t)
 	ctx := context.Background()
@@ -2125,8 +2127,13 @@ func TestDoctorNamesMissingPackPrograms(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
 	t.Setenv("FAKE_TOOL_BIN", "")
-	decl := "name: google-mail\nbase: https://gmail.googleapis.com\ncredential: { env: GOOGLE_TOKEN }\ncalls:\n  ping: { kind: read, request: { method: GET, path: /me } }\nneeds:\n  - { program: fake-tool, env: FAKE_TOOL_BIN, install: [install-fake] }\n"
+	decl := "name: google-mail\nbase: https://gmail.googleapis.com\ncredential: { env: GOOGLE_TOKEN }\ncalls:\n  ping: { kind: read, request: { method: GET, path: /me } }\nneeds:\n  - { program: fake-tool, env: FAKE_TOOL_BIN, install: [install-fake] }\n  - { program: fake-bare }\n"
 	if _, err := st.PutSource(ctx, "google-mail.yaml", decl, "me"); err != nil {
+		t.Fatal(err)
+	}
+	// A source no pack brought has nothing to name an install command by.
+	bare := "name: bare\nbase: https://bare.example.com\ncredential: { env: BARE_TOKEN }\ncalls:\n  ping: { kind: read, request: { method: GET, path: /me } }\nneeds:\n  - { program: fake-bare }\n"
+	if _, err := st.PutSource(ctx, "bare.yaml", bare, "me"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.RecordPack(ctx, store.PackImport{Pack: "google-mail", Source: "embedded"}, true, "me"); err != nil {
@@ -2136,9 +2143,14 @@ func TestDoctorNamesMissingPackPrograms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "connector google-mail: fake-tool is not on this machine: " + yardrAt(cfg.Home) + " connector install google-mail installs it"
-	if !slices.Contains(part.Notes, want) {
-		t.Fatalf("notes = %q, want %q among them", part.Notes, want)
+	for _, want := range []string{
+		"connector google-mail: fake-tool is not on this machine: " + yardrAt(cfg.Home) + " connector install google-mail installs it",
+		"connector google-mail: fake-bare is not on this machine, and the connector names no install for it: install it with the machine's package manager",
+		"source bare: fake-bare is not on this machine, and the source names no install for it: install it with the machine's package manager",
+	} {
+		if !slices.Contains(part.Notes, want) {
+			t.Fatalf("notes = %q, want %q among them", part.Notes, want)
+		}
 	}
 	other := filepath.Join(t.TempDir(), "fake-tool")
 	if err := os.WriteFile(other, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
@@ -2165,6 +2177,72 @@ func TestDoctorNamesMissingPackPrograms(t *testing.T) {
 	for _, note := range part.Notes {
 		if strings.Contains(note, "fake-tool") {
 			t.Fatalf("a present program is named as missing: %q", note)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bin, "fake-bare"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	part, err = sourcesPart(ctx, cfg, st, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, note := range part.Notes {
+		if strings.Contains(note, "fake-") {
+			t.Fatalf("a present program that names no install is named as missing: %q", note)
+		}
+	}
+}
+
+// Doctor names jq for the google-mail connector the binary carries, applied
+// on a machine where jq is off PATH: the connector's draft and attachment
+// commands run it and its declaration names no install for it, so doctor
+// leaves the installing to the operator, while gws, which the declaration
+// does name an install for, is named with the command that installs it. Once
+// jq is on PATH it says nothing of it. The test sets the process PATH, so it
+// stays sequential.
+func TestDoctorNamesJqForTheEmbeddedGoogleMail(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	cfg := &config.Config{Home: t.TempDir()}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("GWS_BIN", "")
+	decl, err := packs.FS.ReadFile("google-mail/google-mail.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	needle := []byte("any: [~/.local/bin/gws, ~/.cargo/bin/gws, /opt/homebrew/bin/gws, /usr/local/bin/gws]")
+	missing := filepath.Join(t.TempDir(), "missing-gws")
+	replacement := []byte("any: [" + missing + "]")
+	decl = bytes.Replace(decl, needle, replacement, 1)
+	if _, err := st.PutSource(ctx, "google-mail.yaml", string(decl), "me"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RecordPack(ctx, store.PackImport{Pack: "google-mail", Source: "embedded"}, true, "me"); err != nil {
+		t.Fatal(err)
+	}
+	part, err := sourcesPart(ctx, cfg, st, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"connector google-mail: gws is not on this machine: " + yardrAt(cfg.Home) + " connector install google-mail installs it",
+		"connector google-mail: jq is not on this machine, and the connector names no install for it: install it with the machine's package manager",
+	} {
+		if !slices.Contains(part.Notes, want) {
+			t.Fatalf("notes = %q, want %q among them", part.Notes, want)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bin, "jq"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	part, err = sourcesPart(ctx, cfg, st, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, note := range part.Notes {
+		if strings.Contains(note, "jq") {
+			t.Fatalf("a present jq is named as missing: %q", note)
 		}
 	}
 }

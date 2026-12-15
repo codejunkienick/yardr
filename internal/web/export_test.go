@@ -8,6 +8,7 @@ import (
 
 	"yardr.dev/yardr/internal/config"
 	"yardr.dev/yardr/internal/eta"
+	"yardr.dev/yardr/internal/jwtkeys"
 	"yardr.dev/yardr/internal/limits"
 	"yardr.dev/yardr/internal/server"
 	"yardr.dev/yardr/internal/store"
@@ -50,22 +51,9 @@ func Age(d time.Duration) string { return age(d) }
 // the sessions page shows it.
 func RunnerOf(s store.Session) string { return runnerOf(s) }
 
-// AgeJWTKeys moves the JWT key cache's fetch and attempt back by d, for
-// tests of the hourly refresh.
-func (s *Server) AgeJWTKeys(d time.Duration) {
-	s.jwt.mu.Lock()
-	defer s.jwt.mu.Unlock()
-	s.jwt.fetched = s.jwt.fetched.Add(-d)
-	s.jwt.attempted = s.jwt.attempted.Add(-d)
-}
-
-// DropJWTKeys empties the JWT key cache, for tests of the answer with no
-// usable keys.
-func (s *Server) DropJWTKeys() {
-	s.jwt.mu.Lock()
-	defer s.jwt.mu.Unlock()
-	s.jwt.keys = map[string]any{}
-}
+// DropJWTKeys leaves the view with no keys and none to fetch, for tests of
+// the answer with no usable keys.
+func (s *Server) DropJWTKeys() { s.jwt.keys = &jwtkeys.Set{} }
 
 // FreshSession verifies the request's gateway token as a request to the
 // view would and asks the freshness question of what it verified: the status
@@ -134,7 +122,7 @@ func (s *Server) AgeFreshPending(d time.Duration) {
 // ReadAsks is readAsks: a bead's notes read as the page and the history say
 // their asks, for a test that needs notes no call of the store writes.
 func ReadAsks(notes []store.Note, now time.Time, marks map[string]string) askNotes {
-	return readAsks(store.ResolveAsks(notes, now), marks)
+	return readAsks(store.ResolveAsks(notes, now), marks, true)
 }
 
 // Of is what the note says where a line has room for its words alone.
@@ -151,4 +139,11 @@ func ElementID(kind string, parts ...string) string { return elementID(kind, par
 // the clock the asks taken by default are read against.
 func DefaultedAsks(rows []store.DecidedAsk, now time.Time) []DefaultAsk {
 	return defaultedAsks(rows, now)
+}
+
+// PairingQRSVG is the QR code of text as the pairing's answer draws it, for
+// a test that holds the page's text to its QR code.
+func PairingQRSVG(text string) string {
+	svg, _ := pairingQR(text)
+	return string(svg)
 }

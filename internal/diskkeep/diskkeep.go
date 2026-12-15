@@ -1,8 +1,12 @@
-// Package diskkeep keeps the machine's disk free for landings' builds.
-// Before a landing's tests run, the assembly keeps the disk: under
-// disk_keep_gb free on GOCACHE's volume it rotates GOCACHE at a fresh
-// sibling directory (so builders that start afterwards use it) unless the
-// last rotation is less than 30 minutes old, removes a rotated directory
+// Package diskkeep keeps the machine's disk free for the builds of gates and
+// landings. A keeping (Keep) is run by the assembly before a landing's tests,
+// and by the daemon while the disk is short, at most every KeepEvery
+// (Looks), since the gates of builders and reviewers start none: under
+// disk_keep_gb free on GOCACHE's volume it trims entries unused for 90
+// minutes from the live cache, and rotates GOCACHE at a fresh sibling
+// directory (so builders that start afterwards use it) only if the trim did
+// not bring free space back over the threshold and the last rotation is not
+// less than 30 minutes old. It removes a rotated directory
 // once it has stood aside for 30 minutes, and clears go-build directories in
 // GOTMPDIR older than 3 hours. It logs what it did as a disk_kept event, and
 // says it gave up when free space is still under 10 GB afterwards.
@@ -11,10 +15,10 @@
 // record of rotations is one yard's store. So a keeping also records the
 // rotated caches no record names, whichever yard left them.
 //
-// A keeping acts only under disk_keep_gb, and only where a landing starts
-// it, so a rotated directory could stand long past its grace and fill the
-// disk that builders then meet. The daemon therefore runs the removal alone
-// (Sweep) at the end of each grace, whatever the disk holds.
+// A keeping acts only under disk_keep_gb, so a rotated directory could stand
+// long past its grace and fill the disk that builders then meet. The daemon
+// therefore also runs the removal alone (Sweep) at the end of each grace,
+// whatever the disk holds.
 //
 // The grace is a guess that a build which started before a rotation is over in
 // 30 minutes. Where the process table shows no go process that started before
@@ -58,6 +62,11 @@ const GaveUpGB = 10
 // nothing, since the directory it leaves cannot go yet, and the cache it
 // starts must be filled from empty.
 const OldGrace = 30 * time.Minute
+
+// KeepEvery is how long the daemon leaves after one look for a keeping
+// (Looks) before the next, so that a disk which is short is kept again
+// and again between landings.
+const KeepEvery = 10 * time.Minute
 
 // goCacheMarker is the first line of the README Go writes into every build
 // cache it makes: a directory without it is no Go cache, whatever it is
@@ -109,14 +118,17 @@ type Report struct {
 	// before and after.
 	FreeBefore uint64 `json:"free_before"`
 	FreeAfter  uint64 `json:"free_after"`
+	// Trimmed is the bytes removed from the live GOCACHE entries unused for
+	// 90 minutes.
+	Trimmed uint64 `json:"trimmed,omitempty"`
 	// RotatedFrom and RotatedTo are the GOCACHE the keeping moved away
 	// from and the fresh sibling it points at now; both are empty when
 	// NotRotated says why it did not.
 	RotatedFrom string `json:"rotated_from"`
 	RotatedTo   string `json:"rotated_to"`
 	// NotRotated says why GOCACHE stayed where it is though the disk was
-	// under the threshold: a rotation stands inside OldGrace. Empty when it
-	// was rotated.
+	// under the threshold: free space reached the threshold after trimming or
+	// a rotated cache still stands inside OldGrace. Empty when it was rotated.
 	NotRotated string `json:"not_rotated,omitempty"`
 	// Adopted is every rotated GOCACHE directory no record named, which the
 	// keeping recorded as stood aside from now.
@@ -142,6 +154,9 @@ func (r *Report) Lines() []string {
 		return nil
 	}
 	lines := []string{fmt.Sprintf("disk kept: free %s -> %s", gigabytes(r.FreeBefore), gigabytes(r.FreeAfter))}
+	if r.Trimmed > 0 {
+		lines = append(lines, fmt.Sprintf("trimmed %s of GOCACHE entries unused for 90 minutes", gigabytes(r.Trimmed)))
+	}
 	if r.NotRotated != "" {
 		lines = append(lines, "GOCACHE not rotated: "+r.NotRotated)
 	} else {
@@ -176,13 +191,14 @@ func gigabytes(n uint64) string {
 // without go, it does nothing and reports that, with no event: an idle
 // keeping leaves no record.
 //
-// Under it, GOCACHE is rotated unless a rotation stands inside OldGrace:
-// that one's directory cannot go yet, so another rotation frees nothing and
-// only starts one more cache from empty. A keeping that holds the rotation
-// still removes what is past its grace, clears go-tmp, and says so. Where the
-// disk is also under the gate's floor it takes the rotated caches inside their
-// grace that no go process can hold (removeIdle), which leaves their records
-// and so leaves the hold as it was.
+// Under it, Keep trims entries unused for 90 minutes from the live cache and
+// rotates only if free space is still under the threshold and no rotation
+// stands inside OldGrace. That rotation's directory cannot go yet, so another
+// rotation frees nothing and only starts one more cache from empty. A keeping
+// that does not rotate still removes what is past its grace and clears go-tmp.
+// Where the disk is also under the gate's floor it takes the rotated caches
+// inside their grace that no go process can hold (removeIdle), which leaves
+// their records and so leaves the hold as it was.
 //
 // Past the rotation (or the decision to hold it) everything is best effort:
 // a directory that cannot be removed, or a free-space reading that fails,
@@ -247,13 +263,26 @@ func Keep(ctx context.Context, st store.API, settings map[string]string) (*Repor
 	}
 	rep := &Report{Acted: true, FreeBefore: free, FreeAfter: free, Removed: []string{}}
 	at := now()
+	rep.Trimmed = trimCache(rep, gocache, at)
+	afterTrim, err := freeDisk(existingDir(gocache))
+	if err != nil {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("could not read free space after trimming GOCACHE: %v", err))
+	} else {
+		rep.FreeAfter = afterTrim
+		if afterTrim/GB >= thresholdGB {
+			rep.NotRotated = "the trim brought free space over disk_keep_gb"
+		}
+	}
 	olds, err := st.GOCACHEOldDirs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list rotated GOCACHE directories: %w", err)
 	}
 	live := gocache
 	strays := strayCaches(rep, olds, gocache)
-	if why := holdsRotation(olds, strays, gocache, at); why != "" {
+	if rep.NotRotated != "" {
+		// Even without rotating, record strays so a later sweep can remove them.
+		rep.Adopted = adopt(ctx, st, rep, strays, at)
+	} else if why := holdsRotation(olds, strays, gocache, at); why != "" {
 		rep.NotRotated = why
 		rep.Adopted = adopt(ctx, st, rep, strays, at)
 	} else {
@@ -283,7 +312,7 @@ func Keep(ctx context.Context, st store.API, settings map[string]string) (*Repor
 // does, and removes the recorded directories whose grace has ended at at,
 // never the live one. It rotates nothing, clears no go-tmp and does not ask
 // disk_keep_gb: a directory past its grace has no use whatever the disk holds,
-// and what rotates stays the landing's keeping. at is the caller's clock, so
+// and what rotates stays a keeping's (Keep). at is the caller's clock, so
 // a sweep can be run at any time a test names.
 //
 // Where the disk is under the gate's floor it also takes the recorded
@@ -355,6 +384,9 @@ func conclude(ctx context.Context, st store.API, rep *Report, live string) {
 		"rotated_to":   rep.RotatedTo,
 		"removed":      rep.Removed,
 		"gave_up":      rep.GaveUp,
+	}
+	if rep.Trimmed > 0 {
+		data["trimmed"] = rep.Trimmed
 	}
 	if len(rep.Early) > 0 {
 		data["removed_early"] = rep.Early

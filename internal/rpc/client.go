@@ -334,6 +334,12 @@ func (c *Client) SourceStatus(ctx context.Context) (*SourceStatusBoard, error) {
 	return callV[*SourceStatusBoard](c, ctx, "SourceStatus")
 }
 
+// CallerKind is who the server takes this client's calls to come from
+// (store.CallerOf), as its own checks read it.
+func (c *Client) CallerKind(ctx context.Context) (store.CallerKind, error) {
+	return callV[store.CallerKind](c, ctx, "CallerKind")
+}
+
 // Limits reads the daemon's shared snapshot for `yardr limits --json`.
 func (c *Client) Limits(ctx context.Context, kind, group string) (*limits.Snapshot, error) {
 	return callV[*limits.Snapshot](c, ctx, "Limits", kind, group)

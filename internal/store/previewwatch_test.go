@@ -501,17 +501,21 @@ func TestWatchPreviewStartsAnEndedWatchInPlace(t *testing.T) {
 	}
 }
 
-func TestWatchesTakeNoneOfTheAppPreviewPlaces(t *testing.T) {
+func TestWatchesAndPagesTakeNoneOfTheAppPreviewPlaces(t *testing.T) {
 	t.Parallel()
 	y := newWatchYard(t)
 	ctx := context.Background()
 	if _, err := y.s.WatchPreview(ctx, y.bead.ID, "", "", "jo"); err != nil {
 		t.Fatal(err)
 	}
+	ref := putHTML(t, y.s, ctx, "kept")
+	if _, err := y.s.PublishPage(ctx, store.NewPage{Title: "Kept", Files: []store.BlobFile{{Hash: ref.Hash, Name: "p.html"}}}, "jo"); err != nil {
+		t.Fatal(err)
+	}
 	for i := range store.PreviewLimit {
 		np := store.NewPreview{App: "app" + string(rune('a'+i)), Command: "serve", Dir: y.wt, Port: 8080 + i}
 		if _, err := y.s.ProposePreview(ctx, np, "builder"); err != nil {
-			t.Fatalf("app preview %d with a watch standing: %v", i+1, err)
+			t.Fatalf("app preview %d with a watch and a page standing: %v", i+1, err)
 		}
 	}
 	np := store.NewPreview{App: "appz", Command: "serve", Dir: y.wt, Port: 8099}

@@ -208,6 +208,7 @@ const askRunList = `  peer add <name> <invite>
       for ten minutes and for one device, is answered once to the
       approver alone and kept nowhere, and the card names the user, the
       device, the address the device reaches the yard at (--url, or the
+      edge's where the yard is hosted and its link is up, or the
       listener's, or the edge's where the yard listens nowhere) and every
       device the user then has; asked of the user whose it is or of the
       operator, and either approves it (strong, trust); user device add
@@ -226,7 +227,8 @@ const askRunList = `  peer add <name> <invite>
   group add <name> --runner <runner> [--limit <n>] [--set k=v ...]
       a new group on the runner manual, herdr or exec, with its limit and
       as --set cmd and args (one word each: the line is split at spaces;
-      a longer one: a general card, G:), dir and worktrees (a directory
+      a longer cmd goes beside it, whole, in --run-cmd or E:, and not
+      in --set), dir and worktrees (a directory
       under the yard's home or a depot), kind (one the yard knows),
       exit (an exec group's, and only the word outcome: a bead whose
       script exits without moving it is moved by the exit, done on
@@ -265,7 +267,8 @@ const askRunList = `  peer add <name> <invite>
       run for the operator on their mail
   group set <name> prompt=<file> | cmd=<command> | preset=<preset> | effort=<level> | model=<model>
       the same for a group, and for an exec group's command (one word:
-      the line is split at spaces; a longer one: a general card, G:);
+      the line is split at spaces; a longer one goes beside it, whole, in
+      --run-cmd or E:, with group set <name> alone or other settings);
       approving a prompt writes its carried text to a read-only file of
       the yard's own, roles/<name>.<digest>.md, and sets it as the prompt,
       so a later change to the file named reaches no session, and a file
@@ -284,10 +287,17 @@ const askRunList = `  peer add <name> <invite>
       then assigned to the id or key, and where the source hears by
       identity a delivery from it is heard as theirs; asked of them or
       of the operator, and --rm stays in a terminal
+  crew identity <crew> --source <source> [--id <id>] [--key <key>]
+      who the crew member is in the source: a mention or an assignment of
+      the id or key there then reaches it; asked of the operator alone,
+      and --rm stays in a terminal
   settings set <key> <value>
       the yard's own setting changes; who the operator is and the settings
       of where the yard reads and serves from are the operator's alone,
-      while hook_public_url binds nothing and is a run ask's
+      while hook_public_url binds nothing and is a run ask's, and so are
+      the values of ask_defaults (on or off) and ask_default_min (a span):
+      turning defaults on, and any span, weighs trust, and unsetting
+      either stays in a terminal
   peer rename <old> <new>
       the link is called by its new name; its key and what it carries stay
   up
@@ -298,7 +308,7 @@ const askRunList = `  peer add <name> <invite>
       beside the ask: the card shows the depot, the command now and the
       proposed one whole, and approving sets exactly that; clearing one
       stays in a terminal
-  depot add <name> --clone <url> [--kind git] [--base <branch>]
+  depot add <name> --clone <url> [--kind git] [--base <branch>] | yardr depot add <name> --kind dir
       a first git depot, cloned into the yard's depots directory when
       approved and carried out by the server: the card shows the name,
       the kind, the fetch whole, the base and the test command the
@@ -306,8 +316,12 @@ const askRunList = `  peer add <name> <invite>
       named later on a depot test card), and what credential the clone
       answers with; a fetch on a push source's host answers with that
       source's token through its helper, and one with no token standing
-      is refused; a directory depot, a re-clone and a removal stay in a
-      terminal (weighty, outside, and code where a test rides)
+      is refused (weighty, outside, and code where a test rides); with
+      --kind dir, no fetch, base or path, the server makes an empty
+      directory of that name there and records a dir depot, which
+      pack apply dir --depot <name> sets up next (routine, and weighty
+      with code where a test rides); a directory at another path, a
+      re-clone and a removal stay in a terminal
   flow set <name>
       a store flow's stages, carried whole beside the command from the
       file --run-flow names or as F: lines in order, its stage order

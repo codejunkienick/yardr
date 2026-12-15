@@ -434,7 +434,8 @@ func TestGroupSubscriptionDeliversToMemberCrew(t *testing.T) {
 }
 
 // --on keeps working as implicit "yardr all kind=<k>" subscriptions: a
-// crew member with --on gave_up and one subscribed to it hear the same, and
+// crew member with --on gave_up and one subscribed to it hear the same, one
+// whose --on names setting_changed hears of a switch the operator turns, and
 // a crew member subscribed to taken hears a person's take.
 func TestOnMatchesKindSubscription(t *testing.T) {
 	t.Parallel()
@@ -454,6 +455,23 @@ func TestOnMatchesKindSubscription(t *testing.T) {
 		if err != nil || page.Total != 1 || page.Events[0].Kind != "gave_up" {
 			t.Fatalf("%s inbox = %+v, %v", r, page, err)
 		}
+	}
+	// --on covers events about no bead too: a setting's change arrives with
+	// its key and value.
+	if err := s.SetSetting(ctx, store.OperatorSetting, "me", "me"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutCrew(ctx, store.CrewMember{Name: "switch-watch", Runner: "herdr",
+		On: []string{store.KindAttention, "setting_changed"}}, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSetting(ctx, store.ShellCardsSetting, "true", "me"); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := s.Inbox(ctx, "switch-watch", 0)
+	if err != nil || changed.Total != 1 || changed.Events[0].Kind != "setting_changed" ||
+		changed.Events[0].Data["key"] != store.ShellCardsSetting || changed.Events[0].Data["value"] != "true" {
+		t.Fatalf("switch-watch inbox = %+v, %v", changed, err)
 	}
 	// A real take uses the store's event path, which LogDispatch cannot
 	// exercise because taken is not a dispatch event.
@@ -553,6 +571,23 @@ func TestYardrMentionPatternCompiledOncePerCrew(t *testing.T) {
 	if got := deliveredTo(t, s, "a"); got != 7 {
 		t.Fatalf("a reached %d times, want 7", got)
 	}
+}
+
+// A quota_wait subscription matches quota and machine_held causes, while a
+// machine cause is left for provider subscription noise.
+func TestYardrQuotaWaitCauseFilter(t *testing.T) {
+	t.Parallel()
+	s, ctx, b := yardrDepot(t, "clerk")
+	causes := store.JoinWhere([]string{"quota", "machine_held"})
+	subscribe(t, s, "clerk", yardrSub(store.ScopeAll, "kind=quota_wait", "cause="+causes))
+	for _, cause := range []string{"quota", "machine", "machine_held"} {
+		if err := s.LogDispatch(ctx, b.ID, "quota_wait", "yard", map[string]any{
+			"stage": "new", "route": "r1", "cause": cause,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantHeard(t, s, b.ID, "clerk", "quota_wait:all", "quota_wait:all")
 }
 
 // A key of a filter may hold several values, any of which matches; the

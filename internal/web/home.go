@@ -541,7 +541,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	}
 	// What runs now: the live sessions but the manual groups' claims. The
 	// page names none of them, the JSON does.
-	rd := s.newReader(nil)
+	rd := s.newReader(nil, s.isOperator(r.Context()))
 	for _, sess := range ov.yard.sessions {
 		if row, manual := sessionRow(r.Context(), rd, sess); !manual {
 			ov.Running = append(ov.Running, row)

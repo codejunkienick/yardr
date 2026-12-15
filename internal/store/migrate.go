@@ -30,6 +30,8 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+// schemaVersion 38 stores published pages under type "kept-page" instead of
+// "page" (migrateKeptPage), freeing bead type "page" for depot flows.
 // schemaVersion 37 has a card pairing keep its last ended attempt per
 // expected peer (bPairAttempts, migratePairingAttempts): a card open or call
 // naming one whose attempt ended within pairCooldown is refused. Nothing is
@@ -231,7 +233,7 @@ import (
 // Bump this whenever a build starts writing something every write must
 // keep up (an index, a field a read relies on): the stamp is what stops an
 // older build from appending to the store without it.
-const schemaVersion = 37
+const schemaVersion = 38
 
 var kSchema = []byte("schema")
 
@@ -391,6 +393,7 @@ func openMigrations(home string, moved, depotsMoved bool) []migration {
 		{version: 35, run: atVersion(migrateRoutePriority)},
 		{version: 36, run: atVersion(migrateSourceKeyedHost)},
 		{version: 37, run: atVersion(migratePairingAttempts)},
+		{version: 38, run: atVersion(migrateKeptPage)},
 	}
 }
 

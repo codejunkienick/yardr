@@ -204,15 +204,21 @@ func TestExecQuietRunStartsTestsWithNoInheritedFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { f.Close() })
-		if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_SETFD, 0); errno != 0 {
+		// Place probes above the low descriptors shells reserve for script
+		// inputs and saved redirections (e.g. fd 10 in dash/bash) and below
+		// bash's fd 255. F_DUPFD leaves close-on-exec cleared by POSIX.
+		fd, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_DUPFD, 64)
+		f.Close()
+		if errno != 0 {
 			t.Fatal(errno)
 		}
-		probes = append(probes, strconv.Itoa(int(f.Fd())))
+		dup := os.NewFile(fd, os.DevNull)
+		t.Cleanup(func() { dup.Close() })
+		probes = append(probes, strconv.Itoa(int(fd)))
 	}
 	t.Setenv("RECORD", record)
 	depot, _ := quietDepot(t, "for probe in "+strings.Join(probes, " ")+"; do"+
-		` [ -e /dev/fd/$probe ] || [ -L /dev/fd/$probe ] || continue; echo "leaked $probe"; done >"$RECORD"`+"\n"+
+		` [ -e /dev/fd/$probe ] || [ -L /dev/fd/$probe ] || continue; echo "leaked $probe" >>"$RECORD"; done`+"\n"+
 		`echo done >>"$RECORD"`+"\n")
 
 	if _, err := (&Dispatcher{}).execQuietRun(context.Background(), depot); err != nil {

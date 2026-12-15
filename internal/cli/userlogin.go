@@ -402,8 +402,8 @@ func (a *app) signIn(c *cobra.Command, st store.API, user, group, bead string) (
 	return in, nil
 }
 
-// restartSeats starts user's conversation sessions that sit at the harness's
-// login screen again: they started on a folder that held no login, and the
+// restartSeats starts user's conversation sessions whose harness is not
+// logged in again: they started on a folder that held no login, and the
 // harness reads its login as it starts. While the sign-in is open the
 // daemon offers the operator no card for them (store.SigningIn), so nothing
 // else would start them again, as the daemon does for a login it leads
@@ -426,7 +426,7 @@ func (a *app) restartSeats(ctx context.Context, st store.API, user, kind string,
 		}
 		reason := kind + " was logged in through the yard's asks"
 		if err := st.RequestRestartFor(ctx, r.Name, user, reason, "", a.who()); err != nil {
-			say("%s's conversation with %s sits at the login screen and could not be started again (%v): yardr crew restart %s --for %s does", user, r.Name, err, r.Name, user)
+			say("%s's conversation with %s is not logged in and could not be started again (%v): yardr crew restart %s --for %s does", user, r.Name, err, r.Name, user)
 			continue
 		}
 		say("%s's conversation with %s starts again on the login", user, r.Name)
@@ -523,7 +523,7 @@ the user, and the code it shows is asked of them, a secret that goes to
 the waiting login and is kept nowhere. It waits for the login to end,
 within the login's own timeouts (docs/doctor.md), proves it with one
 short call on the user's seat, starts their conversation again on it
-where it sits at the login screen, and says how it went. Use it when a
+where it is not logged in, and says how it went. Use it when a
 teammate invited by user invite is to build on a seat of their own, when
 the sign-in did not finish, or to move a person's seat: the folder it
 signs in to is the one the groups' env_file names. With --bead <id> the

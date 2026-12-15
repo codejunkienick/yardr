@@ -121,42 +121,8 @@ func (s *Store) RemoveBead(ctx context.Context, id, actor string) (*BeadRemoval,
 		if err := s.checkRemovable(w.Tx, row); err != nil {
 			return err
 		}
-		// The notes go with the bead, files and all: the rows are all that
-		// names their blobs, so deleting them unnames the files for the
-		// prune (see the head comment). Any ask-copy records and issue
-		// links of the bead go with it too, so nothing is left pointing at
-		// a deleted UUID or blocking another bead from tracking that issue.
-		noteKeys := keys(w.Tx, bNotes, row.UUID+"\x00")
-		for _, k := range noteKeys {
-			if err := w.Bucket(bNotes).Delete([]byte(k)); err != nil {
-				return err
-			}
-		}
-		out.Notes = len(noteKeys)
-		for _, k := range keys(w.Tx, bAskCopies, row.UUID+"\x00") {
-			if err := w.Bucket(bAskCopies).Delete([]byte(k)); err != nil {
-				return err
-			}
-		}
-		links, err := beadLinks(w.Tx, row.UUID)
-		if err != nil {
-			return err
-		}
-		for i := range links {
-			if err := w.dropLink(&links[i]); err != nil {
-				return err
-			}
-		}
-		// No dep row can name the bead now (checkRemovable refused while
-		// one did), so the row, its open place and its handle are all that
-		// is left to delete.
-		if err := w.Bucket(bBeadOpen).Delete([]byte(row.UUID)); err != nil {
-			return err
-		}
-		if err := w.Bucket(bHandles).Delete([]byte(row.ID)); err != nil {
-			return err
-		}
-		if err := w.Bucket(bBeads).Delete([]byte(row.UUID)); err != nil {
+		// These records form the bead's history and identity, and go together.
+		if out.Notes, err = w.deleteBeadRecords(row); err != nil {
 			return err
 		}
 		// The bead's events stay, their text redacted: read through the

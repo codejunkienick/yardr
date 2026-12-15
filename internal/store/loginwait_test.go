@@ -23,9 +23,11 @@ func loginAsk(ref string) Ask {
 }
 
 // A code ask's code is held in memory while ShowLoginCode runs, for the
-// ask's recipient alone: another user, an ask taken back with its holder
-// still running, and a holder that ended are each refused as gone. The
-// yard holds a code only on an open code ask it asked itself.
+// ask's recipient alone: another user, an ask answered, declined or taken
+// back with its holder still running, and a holder that ended are each
+// refused as gone. A card put aside stands, its login waiting on it still, so
+// its code is held and shown as an open card's is. The yard holds a code only
+// on a code ask that stands (open or put aside) which it asked itself.
 func TestLoginCodeAskAndOwner(t *testing.T) {
 	t.Parallel()
 	y, _ := secretYard(t)
@@ -88,6 +90,42 @@ func TestLoginCodeAskAndOwner(t *testing.T) {
 		t.Error("ShowLoginCode held a code on an ask taken back")
 	}
 	end()
+
+	// A card the person put aside stands, so its code is still shown to them
+	// alone, until the card is taken back. Each case ends before the next ask
+	// of the yard's, which would bring a card put aside back open.
+	aside := codeAsk("yard")
+	end = hold(aside, "QRST-5555")
+	if err := y.AddAnswer(y.ctx, y.bead, Answer{Ask: aside, Later: true}, "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := y.LoginCode(y.ctx, y.bead, aside, "mckean"); err != nil || got.Code != "QRST-5555" {
+		t.Errorf("the ask put aside: LoginCode = %+v, %v, want the code held", got, err)
+	}
+	gone("another user, the ask put aside", aside, "ada")
+	if err := y.TakeBackAsk(y.ctx, y.bead, aside, "the login went on", "yard"); err != nil {
+		t.Fatal(err)
+	}
+	gone("the ask put aside, then taken back", aside, "mckean")
+	end()
+	// A lead whose code comes after the person put the card aside holds it too.
+	late := codeAsk("yard")
+	if err := y.AddAnswer(y.ctx, y.bead, Answer{Ask: late, Later: true}, "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	end = hold(late, "UVWX-6666")
+	end()
+	// An answered or a declined card is gone at once, as one taken back is.
+	for name, answer := range map[string]Answer{"answered": {Option: 1}, "declined": {Decline: true, Words: "not now"}} {
+		ended := codeAsk("yard")
+		end = hold(ended, "YZAB-7777")
+		answer.Ask = ended
+		if err := y.AddAnswer(y.ctx, y.bead, answer, "mckean"); err != nil {
+			t.Fatal(err)
+		}
+		gone("the ask "+name, ended, "mckean")
+		end()
+	}
 
 	plain, err := y.AddAsk(y.ctx, y.bead, Ask{Question: "A plain question", To: "mckean",
 		Context: []string{"It shows no sign-in code."}}, "yard")

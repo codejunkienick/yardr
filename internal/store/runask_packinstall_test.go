@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,7 +14,8 @@ import (
 )
 
 // needfulDecl declares fake-tool under needs, installed by the file
-// install-fake beside the declaration.
+// install-fake beside the declaration, and fake-bare, which names no
+// install: the operator installs it, and no card runs anything for it.
 const needfulDecl = `name: needful
 base: https://needful.example.com
 credential: { env: NEED_TOKEN }
@@ -21,6 +23,7 @@ calls:
   ping: { kind: read, request: { method: GET, path: /me } }
 needs:
   - { program: fake-tool, env: FAKE_TOOL_BIN, install: [install-fake] }
+  - { program: fake-bare }
 `
 
 // installFake stands fake-tool in the first directory of PATH.
@@ -56,7 +59,8 @@ func needfulAsk(t *testing.T, y *askYard) uint64 {
 }
 
 // The card names the missing program, its pack, and its install file
-// whole with its sha256, and weighs code (strong).
+// whole with its sha256, and weighs code (strong). A program whose need
+// names no install is on no line of it.
 func TestPackInstallCard(t *testing.T) {
 	sum := sha256.Sum256([]byte(installFake))
 	for _, tc := range []struct {
@@ -81,6 +85,9 @@ func TestPackInstallCard(t *testing.T) {
 				if !strings.Contains(joined, want) {
 					t.Errorf("the card says nothing of %q:\n%s", want, joined)
 				}
+			}
+			if strings.Contains(joined, "fake-bare") {
+				t.Errorf("the card offers a program whose need names no install:\n%s", joined)
 			}
 			classes := weightClasses(r.Ask.Weight)
 			if len(classes) != 1 || classes[0] != WeightCode {
@@ -185,8 +192,9 @@ func TestPackInstallRetry(t *testing.T) {
 	}
 }
 
-// Asking refuses where nothing is missing, and where the install
-// names an absolute program, which stays in a terminal.
+// Asking refuses where nothing that names an install is missing (a
+// program that names none is the operator's, so it is no card), and
+// where the install names an absolute program, which stays in a terminal.
 func TestPackInstallRefusals(t *testing.T) {
 	t.Run("nothing missing", func(t *testing.T) {
 		text := installFake
@@ -195,8 +203,21 @@ func TestPackInstallRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := y.AddAsk(y.ctx, y.bead, listAsk("mckean", "pack install needful"), "yardmaster")
-		if err == nil || !strings.Contains(err.Error(), "needs nothing this machine lacks") {
-			t.Fatalf("AddAsk = %v, want a nothing-missing refusal", err)
+		if err == nil || !strings.Contains(err.Error(), "has nothing to install: each program it names with an install is on this machine") {
+			t.Fatalf("AddAsk = %v, want a nothing-to-install refusal", err)
+		}
+	})
+	t.Run("no install named", func(t *testing.T) {
+		y, _ := runYard(t)
+		t.Setenv("PATH", t.TempDir()+":/usr/bin:/bin")
+		decl := strings.Replace(needfulDecl, "  - { program: fake-tool, env: FAKE_TOOL_BIN, install: [install-fake] }\n", "", 1)
+		y.Store.SetPackReader(func(ctx context.Context, name string, depot string, mappings Mappings, yard API) (*PackReading, error) {
+			return &PackReading{Name: name, Kind: "source", Label: "embedded in yardr test", Build: "test",
+				Sources: []AskSource{{Name: "needful", Text: decl}}}, nil
+		})
+		_, err := y.AddAsk(y.ctx, y.bead, listAsk("mckean", "pack install needful"), "yardmaster")
+		if err == nil || !strings.Contains(err.Error(), "has nothing to install") {
+			t.Fatalf("AddAsk = %v, want a nothing-to-install refusal for a pack that names no install", err)
 		}
 	})
 	t.Run("absolute install", func(t *testing.T) {
@@ -253,7 +274,9 @@ func TestPackInstallRefusals(t *testing.T) {
 }
 
 // A setup card's missing-program lines name the install command for
-// a program the machine lacks and stay silent for one it has.
+// a program the machine lacks, name one whose need has no install
+// without a command, and stay silent for one it has. The card holds
+// both forms as advisory, so a program installed since is no change of it.
 func TestMissingNeedLines(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
@@ -265,13 +288,24 @@ func TestMissingNeedLines(t *testing.T) {
 	decls := map[string]*source.Declaration{"needful": d}
 	carried := []AskSource{{Name: "needful", Text: needfulDecl}}
 	lines := missingNeedLines(decls, carried, "needful")
-	if len(lines) != 1 || !strings.Contains(lines[0], "the connector needs fake-tool") || !strings.Contains(lines[0], "yardr connector install needful") {
-		t.Fatalf("lines = %v, want one naming the install command", lines)
+	if len(lines) != 2 || !strings.Contains(lines[0], "the connector needs fake-tool") || !strings.Contains(lines[0], "yardr connector install needful installs it") ||
+		lines[1] != "the connector needs fake-bare, which is not on this machine" {
+		t.Fatalf("lines = %v, want fake-tool with the install command, then fake-bare with none", lines)
+	}
+	sign := "the connector's sign-in: paste the token"
+	if got := setupDoesForStale(append([]string{sign}, lines...), "", ""); !slices.Equal(got, []string{sign}) {
+		t.Fatalf("the lines held for a stale card = %v, want the sign-in alone: both forms of a need line are advisory", got)
 	}
 	if err := os.WriteFile(filepath.Join(bin, "fake-tool"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if lines := missingNeedLines(decls, carried, "needful"); len(lines) != 1 || !strings.Contains(lines[0], "fake-bare") {
+		t.Fatalf("lines with fake-tool present = %v, want fake-bare alone", lines)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "fake-bare"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if lines := missingNeedLines(decls, carried, "needful"); len(lines) != 0 {
-		t.Fatalf("lines with fake-tool present = %v, want none", lines)
+		t.Fatalf("lines with both present = %v, want none", lines)
 	}
 }

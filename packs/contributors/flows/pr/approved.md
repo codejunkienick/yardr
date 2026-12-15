@@ -1,4 +1,4 @@
-summary: A reviewed pull request is merged from here: by the yard if it is merge-ok, else by a maintainer.
+summary: A reviewed, tested pull request waits here for a maintainer's yes to merge it at the head shown.
 
 A pull request the reviewer found ready, and whose tests the yard ran green
 on its head, waits here. The review is a note on the bead, and posted on the
@@ -10,52 +10,42 @@ Running it beyond that is here, and a person's: a maintainer who wants to see
 it work pulls the code and runs it where they choose, by their own judgement
 of the author and of what the review says.
 
-The label `merge-ok` says the yard may merge the pull request. One that
-carries it is merged by the yard, as its GitHub App and in no person's
-name, and the bead leaves on the merge. The reviewer gives the label to a
-bot's bump of Go modules and to nothing else. For any other pull request it
-is a maintainer's yes, and the yes is one command, with the sha of the head
-commit they looked at on the pull request's page:
+A maintainer's yes to merge is the card this stage puts in Decide: it shows
+the head the bead tracks, and the pick of merge records that head as
+`merge_head`, adds the label `merge-ok`, and sends the bead to `merging`,
+where the yard merges it as its GitHub App at that head only (`merging.md`
+says how, and what holds). The yes is of the commit the card showed: a pick
+after the pull request has another head is refused, and nothing is recorded.
+A bead's agent cannot answer the card, and may not write `merge_head` on any
+bead, its own included. Without the card, the yes is one command, with the
+sha of the head commit looked at on the pull request's page, and a move:
 
     yardr bead update <id> --add-label merge-ok --meta merge_head=<sha>
+    yardr bead advance <id> --to merging
 
-That is how a yes reaches the bead, whoever types it. A bead's agent may not:
-`merge_head` is refused to it on any bead, its own included. A pull request
-that is not a bot's from a branch of the repository itself (a fork, a person's
-branch, a bot's fork) is merged at that commit and at no other: a head that
-moved since is held, not merged. A bot's pull request from the repository
-itself is merged at the head it has when the yard looks, which nothing
-records, since such a bot rebases its branches all the time and a recorded
-sha would hold every one. Either way the yard's CI must have passed on that
-commit (`ci_head` is it), and the merge is refused by GitHub if the head
-moves while it is made. A
-fork is merged with a merge commit and its branch is left alone, being its
-author's; a branch of the repository's own is rebased on and deleted.
+A bead that already carries `merge-ok` when it arrives (the reviewer's yes to
+a bot's bump of Go modules, the one pull request it gives the label to) still
+gets the card, as any other, unless the yard routes the beads here that carry
+the label to its merge group (docs/line.md, "Merging pull requests"), which
+then merges it from here at the head it has.
 
 A push takes the yes back for a pull request that waited in `triage`:
 the bead goes back there with a fresh card of the new head, for a fresh
-accept, review and CI run. The merge gate above still holds a moved
-head: the yes on the bead names the head it was given for (`merge_head`),
-so a head that moved since is held, not merged, and the fresh yes
-overwrites it on re-approval. A pull request that never waited in
-`triage` hears nothing of a push here: a bot's bump rebases its branch
-all the time, and the yard merges it at the head it has when it looks.
+accept, review and CI run, and the card here is taken back with the stay.
+A pull request that never waited in `triage` hears nothing of a push here:
+a bot's bump rebases its branch all the time, and the yard merges it at the
+head it has when it looks.
 
-A pull request without the label waits here for a maintainer, who merges
-it on GitHub or says yes as above. When the yard holds the bead instead of
-merging (CI that has not passed on the head, a head that moved, a yes that
-is missing, a refusal of GitHub or of the App), the note says why and
-nothing was merged: a maintainer acts on GitHub, then unholds the bead,
-which is looked at again. A pull request pushed to since its tests ran has no
-CI on its new head: `yardr bead advance <id> --to ciwait` has the yard run
-them again (the bead is held, so `yardr bead unhold <id>` too), and the bead
-comes back here. The yard tests only a head a reviewer read, so for a head
-none did, `ciwait` holds the bead instead and its note says how to send it to
-`review`: it comes back here after the reviewer and the tests. For a pull
-request that waited in `triage` it tests only a head a maintainer accepted
-too, and a head that was not has the note say how to record it
-(`accepted_head`). The yard reports a bead merged or dropped and nothing
-else.
+A pull request nobody says yes to waits here, and a maintainer may merge it
+on GitHub instead: the bead leaves on the merge. A pull request pushed to
+since its tests ran has no CI on its new head: `yardr bead advance <id> --to
+ciwait` has the yard run them again, and the bead comes back here. The yard
+tests only a head a reviewer read, so for a head none did, `ciwait` holds the
+bead instead and its note says how to send it to `review`: it comes back here
+after the reviewer and the tests. For a pull request that waited in `triage`
+it tests only a head a maintainer accepted too, and a head that was not has
+the note say how to record it (`accepted_head`). The yard reports a bead
+merged or dropped and nothing else.
 
 The yard posted the reviewer's review on the pull request in `review-post`
 (the bead's notes say when), as a comment of its GitHub App, so the
@@ -75,11 +65,14 @@ an approval or a request for changes.
 A write through the yard's GitHub App is not proven everywhere:
 check the comment appeared on the pull request.
 
-The bead leaves on what comes of the pull request on GitHub, and the
-merge by the yard is one of those. Nothing here pushes to a pull request:
+The bead leaves on the card's pick or on what comes of the pull request on
+GitHub. Nothing here pushes to a pull request:
 the yard's only push onto one is a fix round's (`fix`, `push`), which
 returns for a fresh accept before it comes here:
 
+- `merge`: a maintainer picked merge on the card. The bead goes to `merging`
+  with `merge-ok` and the head shown as `merge_head`, and the yard merges it
+  there.
 - `unaccepted`: new commits arrived on a pull request that waited in `triage`
   while the bead waited here, and the source says so. The bead goes back to
   `triage` with a card of the new head, for a fresh accept: the yes was of
@@ -104,3 +97,16 @@ new head. This yes at `approved` was for the earlier head, so it does not carry
 forward.
 
 Or by hand: `yardr bead advance <id> --to merged`, or `--to closed`.
+
+## Ask
+kind: choice
+question: Merge this pull request at the head shown?
+accepts: merge
+records: merge_head
+labels: merge-ok
+context:
+- The review is posted on the pull request, and the yard's tests passed on ci_head; run it yourself first if you want to, as this stage's text says.
+- The yes is of the head shown. A push after this card was put sends the bead back to triage, and a pick of this card is then refused.
+- Put aside and Decline leave the bead here; merging on GitHub still ends it, as before.
+merge: The bead goes to merging with merge-ok and the head shown as merge_head. The yard merges it as its GitHub App, at that head only.
+dropped: The bead closes. The pull request on GitHub is left as it is: close it there to end it.

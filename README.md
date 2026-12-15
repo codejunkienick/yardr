@@ -34,10 +34,10 @@ A design or a change to yardr is judged by three things.
 
 ## Install
 
-On macOS and Linux, arm64 and amd64, with no Go needed:
+On macOS and Linux, arm64 and amd64, with no Go needed; it fetches the latest release, checks it and installs into `~/.local/bin`:
 
 ```sh
-curl -fsSL https://yardr.dev/install.sh | sh   # the latest release, checked, into ~/.local/bin
+curl -fsSL https://yardr.dev/install.sh | sh
 ```
 
 From a checkout, with Go: `./install.sh --from-source`.

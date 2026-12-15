@@ -331,6 +331,55 @@ func TestFootAsideReturn(t *testing.T) {
 	if rows := y.due(t); len(rows) != 2 {
 		t.Fatalf("due at the second return = %+v", rows)
 	}
+
+	// A use of a limited pick is no write of the asker's that brings one back:
+	// it stays aside and nothing is queued, and their next note still does.
+	bead = y.bead(t, "Upload the build")
+	limited, err := y.AddAsk(y.ctx, bead, Ask{Question: "Upload it?", To: "ada", Context: []string{"It is built."},
+		Options: []AskOption{{Label: "This one", Consequence: "it goes out", Uses: 1}}}, "yardmaster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask = y.ask(t, bead, "ada", "Tell them too?")
+	if err := y.AnswerAsk(y.ctx, bead, limited, 1, "", "ada", false, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := y.DeferAsk(y.ctx, bead, ask, "ada"); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range y.due(t) {
+		if _, err := y.FootLanded(y.ctx, f.EventID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// What the steps above left goes, so that a later sweep drops only what the
+	// use made stale.
+	if _, _, err := y.FootSweep(y.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := y.UseAsk(y.ctx, bead, limited, "upload build 131", "yardmaster"); err != nil {
+		t.Fatal(err)
+	}
+	aside := func() bool {
+		t.Helper()
+		notes, err := y.Notes(y.ctx, bead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(ResolveAsks(notes, y.now), func(r ResolvedAsk) bool { return r.Note.Seq == ask && r.State == AskAside })
+	}
+	if rows := y.due(t); !aside() || len(rows) != 0 {
+		t.Fatalf("after a use: aside %v, due %+v", aside(), rows)
+	}
+	if expired, stale, err := y.FootSweep(y.ctx); err != nil || expired != 0 || stale != 0 {
+		t.Fatalf("sweep after a use = %d expired, %d stale, %v", expired, stale, err)
+	}
+	if err := y.AddNote(y.ctx, bead, "the build is up", "yardmaster"); err != nil {
+		t.Fatal(err)
+	}
+	if rows := y.due(t); aside() || len(rows) != 2 || rows[0].Ask == nil || rows[0].Ask.Ask != ask {
+		t.Fatalf("after the asker's note: aside %v, due %+v", aside(), rows)
+	}
 }
 
 // A return after the ask was answered, declined or taken back is decided,

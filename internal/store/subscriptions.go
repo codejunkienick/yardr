@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -244,7 +245,7 @@ func (s *Store) SetIdentity(ctx context.Context, name, source string, id Identit
 		})
 	}
 	return s.write(func(w *wtx) error {
-		return w.setCrewIdentity(ctx, name, source, id, actor)
+		return w.setCrewIdentity(ctx, name, source, id, actor, nil)
 	})
 }
 
@@ -274,8 +275,7 @@ func (w *wtx) setUserIdentity(ctx context.Context, name, source string, id Ident
 	kind, data, err := setIdentityIn(&u.Identities, name, source, id, "user", "user")
 	if err != nil {
 		return nil, nil, err
-	}
-	if by != nil {
+	} else if by != nil {
 		data["approved"] = by
 	}
 	if err := put(w.Tx, bUsers, name, u); err != nil {
@@ -332,98 +332,73 @@ func (w *wtx) clearIgnored(source, sender, actor string, by *approvedOn) (bool, 
 	return true, w.event("", "sender_unignored", actor, data)
 }
 
-// checkUserIdentityOneToOne refuses a user's new identity in a source
-// hearing by identity whose id or key another user already holds
-// there, or a crew member of a linked yard does (Peer.Identities): a
-// member id names one speaker of the yard, so hearing by identity has
-// one to name. It is checked in the write that sets a user's identity,
-// beside mayIdentify, so a mapping typed in a terminal and one
-// approved on a card are refused alike. It holds for a source hearing
-// by identity alone: an identity in another source (a login, say) may
-// be held twice, and the readers that name a party by it (a made
-// bead's originator, a mention) say safely that it names nobody then.
-// A zero identity (a removal) holds nothing. An id a store already
-// holds twice is not repaired here: hearing reads it as unmapped until
-// one identity is removed.
-func checkUserIdentityOneToOne(tx *bolt.Tx, name, source string, id Identity) error {
+// checkIdentityOneToOne refuses a user's or a crew member's new identity in a
+// source hearing by identity whose id or key another speaker of the yard holds
+// there (identityHolder): a member id names one speaker, so hearing by
+// identity has one to name. Each word is asked about alone, so the refusal
+// names the one that clashes. It is checked in the write that sets the
+// identity, beside its permission check, so a mapping typed in a terminal and
+// one approved on a card are refused alike. It holds for a source hearing by
+// identity alone: an identity in another source (a login, say) may be held
+// twice, and the readers that name a party by it (a made bead's originator, a
+// mention) say safely that it names nobody then. A zero identity (a removal)
+// holds nothing. An id a store already holds twice is not repaired here:
+// hearing reads it as unmapped, or as the yard's own where a crew member
+// holds it, until one identity is removed.
+func checkIdentityOneToOne(tx *bolt.Tx, kind, noun, name, source string, id Identity) error {
 	if id.zero() {
 		return nil
 	}
 	if _, d, err := sourceIn(tx, source); err != nil || !d.HearsByIdentity() {
 		return nil
 	}
-	held := id.ID
-	if held == "" {
-		held = id.Key
-	}
-	var clash string
-	err := each(tx, bUsers, "", func(_ []byte, u *User) error {
-		if u.Name == name || clash != "" {
-			return nil
+	for _, word := range []Identity{{ID: id.ID}, {Key: id.Key}} {
+		if word.zero() {
+			continue
 		}
-		other, ok := u.Identities[source]
-		if !ok || other.zero() {
-			return nil
+		holder, err := identityHolder(tx, source, word, kind, name)
+		if err != nil {
+			return err
+		} else if holder != "" {
+			return fmt.Errorf("%s %s: %s in %s names %s already: an id in a source names one speaker of the yard", noun, name, cmp.Or(word.ID, word.Key), source, holder)
 		}
-		if (id.ID != "" && other.is(id.ID)) || (id.Key != "" && other.is(id.Key)) {
-			clash = u.Name
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if clash != "" {
-		return fmt.Errorf("user %s: %s in %s names %s already: an id in a source names one user of the yard", name, held, source, clash)
-	}
-	// A crew member of a linked yard who has the id is a speaker too. A
-	// user's word and that crew member's, which is information only, cannot
-	// both be one id's.
-	if clash, err = peerHolding(tx, source, id); err != nil {
-		return err
-	} else if clash != "" {
-		return fmt.Errorf("user %s: %s in %s names %s already: an id in a source names one speaker of the yard", name, held, source, clash)
 	}
 	return nil
 }
 
-// checkCrewIdentityOneToOne is checkUserIdentityOneToOne for a crew
-// member: an id or key in a source hearing by identity names one crew
-// member there. It is checked in setCrewIdentity, the write the crew
-// identity command makes, as the user's is in theirs, and holds for a
-// source hearing by identity alone, as theirs does.
+func checkUserIdentityOneToOne(tx *bolt.Tx, name, source string, id Identity) error {
+	return checkIdentityOneToOne(tx, "user", "user", name, source, id)
+}
+
 func checkCrewIdentityOneToOne(tx *bolt.Tx, name, source string, id Identity) error {
-	if id.zero() {
-		return nil
-	}
-	if _, d, err := sourceIn(tx, source); err != nil || !d.HearsByIdentity() {
-		return nil
-	}
-	held := id.ID
-	if held == "" {
-		held = id.Key
-	}
-	var clash string
-	err := each(tx, bCrew, "", func(_ []byte, r *CrewMember) error {
-		if r.Name == name || clash != "" {
-			return nil
-		}
-		other, ok := r.Identities[source]
-		if !ok || other.zero() {
-			return nil
-		}
-		if (id.ID != "" && other.is(id.ID)) || (id.Key != "" && other.is(id.Key)) {
-			clash = r.Name
+	return checkIdentityOneToOne(tx, "crew", "crew member", name, source, id)
+}
+
+// identityHolder is the first speaker of the yard, other than the party
+// itself (kind "user" or "crew", and name), whose identity in source overlaps
+// id, as a refusal words them: a user, or a crew member of this yard or of a
+// linked one (peerHolding). "" for none: the receiver reads all three.
+func identityHolder(tx *bolt.Tx, source string, id Identity, kind, name string) (string, error) {
+	var holder string
+	err := each(tx, bUsers, "", func(_ []byte, u *User) error {
+		if holder == "" && (kind != "user" || u.Name != name) && u.Identities[source].overlaps(id) {
+			holder = "user " + u.Name
 		}
 		return nil
 	})
-	if err != nil {
-		return err
+	if err != nil || holder != "" {
+		return holder, err
 	}
-	if clash != "" {
-		return fmt.Errorf("crew member %s: %s in %s names %s already: an id in a source names one crew member of the yard", name, held, source, clash)
+	err = each(tx, bCrew, "", func(_ []byte, r *CrewMember) error {
+		if holder == "" && (kind != "crew" || r.Name != name) && r.Identities[source].overlaps(id) {
+			holder = "crew member " + r.Name
+		}
+		return nil
+	})
+	if err != nil || holder != "" {
+		return holder, err
 	}
-	return nil
+	return peerHolding(tx, source, id)
 }
 
 // setIdentityIn changes the identities of a party of that kind, and says
@@ -443,11 +418,10 @@ func setIdentityIn(ids *map[string]Identity, name, source string, id Identity, k
 	return "identity_set", map[string]any{party: name, "source": source, "id": id.ID, "key": id.Key}, nil
 }
 
-// setCrewIdentity records who the crew member name is in source, as the
-// operator: a mention or an assignment of the id or key there is then
-// addressed to it, so whoever sets it sends what is meant for another to
-// it, or blinds it to what is meant for it.
-func (w *wtx) setCrewIdentity(ctx context.Context, name, source string, id Identity, actor string) error {
+// setCrewIdentity records who the crew member name is in source, the
+// operator's alone: whoever sets it sends what is meant for another to it,
+// or blinds it to what is meant for it. by is as in setUserIdentity.
+func (w *wtx) setCrewIdentity(ctx context.Context, name, source string, id Identity, actor string, by *approvedOn) error {
 	if err := w.may(ctx, actor, ActMapIdentity, Object{Kind: KindCrew, Name: name}); err != nil {
 		return err
 	}
@@ -465,6 +439,8 @@ func (w *wtx) setCrewIdentity(ctx context.Context, name, source string, id Ident
 	kind, data, err := setIdentityIn(&r.Identities, name, source, id, "crew member", "crew")
 	if err != nil {
 		return err
+	} else if by != nil {
+		data["approved"] = by
 	}
 	r.Revision = newRevision()
 	if err := put(w.Tx, bCrew, name, r); err != nil {

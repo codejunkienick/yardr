@@ -300,22 +300,22 @@ func defaultOperatorName() string {
 }
 
 // primeMemories are the memory titles a prime lists for the crew member
-// name, as CrewPrimeFor lists them: the most recently written PrimeMemories
-// of its scope, newest first, and how many that leaves out. Titles only.
+// name: the most recently written PrimeMemories of its scope, newest first,
+// and how many that leaves out (yardr recall finds them). Titles only. The
+// prime cannot grow with the yard, and reads leave no trace, so what was read
+// but not written ages out like the rest.
 func (s *Store) primeMemories(ctx context.Context, name string) ([]MemoryInfo, int, error) {
-	mems, err := s.Recall(ctx, "crew:"+name, "")
+	r, err := s.Recall(ctx, "crew:"+name, "")
 	if err != nil {
 		return nil, 0, err
 	}
+	mems := r.Memories
 	slices.SortFunc(mems, func(a, b MemoryInfo) int {
 		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), strings.Compare(a.ID, b.ID))
 	})
 	omitted := 0
 	if len(mems) > PrimeMemories {
 		omitted, mems = len(mems)-PrimeMemories, mems[:PrimeMemories]
-	}
-	if mems == nil {
-		mems = []MemoryInfo{}
 	}
 	return mems, omitted, nil
 }

@@ -462,22 +462,24 @@ and a landing stay as fast as they were. Today that is `TestYardShapes`
 `TestStockView` (`contrib/isolated-yard/stock_test.go`), which stocks one
 yard with `contrib/isolated-yard/stock-view` and reads back what the pages of
 Crew, a conversation, a delegated run's record and Settings draw, in about 45 s
-beside the matrix's shapes; and `TestStockMapping`
+beside the matrix's shapes; `TestStockMapping`
 (`contrib/isolated-yard/mapping_test.go`), which stocks two bare yards with
 `contrib/isolated-yard/stock-mapping` and reads back the card that asks who an
-unmapped sender is, with a linked yard's crew member among its options. The
-matrix walks a yard with a git depot, one with a
-directory depot and one set up as a server by `contrib/server-yard` through the
-same steps: init, doctor, depot add and depot init, a bead created, listed and
-shown and then worked to its end by the stand-in agent, status, and the daemon
-stopped, started and stopped again. A shape that cannot do a step does not
-skip it. Its table entry holds the refusal it gets, and the matrix pins the
-exit status and the start of the error. A peer-linked yard and a hosted one are
-not in the table yet.
+unmapped sender is, with a linked yard's crew member among its options; and
+`TestGoogleChatWalk` (`contrib/isolated-yard/chatwalk_test.go`), which walks
+the google-chat connector's setup notes in one yard against a stand-in Google,
+in about a minute beside the others. The matrix walks a yard with a git depot,
+one with a directory depot and one set up as a server by `contrib/server-yard`
+through the same steps: init, doctor, depot add and depot init, a bead
+created, listed and shown and then worked to its end by the stand-in agent,
+status, and the daemon stopped, started and stopped again. A shape that cannot
+do a step does not skip it. Its table entry holds the refusal it gets, and the
+matrix pins the exit status and the start of the error. A peer-linked yard and
+a hosted one are not in the table yet.
 
 A shape takes 35 to 50 s on the yard's machine and the three run beside one
 another, which puts `contrib/isolated-yard` at about 75 s under `-race` (18 s
-without the matrix, `TestStockView` and `TestStockMapping`), over R1's 60 s. The package is on R1's
+with the quiet run's tests skipped), over R1's 60 s. The package is on R1's
 allow-list for that, and no bead brings it under, because the matrix is an
 acceptance test and the quiet run is where its minutes are spent.
 `YARDR_LANDING=1` with `YARDR_R1_STRICT=1` and `YARDR_QUIET_RUN=1` beside it
@@ -783,7 +785,7 @@ test: filesizes row <file> names a file that is gone: landing keeps the base row
 Over-ceiling and unlisted-over-1000 fail at landing as ever.
 
 Two things say where a file stands before a change takes it over, so that a
-split is planned and not found at the gate. `sh .yardr/test sizes [path]`
+split is planned and not found at the gate. `sh .yardr/test sizes [path...]`
 reports how much room the Go files have, in the seconds a find and a `wc`
 take: none of a run's steps, no git and no go, and no test line (which would
 pass for the record of a run). It prints a line for each listed file, as
@@ -797,18 +799,40 @@ Without a path it then prints a line for each row of the Line ceilings table of
 the tree's `docs/contracts/core.md`
 ([contracts/core.md](contracts/core.md#line-ceilings)), in the table's order,
 as `test: sizes: package <package> <lines>/<ceiling> (<room>)`, signed as above.
+A ceiling is its row's cell and the lines of the raise files for the package
+(`docs/contracts/raises/`); a line of them that cannot be read raises nothing
+and is named as `test: sizes: <file> line <n> is not a raise line: ...`.
 The lines are those `TestCorePackagesKeepUnderTheirCeilings` counts: the
 non-test `.go` files directly in the package's directory, as `wc -l` counts
 them. A row whose directory holds none is `test: sizes: package <package>
-gone`, and a tree with no such page has no package line. That test fails a
-package over its row in the root package's tests, minutes into a run; this
-says it before the change. With a path it prints that file's line alone,
-whatever its size. The report judges nothing and always exits 0.
+gone`, and a tree with no such page has no package line. With paths, any number
+of them, it prints the line of each path's file alone, whatever its size, in the
+order given, and after them a package line for each package that a path under
+`internal/` is in and that has a row in the table: once however many paths name
+it, in the table's order, and none for a package with no row. A path need not
+name a file that exists, so the package of a file about to be written has its
+line too. `sh .yardr/test sizes <file> <file>` says how much room both files and
+their packages have, before a change is planned. The report judges nothing and
+always exits 0.
 Run it before planning a change to a file over 1000 lines: a listed file has no
 room, since the landing keeps its row at its size, so a change that grows one
 splits it first. `sh .yardr/test sizes --rewrite` is a second mode of the same
 entry, the landing's (above): it runs none of a run's steps either, and it is
 the only mode that changes a file or can exit 1, for a file over its row.
+
+The gate fails a package over its ceiling in its "core package ceilings" step,
+in every run, plain or landing: after vet (and build, in a plain run) and before
+staticcheck and any go test, so that the change comes back in seconds and not
+when the root package's tests reach `TestCorePackagesKeepUnderTheirCeilings`.
+For each package over its ceiling the step prints `test: package <package> holds
+<n> non-test Go lines, <m> over its ceiling of <c> (docs/contracts/core.md, Line
+ceilings): TestCorePackagesKeepUnderTheirCeilings fails it`, and it fails the
+run. It reads the page with the code that prints the package lines above, so the
+two cannot disagree. A row that is gone or cannot be read, and a raise line
+that cannot be read, are left to that test, which still judges the page.
+Where the base is ahead of the branch point and changed the page, a raise file
+or a core package's code, the step then holds the tree to what it will meet
+where it lands ([contracts/core.md](contracts/core.md#line-ceilings)).
 
 The gate warns before formatting, vet, build and tests, whether it then passes
 or fails, of every file with fewer than 50 lines of room under its ceiling, as

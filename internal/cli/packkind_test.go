@@ -40,6 +40,22 @@ thread:
   states: [started, review, done]
 `
 
+// heardDecl is a source that only hears: no base, so no calls.
+const heardDecl = `name: heard
+hook:
+  verify:
+    scheme: hmac-sha256
+    signed: body
+    signature: { header: Heard-Signature, encoding: hex }
+    delivery: { header: Heard-Delivery }
+  bodies: unique
+  normalize: [heard/normalize]
+  keys: [sender]
+hear:
+  field: sender
+  by: identity
+`
+
 // kindPack is a pack of kind source: acme's declaration and the files its
 // commands name.
 func kindPack(t *testing.T) string {
@@ -181,6 +197,30 @@ func TestPackCheckSourcePackNeedsNoDepot(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("the plan with a run call lacks %q:\n%s", want, out)
 		}
+	}
+	// A source that only hears has no base and no calls, and its plan says
+	// so rather than print an empty address.
+	heard := t.TempDir()
+	for name, text := range map[string]string{
+		"pack.yaml":       "name: heard-pack\nkind: source\nsources:\n  heard:\n    declaration: heard.yaml\n",
+		"heard.yaml":      heardDecl,
+		"heard/normalize": "#!/bin/sh\necho normalize\n",
+	} {
+		p := filepath.Join(heard, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err = run(t, a.packCmd(), "check", heard)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	const said = "\ndeclared source heard, from heard.yaml\n  it makes no calls\n"
+	if !strings.Contains(out, said) || strings.Contains(out, "its calls go to") {
+		t.Errorf("the plan of a source with no base lacks %q:\n%s", said, out)
 	}
 }
 

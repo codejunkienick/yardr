@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"html"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"yardr.dev/yardr/internal/store"
 	"yardr.dev/yardr/internal/web"
@@ -196,6 +198,54 @@ func TestDecideList(t *testing.T) {
 			t.Errorf("home's list has a Late section")
 		}
 	}
+
+	// An ask the person put aside is no wait: it leaves Waits for you for a
+	// folded group of its own under it, quiet, whose row opens the card's page,
+	// where it is answered early, and ends in when the ask comes back. Another
+	// user's ask put aside stands in neither that group nor the line's list.
+	ctx := context.Background()
+	v, err := f.st.Bead(ctx, asked.ID, "mckean")
+	must(t, err)
+	seq := v.Asks[0].Ask
+	six := f.byTitle()["six"]
+	_, err = f.st.AddUser(ctx, "ada", "mckean")
+	must(t, err)
+	theirs := pickAsk()
+	theirs.To = "ada"
+	theirSeq := askOn(t, f, six.ID, theirs)
+	must(t, f.st.AddAnswer(ctx, six.ID, store.Answer{Ask: theirSeq, Later: true}, "ada"))
+	must(t, f.st.AddAnswer(ctx, asked.ID, store.Answer{Ask: seq, Later: true}, "mckean"))
+	back := *askOf(t, f, asked.ID, seq).ReturnAt
+	secs = listSections(t, f.get("/").body)
+	titles = nil
+	for _, s := range secs {
+		titles = append(titles, s.title)
+	}
+	if want := []string{"Waits for you", "Put aside", "Running", "Depots"}; strings.Join(titles, "|") != strings.Join(want, "|") {
+		t.Fatalf("Decide's sections with a card put aside are %v, want %v", titles, want)
+	}
+	if waits := section2(t, secs, "Waits for you"); waits.count != "1" || len(waits.rows) != 1 || waits.rows[0].href != "/beads/"+f.byTitle()["two"].ID {
+		t.Errorf("Waits for you with its ask put aside: %+v, want the held bead alone", waits)
+	}
+	put := section2(t, secs, "Put aside")
+	wantRow := testRow{href: fmt.Sprintf("/beads/%s/asks/%d", asked.ID, seq), name: "Move the links now?", end: store.Clock(back, time.Now()),
+		lines: []string{asked.ID + " · three", "asked by yardmaster"}}
+	if put.open || put.count != "1" || len(put.rows) != 1 || !reflect.DeepEqual(put.rows[0], wantRow) {
+		t.Errorf("Put aside is %+v, want one folded row %+v", put, wantRow)
+	}
+	// The card's own page opens the fold its row stands in.
+	if put := section2(t, listSections(t, f.get(wantRow.href).body), "Put aside"); !put.open || !put.rows[0].current {
+		t.Errorf("Put aside stays shut over the open card: %+v", put)
+	}
+	// The line says it as JSON, the one that comes back first first; ada's own
+	// view lists hers and not mckean's.
+	if got := lineJSON(t, f).Aside; len(got) != 1 || got[0].Bead != asked.ID || got[0].Ask != seq || !got[0].ReturnAt.Equal(back) ||
+		got[0].Question != "Move the links now?" || got[0].Asker != "yardmaster" {
+		t.Errorf("the line's aside is %+v, want mckean's ask alone", got)
+	}
+	if rows := listRowsOf(t, f.as(t, "ada"), "/", "Put aside"); len(rows) != 1 || rows[0].href != fmt.Sprintf("/beads/%s/asks/%d", six.ID, theirSeq) {
+		t.Errorf("ada's Put aside is %+v, want her own card alone", rows)
+	}
 }
 
 // The beads parked where they start, and those the reader answered, stand in
@@ -248,7 +298,7 @@ func TestLinesList(t *testing.T) {
 	for _, r := range places.rows {
 		got = append(got, r.href+" "+r.name+" "+r.end)
 	}
-	if want := "/flows Flows 2|/depots Depots 2|/beads Beads 5|/sessions Sessions 1|/previews Previews |/deps Deps "; strings.Join(got, "|") != want {
+	if want := "/flows Flows 2|/depots Depots 2|/beads Beads 5|/sessions Sessions 1|/previews Previews |/pages Pages |/deps Deps "; strings.Join(got, "|") != want {
 		t.Errorf("the places are %q, want %q", strings.Join(got, "|"), want)
 	}
 	if places.rows[0].current != true || places.rows[3].dot != "run" {
@@ -365,8 +415,8 @@ func (unreadablePeers) Peers(context.Context) ([]store.Peer, error) {
 }
 
 // Settings' list is the pages by name, each with its blurb and, where it has
-// one, its count at the end: the operator's have Peers and Telemetry, the
-// others' have neither; Depots and Deps are Lines'. /pairing, which stands in
+// one, its count at the end: the operator's have People, Peers and Telemetry,
+// the others' have none of them; Depots and Deps are Lines'. /pairing, which stands in
 // no row of the map, opens none. The counts are the store's, and no page of
 // Settings asks a source for them.
 func TestSettingsList(t *testing.T) {
@@ -388,12 +438,12 @@ func TestSettingsList(t *testing.T) {
 		}
 		return strings.Join(out, ",")
 	}
-	if got := names(f.get("/config").body); got != "Config,Groups,Routes,Peers,Limits,Telemetry" {
+	if got := names(f.get("/config").body); got != "Config,Groups,Routes,People,Peers,Limits,Telemetry" {
 		t.Errorf("the operator's Settings are %s", got)
 	}
 	// A count of none is left out, Limits draws the built-in machine alone,
 	// and the switch reads off.
-	if got := ends(f.get("/config").body); got != "Config=,Groups=1,Routes=,Peers=,Limits=1,Telemetry=off" {
+	if got := ends(f.get("/config").body); got != "Config=,Groups=1,Routes=,People=2,Peers=,Limits=1,Telemetry=off" {
 		t.Errorf("the counts of a yard with its one group are %s", got)
 	}
 	if rows := listSections(t, f.get("/groups").body)[0].rows; rows[1].current != true || rows[1].lines[0] != "who works a stage" {
@@ -403,27 +453,25 @@ func TestSettingsList(t *testing.T) {
 	_, err := member.st.AddUser(ctx, "jo", "jo")
 	must(t, err)
 	if got := names(member.get("/config").body); got != "Config,Groups,Routes,Limits" {
-		t.Errorf("a member's Settings are %s, want no Peers and no Telemetry", got)
+		t.Errorf("a member's Settings are %s, want no People, no Peers and no Telemetry", got)
 	}
-	// Behind the gateway Settings has Pair device, and /pairing, a page in
-	// no row of the map, stands under Settings and opens none.
+	// Behind the gateway Settings has Pair device, and /pairing stands in
+	// the bare shell: no tile open, and no list rows.
 	y := newApproveYard(t, true)
 	jo := y.token("jo@example.net")
 	gateway := y.getNoFollow("/config", jo).body
-	if got := names(gateway); got != "Config,Groups,Routes,Peers,Limits,Telemetry,Pair device" {
+	if got := names(gateway); got != "Config,Groups,Routes,People,Peers,Limits,Telemetry,Pair device" {
 		t.Errorf("the gateway's Settings are %s", got)
 	}
 	if got := ends(gateway); !strings.HasSuffix(got, ",Pair device=") {
 		t.Errorf("the gateway's counts are %s, want Pair device with none", got)
 	}
 	pairing := y.getNoFollow("/pairing", jo)
-	if got := marked(railOf(t, pairing.body), "aria-current", "true"); pairing.status != 200 || len(got) != 1 || got[0] != "/config" {
-		t.Errorf("/pairing: status %d, the rail opens %v, want Settings", pairing.status, got)
+	if got := marked(railOf(t, pairing.body), "aria-current", "true"); pairing.status != 200 || len(got) != 0 {
+		t.Errorf("/pairing: status %d, the rail opens %v, want none", pairing.status, got)
 	}
-	for _, r := range listSections(t, pairing.body)[0].rows {
-		if r.current {
-			t.Errorf("/pairing marks the row %+v", r)
-		}
+	if got := listSections(t, pairing.body); len(got) != 0 {
+		t.Errorf("/pairing draws the list %+v, want none", got)
 	}
 
 	// stock gives a yard what the list counts, and a source whose stand-in
@@ -477,11 +525,11 @@ func TestSettingsList(t *testing.T) {
 	if n != 4 || memberN != 4 {
 		t.Fatalf("/limits draws %d entries, a member's %d: want claude, moonshot, openai and the machine, 4 each", n, memberN)
 	}
-	if want := fmt.Sprintf("Config=,Groups=2,Routes=3,Peers=1,Limits=%d,Telemetry=on", n); operator != want {
+	if want := fmt.Sprintf("Config=,Groups=2,Routes=3,People=2,Peers=1,Limits=%d,Telemetry=on", n); operator != want {
 		t.Errorf("the operator's counts are %s, want %s", operator, want)
 	}
 	if want := fmt.Sprintf("Config=,Groups=1,Routes=3,Limits=%d", memberN); memberEnds != want {
-		t.Errorf("a member's counts are %s, want %s: no Peers and no Telemetry", memberEnds, want)
+		t.Errorf("a member's counts are %s, want %s: no People, no Peers and no Telemetry", memberEnds, want)
 	}
 	for _, asked := range []string{askedOperator, askedMember} {
 		if askedFor(t, asked) == "" {

@@ -110,8 +110,26 @@ hear:
 # is asked for, given or handed to any command. The shapes are in
 # docs/integrations.md. chat.postMessage takes no idempotency key, so
 # posted answers what there is to find: nothing.
+# file fetches what a kept delivery's message carried (files.info, then the
+# download address it gives on files.slack.com), with the source's own
+# token, into the blob store: at most the yard's blob_max_bytes, and no
+# cap of the script's own. Slack says a file it hosts is fetched with the
+# bot's token as a bearer header, the token needing the files:read scope,
+# and that a remote file's address is the app's own and can be any host,
+# so the script sends the token to files.slack.com alone (docs.slack.dev,
+# Working with files, read 9 December 2026). An app installed before its
+# manifest asked for files:read is answered missing_scope: the delivery
+# keeps its refs and its [file] text, as a source with no fetch does
+# (SETUP.md, Existing installs).
 
 thread:
   reply:  [slack/thread, reply]      # in  {thread, parent, body, key}      out {id}
   posted: [slack/thread, posted]     # in  {thread, key}                    out {} always
   read:   [slack/thread, read]       # in  {thread}                         out {messages: [...]}
+  file:   [slack/thread, file]       # in  {ref, dir, max_bytes}            out {path, bytes}
+
+# slack/normalize and slack/thread run jq, with no install named: the
+# machine's package manager has it.
+needs:
+  - { program: jq }
+  - { program: curl }

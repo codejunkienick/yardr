@@ -28,9 +28,10 @@ const MaxCommandOutput = 64 << 10
 // Run runs one command a declaration names and reads its answer: argv,
 // without a shell, in dir, under env (nil: the caller's environment), with
 // the JSON object in on its stdin (nil: its stdin closed). It has timeout
-// (0: Timeout), may print at most MaxCommandOutput, and is killed with
-// everything it started when the time is over. The answer is one JSON
-// object; read reads it into the caller's own type and goes first, since
+// (0: Timeout), may print at most MaxCommandOutput, and its process group is
+// killed at the deadline only if its leader still runs. A child that holds
+// output open may outlive the wait when the leader exits first. The answer is
+// one JSON object; read reads it into the caller's own type and goes first, since
 // its error says in the caller's words what the answer lacks — nil read
 // takes any one object. Whatever else happens — no program, a non-zero
 // exit, no answer in time, too much or no such object — is a failure whose
@@ -85,6 +86,30 @@ func oneObject(what string, out []byte) error {
 	return nil
 }
 
+// CheckWritten holds the file a command answered as {path, bytes} to what the
+// yard told it: it wrote one file directly in dir, a regular file and no link,
+// of at most max bytes and exactly the said bytes. Only what the command wrote
+// where it was told is read: a path anywhere but directly in dir, or a link
+// (which may lead to any file the yard's user can read), is no file of its
+// call. what names the command in an error, as Run's does, except in the size
+// over max, which is worded as the commands that refuse it themselves word it.
+func CheckWritten(what, path, dir string, said, max int64) error {
+	if !filepath.IsAbs(path) || filepath.Dir(filepath.Clean(path)) != filepath.Clean(dir) {
+		return fmt.Errorf("%s answered a path outside the directory it was given", what)
+	}
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return fmt.Errorf("%s answered no file it wrote", what)
+	}
+	if st.Size() > max {
+		return fmt.Errorf("%d bytes, over the limit of %d", st.Size(), max)
+	}
+	if st.Size() != said {
+		return fmt.Errorf("%s said %d bytes and wrote %d", what, said, st.Size())
+	}
+	return nil
+}
+
 // CommandEnv is the whole environment a command of d runs with: PATH,
 // HOME, USER and LOGNAME as the process that asks has them (each empty
 // user name the OS's own name for the process's uid instead), the proxy
@@ -102,15 +127,24 @@ func (d *Declaration) CommandEnv(credential string) []string {
 // CommandEnvOf is CommandEnv for a call of kind: an update's credential is
 // under update_env where the declaration names a second one.
 func (d *Declaration) CommandEnvOf(kind, credential string) []string {
-	name, login := commandUser()
-	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "USER=" + name, "LOGNAME=" + login}
 	// Ahead of the credential and the base: exec keeps the last of a name
 	// given twice, so on a clash the declaration's own wins.
-	env = append(env, egressEnv()...)
+	env := BaseCommandEnv()
 	if d.Credential != nil && !d.Credential.URL && credential != "" {
 		env = append(env, d.Credential.EnvOf(kind)+"="+credential)
 	}
 	return append(env, config.Env("SOURCE_BASE", d.Base)...)
+}
+
+// BaseCommandEnv is what every command the yard runs for someone starts
+// from, and all a shell card's line gets: PATH, HOME, USER and LOGNAME as
+// the process that asks has them (each empty user name the OS's own name
+// for the process's uid instead) and the proxy and CA variables it has
+// (egressEnv). Nothing of the yard's own environment, no YARDR_* among it.
+func BaseCommandEnv() []string {
+	name, login := commandUser()
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "USER=" + name, "LOGNAME=" + login}
+	return append(env, egressEnv()...)
 }
 
 // Command is one command a declaration names: the key that names it

@@ -1,0 +1,167 @@
+#!/bin/bash
+# thread: what the yard does in a Google Chat thread: reply, posted, read, and
+# file for the files a message carried. One JSON object on stdin, one on
+# stdout, as the thread key of the declaration says. GOOGLE_CHAT_TOKEN, the
+# app's access token, and YARDR_SOURCE_BASE, the declaration's base, are in
+# the environment. Needs curl, jq, openssl and the standard shell utilities it
+# calls (head, rm, wc, tr).
+#
+# The thread a delivery carries is Chat's name for it,
+# spaces/<space>/threads/<thread>, and the space is all of it before
+# /threads/. The key of a reply is the UUID the yard chose for it: it goes
+# as the request id, so a reply run again is posted once, and as the client
+# id client-<key>, by which posted finds it.
+#
+# Read from Google's documentation (December 2026), not yet tried against the
+# service: that a reply by thread.name lands in its thread for the app, that
+# chat.bot may get the app's own message, that requestId and messageId are
+# taken together, and that media.download answers an upload's bytes itself,
+# with no redirect.
+set -euo pipefail
+in=$(cat)
+arg() { jq -r --arg k "$1" '.[$k] // ""' <<<"$in"; }
+
+: "${GOOGLE_CHAT_TOKEN:?GOOGLE_CHAT_TOKEN is not set}"
+: "${YARDR_SOURCE_BASE:?YARDR_SOURCE_BASE is not set}"
+
+# spaceof <thread> sets space to the space of a thread Chat named, and key
+# <key> holds the key to the ids Chat takes: a client id is at most 63
+# characters, lowercase letters, digits and hyphens.
+spaceof() {
+  [[ $1 =~ ^(spaces/[A-Za-z0-9_-]+)/threads/[A-Za-z0-9_.-]+$ ]] ||
+    { echo "thread was handed no space and thread: $1" >&2; exit 1; }
+  space=${BASH_REMATCH[1]}
+}
+keyof() {
+  [[ $1 =~ ^[a-z0-9-]{1,56}$ ]] || { echo "thread was handed no key" >&2; exit 1; }
+  key=$1
+}
+
+# api <curl argument>...: sets status to the HTTP status and answer to the
+# body. The token goes to curl as a config line on its stdin, written by the
+# shell itself: an argument can be read by every process on the machine while
+# curl runs. -q is first so a user's default curl config cannot add a
+# transfer or turn a credentialed request into a redirect.
+api() {
+  local out
+  out=$(printf 'header = "Authorization: Bearer %s"\n' "$GOOGLE_CHAT_TOKEN" |
+    curl -q -sS -g -K - -w '\n%{http_code}' "$@") ||
+    { echo "the Chat API could not be reached (curl exit $?)" >&2; exit 1; }
+  status=${out##*$'\n'}
+  answer=${out%$'\n'*}
+}
+
+# refused <method>: what the service said of a refusal, one line of its
+# status and words, cut to 200 characters and never holding the token.
+refused() {
+  local said
+  said=$(jq -r '.error | [.status, .message] | map(strings) | join(": ")' <<<"$answer" 2>/dev/null | tr -d '\000-\037\177') || said=""
+  said=${said//"$GOOGLE_CHAT_TOKEN"/}
+  echo "$1 was answered $status${said:+: ${said:0:200}}" >&2
+  exit 1
+}
+
+case "$1" in
+reply) # spaces.messages.create in the thread, and in a new one where the
+  # thread is gone (REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD), so an answer is
+  # never lost. A message is at most 32,000 bytes: a longer body is
+  # refused whole, never cut.
+  spaceof "$(arg thread)"
+  keyof "$(arg key)"
+  thread=$(arg thread)
+  bytes=$(jq -j '.body // ""' <<<"$in" | wc -c | tr -d ' ')
+  [ "$bytes" -gt 0 ] || { echo "thread.reply was handed no body" >&2; exit 1; }
+  [ "$bytes" -le 32000 ] || { echo "the reply is $bytes bytes and a Chat message is at most 32000: nothing was sent" >&2; exit 1; }
+  message=$(jq -c --arg t "$thread" '{text: .body, thread: {name: $t}}' <<<"$in")
+  url="$YARDR_SOURCE_BASE/v1/$space/messages?messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD&requestId=$key"
+  api -H 'Content-Type: application/json' -d "$message" "$url&messageId=client-$key"
+  # Google's pages do not say the two ids are taken together. A refusal that
+  # may be that one is tried once more without the client id: nothing was
+  # posted, the request id still keeps a rerun from posting twice, and
+  # posted then finds nothing.
+  if [ "$status" = 400 ]; then
+    api -H 'Content-Type: application/json' -d "$message" "$url"
+  fi
+  [ "$status" = 200 ] || refused spaces.messages.create
+  jq -c '{id: (.name // "")} | if .id == "" then error("spaces.messages.create answered no message name") else . end' <<<"$answer" ;;
+posted) # spaces.messages.get by the client id. 404 is no message, and so is
+  # 403: the pages give chat.bot get without saying it reaches the app's own
+  # message, and the request id already keeps the retry from posting twice.
+  spaceof "$(arg thread)"
+  keyof "$(arg key)"
+  api "$YARDR_SOURCE_BASE/v1/$space/messages/client-$key"
+  case $status in
+  200) jq -c '{id: (.name // "")}' <<<"$answer" ;;
+  403 | 404) printf '{}' ;;
+  *) refused spaces.messages.get ;;
+  esac ;;
+read) # There is no read for an app without an administrator's approval, and
+  # an empty list would read as an empty thread.
+  echo "google-chat: the app reads a space's messages only with chat.app.messages.readonly, which needs an administrator's approval" >&2
+  exit 1 ;;
+file) # The file a kept delivery names, by media.download, into the directory
+  # the core made: in {ref, dir, max_bytes}, out {path, bytes}. ref.id is the
+  # attachment's attachmentDataRef.resourceName, which normalize keeps, and
+  # chat.bot may download it. Chat says no size for an attachment, so
+  # max_bytes alone bounds it, and one over it is refused with nothing left
+  # behind.
+  id=$(jq -r '.ref.id // ""' <<<"$in")
+  name=$(jq -r '.ref.name // ""' <<<"$in")
+  dir=$(arg dir)
+  max=$(jq -r '(.max_bytes // 0) | if type == "number" then floor else 0 end' <<<"$in")
+  [ -n "$id" ] || { echo "thread.file was handed no ref.id" >&2; exit 1; }
+  # The id goes into the address beside the token, so it is held to the
+  # characters of a resource name, and no part of it is empty, . or .., which
+  # would turn the address to another method of the API.
+  resource='^[A-Za-z0-9_=+.~-]+(/[A-Za-z0-9_=+.~-]+)*$'
+  [[ $id =~ $resource && ! /$id/ =~ /\.\.?/ ]] ||
+    { echo "thread.file was handed a ref.id that is no media resource name" >&2; exit 1; }
+  [ -d "$dir" ] || { echo "thread.file was handed no directory" >&2; exit 1; }
+  [[ $max =~ ^[0-9]+$ ]] && [ "$max" -gt 0 ] || { echo "thread.file was handed no max_bytes" >&2; exit 1; }
+  # The file is called by a hash of its id and the extension of the name the
+  # sender gave it, and by nothing else of that name: a stranger's text is no
+  # part of a path.
+  ext=""
+  case "$name" in *.*) ext=${name##*.} ;; esac
+  if [[ $ext =~ ^[A-Za-z0-9]{1,16}$ ]]; then ext=.$ext; else ext=""; fi
+  sum=$(printf '%s' "$id" | openssl dgst -sha256)
+  file="$dir/${sum##* }$ext"
+  # The bytes are a stranger's, so the copy is the owner's alone even where
+  # the server was started with a looser umask. The token goes to curl on its
+  # stdin, as api's does, and -q comes first here too. head stops a body that
+  # outgrows max_bytes whether or not its length was said. Only an answer of
+  # 200 is the file: curl follows no redirect, and a refusal's body is read
+  # for Google's words and removed.
+  umask 077
+  headers="$file.headers"
+  code=0
+  printf 'header = "Authorization: Bearer %s"\n' "$GOOGLE_CHAT_TOKEN" |
+    curl -q -sS -g -K - --dump-header "$headers" --max-filesize "$max" \
+      "$YARDR_SOURCE_BASE/v1/media/$id?alt=media" 2>/dev/null |
+    head -c "$((max + 1))" >"$file" || code=$?
+  status=""
+  if [ -f "$headers" ]; then
+    while IFS=' ' read -r protocol answered rest; do
+      case "$protocol" in HTTP/*) status=$answered ;; esac
+    done <"$headers"
+    rm -f "$headers"
+  fi
+  n=$(wc -c <"$file" | tr -d ' ')
+  if [ -n "$status" ] && [ "$status" != 200 ]; then
+    answer=$(head -c 4096 "$file" | tr -d '\000')
+    rm -f "$file"
+    refused media.download
+  fi
+  if [ "$code" -eq 63 ] || [ "$n" -gt "$max" ]; then
+    rm -f "$file"
+    echo "over the limit of $max bytes" >&2
+    exit 1
+  fi
+  if [ "$code" -ne 0 ] || [ "$status" != 200 ]; then
+    rm -f "$file"
+    echo "the file did not download (curl exit $code)" >&2
+    exit 1
+  fi
+  jq -n -c --arg p "$file" --argjson n "$n" '{path: $p, bytes: $n}' ;;
+*) echo "unknown: $1" >&2; exit 2 ;;
+esac

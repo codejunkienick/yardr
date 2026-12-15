@@ -26,7 +26,10 @@
        says both above its answer row (DefaultLine) and marks the option's row,
        and a card whose ask the yard took by default says so (TakenLine) and
        offers Change, the options as they were with the standing pick chosen,
-       through the same form and handler, which records a newer pick. */ -}}
+       through the same form and handler, which records a newer pick.
+       A card the person put aside is the open card with one more line under
+       its question, when it comes back (Aside): its options, answer row and
+       every button stand, so that it is answered before it does. */ -}}
 {{define "ask"}}
 <article class="wv-ask{{if .Taken}} wv-ask--taken{{end}}" id="{{.ID}}">
   <p class="wv-ask__head"><span class="wv-dot {{if .Taken}}wv-dot--idle{{else}}wv-dot--wait{{end}}"></span><span>{{.Asker}} {{if .Taken}}asked{{else}}asks{{end}} you</span><span class="wv-ask__age">ask {{.Ask}} · {{.Age}} ago</span></p>
@@ -37,6 +40,9 @@
   <p class="wv-ask__weight">WEIGHTY · {{.Class}}: {{.Line}}</p>
   {{- end}}
   <h2 class="wv-ask__q">{{.Question}}</h2>
+  {{- with .Aside}}
+  <p class="wv-ask__later">{{.}}</p>
+  {{- end}}
   {{- /* A code card shows the code the yard holds in memory for it, large
          and selectable, for the person to type on the sign-in page; once
          the yard holds none, the refusal stands in its place. */}}
@@ -169,8 +175,12 @@
   <p class="wv-ask__text">Give it with <code>yardr bead answer {{$.Bead}} {{$.Ask}} --secret</code>.</p>
   {{- end}}
   {{- with .Run}}
+  {{- if .Command}}
   <p class="wv-ask__text">in {{$.Yard}}, when you approve, the yard runs this as {{$.User}}, and nothing else:</p>
   <pre class="wv-text wv-file">{{.Command}}</pre>
+  {{- else if .Description}}
+  <p class="wv-ask__text">{{.Description}}</p>
+  {{- end}}
   {{- /* A summary card's file lines open their files, and one more line
          opens the first: the files folded into a count, and the sources
          the pack adds, have no line of their own. Away from the bead's
@@ -197,7 +207,7 @@
   {{- if and $.Weight (not $.Approve)}}
   <p class="wv-ask__text">This card is weighty and this window has no gate. Approve it in footplate, or in a terminal on the yard's machine:</p>
   {{- end}}
-  <p class="wv-ask__text">Back: <code>{{.Back}}</code>{{with .BackBy}} ({{.}} can take it back){{else}} (anyone can take it back){{end}}. Approve it with <code>yardr bead answer {{$.Bead}} {{$.Ask}} --approve</code>.</p>
+  <p class="wv-ask__text">{{- with .Back}}Back: <code>{{.}}</code>{{with $.Run.BackBy}} ({{.}} can take it back){{else}} (anyone can take it back){{end}}. {{end}}Approve it with <code>yardr bead answer {{$.Bead}} {{$.Ask}} --approve</code>.</p>
   {{- end}}
   {{- /* The follow-ons run after the card's own command, in order, once it
          is approved or their option is picked: each whole and numbered,
@@ -207,7 +217,9 @@
   <p class="wv-ask__text">then, on approval:</p>
   {{- range .}}
   <p class="wv-ask__text">{{.N}}.{{with .Option}} When option {{.}} is picked:{{end}}</p>
-  <pre class="wv-text wv-file">{{.Command}}</pre>
+  {{- with .Command}}
+  <pre class="wv-text wv-file">{{.}}</pre>
+  {{- end}}
   {{- range .Does}}
   <p class="wv-ask__text">{{.}}</p>
   {{- end}}

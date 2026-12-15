@@ -1,9 +1,11 @@
 package dispatch_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +36,7 @@ var fakeOnboarding = []string{
 // crewRunner fakes herdr for crew members: sessions with a status, and the
 // nudges they received.
 type crewRunner struct {
+	yard            store.API // where a start is recorded, as herdr records one
 	mu              sync.Mutex
 	n               int
 	status          map[string]string // agent -> idle|working|"" (gone)
@@ -304,6 +307,9 @@ func (f *crewRunner) LiveCrew(_ context.Context, r store.CrewMember, _ string) (
 }
 
 func (f *crewRunner) StartCrew(ctx context.Context, r store.CrewMember, user string) (map[string]any, error) {
+	if err := f.yard.CrewStartingFor(ctx, r.Name, user, map[string]any{"agent": r.Name}); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	if f.calls == nil {
 		f.calls = map[string]int{}
@@ -446,7 +452,7 @@ func crewSetup(t *testing.T, def store.CrewMember) (store.API, *crewRunner, *dis
 
 // crewSetupOn is crewSetup on the store s.
 func crewSetupOn(t *testing.T, s store.API, def store.CrewMember) (store.API, *crewRunner, *dispatch.Dispatcher) {
-	f := &crewRunner{status: map[string]string{}}
+	f := &crewRunner{status: map[string]string{}, yard: s}
 	// No waits: a pending prompt is delivered on the first pass that finds
 	// the agent idle and judged on the next, unless a test sets them.
 	d := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"fake": f}, PromptSettle: -1, PromptWait: -1}
@@ -1456,6 +1462,22 @@ func (r *tailCountingNudgeRunner) Tail(context.Context, map[string]any, int) (st
 	return "", nil
 }
 
+// versionedNudgeRunner is a nudgeRunner that can say which version of a
+// harness is installed, and what its pane shows.
+type versionedNudgeRunner struct {
+	*nudgeRunner
+	asked int // times the version was read
+}
+
+func (r *versionedNudgeRunner) HarnessVersion(_ context.Context, kind string) string {
+	r.asked++
+	return kind + " 2.1.346"
+}
+
+func (r *versionedNudgeRunner) Tail(context.Context, map[string]any, int) (string, error) {
+	return "Updating itself", nil
+}
+
 func (n *nudgeRunner) InputOccupied(context.Context, map[string]any) (bool, error) {
 	return n.occupied, nil
 }
@@ -1954,8 +1976,10 @@ func TestFirstPromptLateScreenSubmittedUntilEmptyAndNoNudgeWhilePending(t *testi
 	// The idle nudge needs an agent to name the session's notes by.
 	h := handleOf(t, s, b.ID)
 	sess, _ := h["session"].(string)
-	h["agent"] = "bead-agent"
+	h["agent"], h[store.HandleKind] = "bead-agent", "claude"
 	must(t, s.SetHandle(ctx, sess, h))
+	versioned, logs := &versionedNudgeRunner{nudgeRunner: r}, &bytes.Buffer{}
+	d.Runners["fake"], d.Log = versioned, slog.New(slog.NewTextHandler(logs, nil))
 	r.status, r.noScreen = "idle", true
 	// Screen down: the prompt is not typed, and no nudge goes either way.
 	for range 3 {
@@ -1966,6 +1990,18 @@ func TestFirstPromptLateScreenSubmittedUntilEmptyAndNoNudgeWhilePending(t *testi
 	}
 	if n, _ := kindCount(t, s, b.ID, "session_harness_starting"); n != 1 {
 		t.Fatalf("session_harness_starting events = %d, want 1", n)
+	}
+	// The wait names the harness and its version, read once, and the daemon's
+	// line carries them with the pane's end: a report that has the line alone
+	// can be answered (issue 95).
+	told := eventKinds(t, s, b.ID, "session_harness_starting")[0].Data
+	if told["kind"] != "claude" || told["version"] != "claude 2.1.346" || versioned.asked != 1 {
+		t.Fatalf("session_harness_starting = %v after %d reads of the version, want the kind, its version and one read", told, versioned.asked)
+	}
+	for _, want := range []string{"first prompt not typed", "kind=claude", `version="claude 2.1.346"`, `tail="Updating itself"`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("the daemon's lines lack %s:\n%s", want, logs)
+		}
 	}
 	if n := len(eventKinds(t, s, b.ID, "session_idle_nudge")); n != 0 {
 		t.Fatalf("session_idle_nudge events = %d, want none while the first prompt is pending", n)
@@ -2887,7 +2923,7 @@ func TestNudgeSaysHowToReadACutHookWhole(t *testing.T) {
 			t.Parallel()
 			s, own := storetest.NewOwned(t)
 			ctx := context.Background()
-			f := &crewRunner{status: map[string]string{}}
+			f := &crewRunner{status: map[string]string{}, yard: s}
 			d := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"fake": f}, PromptSettle: -1, PromptWait: -1}
 			if _, err := s.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "fake"}, "me"); err != nil {
 				t.Fatal(err)
@@ -3001,7 +3037,7 @@ func (r *crewBarrierRunner) Stop(ctx context.Context, h map[string]any) error {
 func TestCrewKeepsSessionsSideBySide(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
-	base := &crewRunner{status: map[string]string{}}
+	base := &crewRunner{status: map[string]string{}, yard: s}
 	r := &crewBarrierRunner{crewRunner: base, release: make(chan struct{})}
 	d := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"fake": r}, PromptSettle: -1, PromptWait: -1}
 	t.Cleanup(func() { dispatch.WaitLimitsIdle(d) })

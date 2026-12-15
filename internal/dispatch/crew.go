@@ -16,8 +16,8 @@ import (
 
 // CrewRunner starts always-on sessions that are not tied to a bead.
 type CrewRunner interface {
-	// StartCrew starts the line session ("") or the conversation session
-	// for user of r, on that session's env.
+	// StartCrew starts r's session for user ("" is the line's) on its env.
+	// It calls CrewStartingFor first: that takes the restart it answers.
 	StartCrew(ctx context.Context, r store.CrewMember, user string) (handle map[string]any, err error)
 }
 
@@ -635,36 +635,36 @@ func (d *Dispatcher) crewStartFailed(ctx context.Context, runner Runner, s *memb
 	return nil
 }
 
-// inlineMailBound is how long one mail's nudge line may be, in characters:
-// a longer line falls back to counting the inbox.
+// inlineMailBound keeps an inline nudge short enough to read.
 const inlineMailBound = 600
 
-// inlineNudgeMail is the nudge's first line where the slice holds exactly
-// one unread entry and it is a short mail: its seq, sender and text on one
-// line, so answering it costs the member no inbox run. Anything else (more
-// entries, a longer line, a non-mail kind) keeps the count line, and reads
-// as not ok.
+// inlineNudgeMail saves an inbox pass when one short unread mail fits.
+// Other entries and long lines stay on the count path.
 func inlineNudgeMail(page *store.InboxPage) (string, bool) {
 	if page.Total != 1 || len(page.Events) != 1 || page.Events[0].Kind != "mail" {
 		return "", false
 	}
 	e := page.Events[0]
 	text, _ := e.Data["text"].(string)
-	line := fmt.Sprintf("yardr: %d mail from %s: %s", e.Seq, flatMailWords(store.MailFrom(e)), flatMailWords(text))
+	from := flatMailWords(store.MailFrom(e))
+	if answered := store.AnsweredSeq(e); answered != 0 {
+		from = store.ReMark(from, answered)
+		if preview, _ := e.Data["answered_preview"].(string); preview != "" {
+			from += " (\"" + flatMailWords(preview) + "\")"
+		}
+	}
+	line := fmt.Sprintf("yardr: %d mail from %s: %s", e.Seq, from, flatMailWords(text))
 	if utf8.RuneCountInString(line) > inlineMailBound {
 		return "", false
 	}
 	return line, true
 }
 
-// flatMailWords are a mail's words where the nudge types them: letters, on
-// one line, so the text never opens an unmarked line of its own in the pane.
+// OneLine stops writer-supplied mail from opening its own line in the agent's pane.
 func flatMailWords(s string) string {
 	return strings.ReplaceAll(store.OneLine(s), "\t", " ")
 }
 
-// crewRunning handles a live session's pending first prompt, rotation,
-// context handoff and inbox.
 func (d *Dispatcher) crewRunning(ctx context.Context, runner Runner, s *memberSession, status string, grace time.Duration) error {
 	def := s.member
 	key := s.key()
@@ -672,9 +672,7 @@ func (d *Dispatcher) crewRunning(ctx context.Context, runner Runner, s *memberSe
 	// First, so that what the passes below write of the handle holds the id.
 	d.crewAgentSession(ctx, runner, s, false)
 	if _, pending := s.st.Handle[store.PendingPrompt]; !pending {
-		// A login screen is a crew state even when there is no inbox nudge
-		// due. In particular, Claude's selected login option can make the
-		// runtime report idle, so do not wait for a nudge to read the pane.
+		// A login screen is crew state even without an inbox nudge.
 		if at, why := d.loginAt(ctx, runner, key, s.st.Handle); at {
 			if line := d.logins[key]; line != "" {
 				d.markCrewLogin(ctx, s, line)
@@ -688,8 +686,8 @@ func (d *Dispatcher) crewRunning(ctx context.Context, runner Runner, s *memberSe
 	if p, ok := s.st.Handle[store.PendingPrompt].(string); ok {
 		trustAllowed := true
 		trustBypass := false
-		// A working agent is past its trust dialog; every other status,
-		// idle included, may still sit at one (see pendingPrompt).
+		// A working agent is past its trust dialog; every other status, idle
+		// included, may still sit at one (see pendingPrompt).
 		if _, canAnswer := runner.(TrustAcceptor); canAnswer && status != "working" {
 			worked, err := d.crewWorked(ctx, *s)
 			if err != nil {
@@ -697,11 +695,7 @@ func (d *Dispatcher) crewRunning(ctx context.Context, runner Runner, s *memberSe
 				d.Log.Error("crew status history", "crew", def.Name, "session", s.label(), "err", err)
 			} else {
 				trustAllowed = !worked
-				// A counted send may still be untaken: a delivery the
-				// agent dropped, or a start that could not look. With
-				// history saying the session never worked, the trust
-				// answer stays open for one the pane demonstrably has
-				// no echo of (see pendingPrompt).
+				// An untaken delivery leaves trust open with no pane echo.
 				trustBypass = !worked
 			}
 		}
@@ -714,7 +708,7 @@ func (d *Dispatcher) crewRunning(ctx context.Context, runner Runner, s *memberSe
 			// builds on it.
 			s.st.Handle = pass.handle
 		}
-		d.promptEvents(ctx, def.Journal, s.who(map[string]any{}), s.st.Handle, p, pass)
+		d.promptEvents(ctx, runner, def.Journal, s.who(map[string]any{}), s.st.Handle, p, pass)
 		if pass.arrived {
 			if !idle {
 				// Arrival can end the first-prompt branch before the usual

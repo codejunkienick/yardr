@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -158,10 +157,10 @@ type CrewSession struct {
 	Handle map[string]any `json:"handle,omitempty"`
 	// LoginScreen and LoginLed are two facts the daemon keeps on the handle
 	// (HarnessLoginKey, HarnessLoginAskKey), read out of it for a client
-	// that has no use for the handle itself (Crew and GetCrew): the running
-	// session sits at its harness's login screen, and the yard leads a
-	// login for it. They are derived on reading, never stored, and absent
-	// while false; SetCrewHandleFor raises crew_login when either changes.
+	// that has no use for the handle itself (Crew and GetCrew): the harness
+	// is not logged in (at its login screen, or a nudge met the error), and
+	// the yard leads a login. Derived on reading, never stored, absent while
+	// false; SetCrewHandleFor raises crew_login when either changes.
 	LoginScreen bool `json:"login_screen,omitempty"`
 	LoginLed    bool `json:"login_led,omitempty"`
 	// Starting is the handle, as far as it is known, of a session the
@@ -231,13 +230,13 @@ const (
 
 func (s CrewSession) Live() bool { return s.State == "running" }
 
-// Handle keys of a session at its harness's login screen. The daemon writes
+// Handle keys of a session whose harness is not logged in. The daemon writes
 // them (internal/dispatch says when), and the store reads them back out of
 // the handle as LoginScreen and LoginLed, so it names them as it names
 // PendingPrompt.
 const (
-	// HarnessLoginKey is the line of the harness's login screen the agent
-	// sits at, while it sits there.
+	// HarnessLoginKey is the line that says the harness is not logged in:
+	// its login screen's, or the error a nudge met, while it stands.
 	HarnessLoginKey = "harness_login"
 	// HarnessLoginAskKey is the ask of a login the yard leads for the
 	// session: its journal, the ask it waits on and what step that is.
@@ -887,7 +886,7 @@ func (s *Store) Journal(ctx context.Context, name, kind, text, actor string) (bo
 // for every line session, a conversation's its user for each of theirs. So
 // the same words from the next session of that place are no repeat, and what
 // tells the two apart is the restart: a handoff asks for it, and the start of
-// the next session (CrewStartedFor) takes the request away.
+// the next session (CrewStartingFor) takes the request away.
 func (w *wtx) pendingHandoff(r *CrewMember, session string) (*Note, error) {
 	if r.Session(session).RestartRequested != "handoff" {
 		return nil, nil
@@ -941,7 +940,7 @@ func (s *Store) Mail(ctx context.Context, to, text, actor string, files ...BlobF
 		if err != nil {
 			return err
 		}
-		return s.sendMail(ctx, w, to, text, resolved, sess, refs, 0)
+		return s.sendMail(ctx, w, to, text, resolved, sess, refs, 0, "")
 	})
 }
 
@@ -999,8 +998,7 @@ func (s *Store) React(ctx context.Context, seq uint64, emoji, actor string) erro
 	})
 }
 
-// reactionPreview is the target's first words for the crew inbox line: its
-// whitespace folded, at most 80 characters.
+// reactionPreview folds the target's first words to at most 80 characters.
 func reactionPreview(text string) string {
 	s := strings.Join(strings.Fields(text), " ")
 	if r := []rune(s); len(r) > 80 {
@@ -1070,7 +1068,7 @@ const KindAttention = "attention"
 // resolved when an event is matched.
 var AttentionKinds = []string{"gave_up", "session_blocked", "unrouted", "stranded", "no_runner", "workspace_kept",
 	"crew_gave_up", "runtime_down", "session_idle", "session_aged", "session_stalled",
-	"session_harness_error", "session_harness_dialog", "session_model_mismatch", "session_prompt_gave_up", "move_refused", "make_refused", "flap_held", "held", "waited", "nudge_held", "backup_failed",
+	"session_harness_error", "session_harness_dialog", "session_model_mismatch", "session_prompt_gave_up", "move_refused", "make_refused", "flap_held", "held", "nudge_held", "backup_failed",
 	"note_untold", "install_failed", "rolled_back", HookQuiet, QuietFailed, "base_diverged", RoundsReached,
 	"folded", FoldRefused}
 
@@ -1311,18 +1309,8 @@ func (s *Store) CrewPrimeFor(ctx context.Context, name, user string) (*Prime, er
 		return nil, err
 	}
 	p.Inbox, p.InboxTotal = inbox.Events, inbox.Total
-	if p.Memories, err = s.Recall(ctx, "crew:"+name, ""); err != nil {
+	if p.Memories, p.MemoriesOmitted, err = s.primeMemories(ctx, name); err != nil {
 		return nil, err
-	}
-	// The prime cannot grow with the yard: the most recently written
-	// titles, newest first, and how many it leaves out (yardr recall
-	// finds them). Reads leave no trace, so what was read but not
-	// written ages out like the rest.
-	slices.SortFunc(p.Memories, func(a, b MemoryInfo) int {
-		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), strings.Compare(a.ID, b.ID))
-	})
-	if len(p.Memories) > PrimeMemories {
-		p.MemoriesOmitted, p.Memories = len(p.Memories)-PrimeMemories, p.Memories[:PrimeMemories]
 	}
 	if p.Timers, err = s.Timers(ctx, name); err != nil {
 		return nil, err

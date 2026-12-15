@@ -212,3 +212,10 @@ calls:
       }
     answer: { max: 262144 }
 check: viewer
+
+# linear/normalize, linear/thread and linear/build-comment run jq, with no
+# install named: the machine's package manager has it.
+needs:
+  - { program: jq }
+  - { program: curl }
+  - { program: file }

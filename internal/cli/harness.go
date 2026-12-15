@@ -453,7 +453,7 @@ func printHarness(w io.Writer, h store.Harness, has bool) {
 		}
 	}
 	if len(h.Background) > 0 {
-		fmt.Fprintln(w, "\nBackground work of its agent, drawn around its input: not idle to the idle limit while it shows")
+		fmt.Fprintln(w, "\nBackground work of its agent, drawn under its input: not idle to the idle limit while it shows")
 		for _, b := range h.Background {
 			fmt.Fprintf(w, "  %s\n", b.Pattern)
 		}

@@ -26,6 +26,16 @@
 #                       seconds the file size table rewrite may run (default
 #                       120); it waits on no race lock
 #
+# It lands only what the last verdict saw: every done records the commit the
+# branch was at as the bead's tip (metadata), and a branch that holds anything
+# but that commit, or what this script made of it, goes back to whoever fixes
+# it, naming the commits, before anything is rebased or tested. A done that
+# found no branch, or could not read it, records the tip none, and then any
+# commit over the base goes back the same way. Every rewrite here records its
+# result as the tip, so that a retry after a hold does not refuse its own
+# work. A bead with no tip at all (reported done before one was recorded) lands
+# as it is, and the log says so.
+#
 # For each bead it brings the base up to YARDR_PUSH, fast-forward only (a
 # base that diverged from the remote's branch fails the landing, never
 # merged or forced here), rebases the branch onto the base if the base
@@ -328,10 +338,67 @@ if [ -n "$PUSH" ]; then
   fi
 fi
 
+# The commit the last verdict saw (bead done records it, or none where it read no
+# branch): a commit made after it, by the done agent finishing its turn or a
+# command left running, was reviewed by nobody. VERDICT is empty for a bead with
+# no tip at all, which skips the checks.
+beadjson=$("$Y" bead show "$BEAD" --json) ||
+  hold "cannot read $BEAD to learn which commit its last verdict saw: $(printf '%s' "$beadjson" | head -c 500)"
+VERDICT=$(printf '%s\n' "$beadjson" | sed -n '/^  "metadata": {$/,/^  }/s/^    "tip": "\([0-9a-z]*\)",\{0,1\}$/\1/p')
+[ -n "$VERDICT" ] || echo "== $BEAD has no tip recorded by its last bead done: landing $BR as it is"
+# check_tip [commit] sends the bead back unless the commit (the branch's head
+# when none is given), about to be rewritten or tested, is the tip; where the
+# tip is none, unless it holds nothing over the base.
+check_tip() {
+  [ -n "$VERDICT" ] || return 0
+  ct_head=${1:-}
+  [ -n "$ct_head" ] || ct_head=$(git -C "$REPO" rev-parse "refs/heads/$BR") || hold "cannot read $BR"
+  if [ "$VERDICT" = none ]; then
+    ct_count=$(git -C "$REPO" rev-list --count "refs/heads/$BASE..$ct_head") || hold "cannot read $BR"
+    [ "$ct_count" != 0 ] || return 0
+    back "the last verdict recorded no branch, and $BR has $ct_count commit(s) over $BASE now, not reviewed:
+$(git -C "$REPO" log --oneline --no-show-signature "refs/heads/$BASE..$ct_head")
+Review again."
+  fi
+  [ "$ct_head" != "$VERDICT" ] || return 0
+  ct_at=$(git -C "$REPO" rev-parse --short "$VERDICT" 2>/dev/null) || ct_at=$VERDICT
+  ct_count=$(git -C "$REPO" rev-list --count "$VERDICT..$ct_head" 2>/dev/null) || ct_count=some
+  if git -C "$REPO" merge-base --is-ancestor "$VERDICT" "$ct_head" 2>/dev/null; then
+    ct_since=$(git -C "$REPO" log --oneline --no-show-signature "$VERDICT..$ct_head")
+  else
+    ct_since="the branch was rewritten"
+  fi
+  back "$ct_count commit(s) on $BR after the last verdict at $ct_at, not reviewed:
+$ct_since
+Review again."
+}
+# ref_action_tip <ref> <action> finds the exact branch update this run made.
+# Reading the branch head afterwards could mistake a concurrent commit for
+# that rewrite and bless it as reviewed.
+ref_action_tip() {
+  rat_ref=$1
+  rat_action=$2
+  git -C "$REPO" reflog show --format='%H%x09%gs' "$rat_ref" 2>/dev/null |
+    awk -F '\t' -v action="$rat_action" 'index($2, action) == 1 { print $1; exit }'
+}
+# set_tip <commit> records the exact commit this landing made as the tip, on
+# the bead too. A bead with no tip, or a tip of none, keeps what it has.
+set_tip() {
+  case $VERDICT in '' | none) return 0 ;; esac
+  st_head=$1
+  [ -n "$st_head" ] || hold "cannot read the rewritten tip of $BR"
+  [ "$st_head" != "$VERDICT" ] || return 0
+  VERDICT=$st_head
+  "$Y" bead update "$BEAD" --meta "tip=$VERDICT" >/dev/null ||
+    echo "== could not record $VERDICT as the tip of $BEAD: a retry of this landing would send it back to be reviewed"
+}
+check_tip
+
 # Rebase onto the base when it moved since the branch was made.
 if ! git -C "$REPO" merge-base --is-ancestor "$BASE" "$BR"; then
   t0=$(date +%s)
-  git -C "$WT" rebase "$BASE" && ok=1 || ok=
+  rebase_action="yardr assembly rebase $BEAD $$"
+  GIT_REFLOG_ACTION=$rebase_action git -C "$WT" rebase "$BASE" && ok=1 || ok=
   step "$t0" rebase
   if [ -z "$ok" ]; then
     files=$(git -C "$WT" diff --name-only --diff-filter=U | tr '\n' ' ')
@@ -339,6 +406,13 @@ if ! git -C "$REPO" merge-base --is-ancestor "$BASE" "$BR"; then
     conflict "rebase onto $BASE conflicts in: $files
 Rebase $BR onto $BASE, keep both changes' intent, run the tests again."
   fi
+  # The rebase can see a commit made after the earlier check. Its starting
+  # head is ORIG_HEAD, so check it before recording the rewrite as reviewed.
+  rebased_from=$(git -C "$WT" rev-parse ORIG_HEAD) || hold "cannot read the branch head before its rebase"
+  check_tip "$rebased_from"
+  rebased_tip=$(ref_action_tip "refs/heads/$BR" "$rebase_action")
+  [ -n "$rebased_tip" ] || hold "cannot read the branch tip written by its rebase"
+  set_tip "$rebased_tip"
 fi
 
 # --- closefds: the same text in merge-local, integrate-train, pr-ci, deploy-dokku and deploy-void (a test holds them equal) ---
@@ -514,7 +588,49 @@ ONTRAIN=
 if [ "${YARDR_TYPE:-}" = wagon ] && [ -n "${YARDR_TRAIN:-}" ] && [ "$BASE" = "yard/$YARDR_TRAIN" ]; then
   ONTRAIN=1
 elif [ "$(git -C "$REPO" rev-list --count "refs/heads/$BASE..refs/heads/$BR")" != 0 ]; then
+  check_tip
+  lower_before=$(git -C "$REPO" rev-parse "refs/heads/$BR") || hold "cannot read $BR before lowering its file size table"
+  check_tip "$lower_before"
+  lower_action="yardr assembly lower $BEAD $$"
+  saved_action=${GIT_REFLOG_ACTION-}
+  had_action=${GIT_REFLOG_ACTION+x}
+  GIT_REFLOG_ACTION=$lower_action
+  export GIT_REFLOG_ACTION
   lowerrows amend
+  if [ -n "$had_action" ]; then
+    GIT_REFLOG_ACTION=$saved_action
+    export GIT_REFLOG_ACTION
+  else
+    unset GIT_REFLOG_ACTION
+  fi
+  lower_tip=$(ref_action_tip "refs/heads/$BR" "$lower_action")
+  if [ -n "$lower_tip" ] && [ -n "$VERDICT" ]; then
+    lower_before_parents=$(git -C "$REPO" rev-list --parents -n 1 "$lower_before" | cut -d' ' -f2-) ||
+      hold "cannot read the parents of $BR before lowering its file size table"
+    lower_tip_parents=$(git -C "$REPO" rev-list --parents -n 1 "$lower_tip" | cut -d' ' -f2-) ||
+      hold "cannot read the parents of the lowered branch tip"
+    if [ "$lower_tip_parents" != "$lower_before_parents" ]; then
+      check_tip "$lower_tip"
+      hold "the file size table rewrite did not amend the reviewed head of $BR"
+    fi
+    lower_before_outside=$(git -C "$REPO" show "$lower_before:$YARDR_TEST" |
+      awk '$0=="filesizes=\047"&&!found{intable=1;found=1;next} intable&&$0=="\047"{intable=0;next} !intable' |
+      git -C "$REPO" hash-object --stdin) || hold "cannot read the reviewed $YARDR_TEST outside its file size table"
+    lower_tip_outside=$(git -C "$REPO" show "$lower_tip:$YARDR_TEST" |
+      awk '$0=="filesizes=\047"&&!found{intable=1;found=1;next} intable&&$0=="\047"{intable=0;next} !intable' |
+      git -C "$REPO" hash-object --stdin) || hold "cannot read the lowered $YARDR_TEST outside its file size table"
+    if [ "$lower_before_outside" != "$lower_tip_outside" ]; then
+      check_tip "$lower_tip"
+      hold "the file size table rewrite changed $YARDR_TEST outside its table"
+    fi
+    lower_other=$(git -C "$REPO" diff-tree --no-commit-id --name-only -r "$lower_before" "$lower_tip" |
+      awk -v path="$YARDR_TEST" '$0 != path') || hold "cannot check paths changed by the file size table rewrite"
+    if [ -n "$lower_other" ]; then
+      check_tip "$lower_tip"
+      hold "the file size table rewrite also changed unreviewed paths on $BR:\n$lower_other"
+    fi
+  fi
+  [ -z "$lower_tip" ] || set_tip "$lower_tip"
 fi
 
 # A design bead lands a document, never code: a design branch that changes a
@@ -798,6 +914,7 @@ squash() {
   sq_old=$(git -C "$REPO" rev-parse "refs/heads/$BR") || hold "cannot read $BR"
   sq_tip=$(git -C "$REPO" rev-parse "refs/heads/$BASE") || hold "cannot read $BASE"
   [ "$(git -C "$REPO" rev-list --count "$sq_tip..$sq_old")" != 0 ] || return 0
+  check_tip "$sq_old"
   squash_message "$BEAD" "$sq_tip" "$sq_old" || hold "cannot write the squash commit of $BEAD: $ERR"
   sq_new=$(printf '%s\n\n%s\n' "$SQ_SUBJECT" "$SQ_BODY" | git -C "$WT" commit-tree "$sq_old^{tree}" -p "$sq_tip" 2>&1)
   case $sq_new in
@@ -805,6 +922,7 @@ squash() {
   esac
   git -C "$WT" update-ref -m "assembly: squash $BEAD onto $BASE" "refs/heads/$BR" "$sq_new" "$sq_old" ||
     hold "cannot move $BR to its squash commit $sq_new"
+  set_tip "$sq_new"
   echo "== squashed $BEAD onto $BASE: $SQ_SUBJECT"
 }
 # A train lands the commits of its children, which is how the base gets one
@@ -1147,6 +1265,7 @@ attach_log() {
 }
 secs=0
 tested=$(git -C "$REPO" rev-parse "refs/heads/$BR") || hold "cannot read $BR"
+check_tip "$tested"
 at=$(git -C "$REPO" rev-parse --short "$tested")
 # A branch with no commit past the base has nothing of its own to certify:
 # lowerrows above already left it alone, and the tests below would run the

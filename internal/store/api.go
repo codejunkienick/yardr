@@ -69,7 +69,17 @@ type API interface {
 	Notes(ctx context.Context, id string) ([]Note, error)
 	NoteBlob(ctx context.Context, hash string) (*BlobRef, error)
 	NoteFileBlob(ctx context.Context, seq uint64, n int) (*BlobRef, error)
+	SandboxBlob(ctx context.Context, hash string) (*BlobRef, error)
+	SandboxNoteFileBlob(ctx context.Context, seq uint64, n int) (*BlobRef, error)
+	KeptPageBlob(ctx context.Context, viewer, hash string) (*BlobRef, error)
+	KeptPageNoteFileBlob(ctx context.Context, viewer string, seq uint64, n int) (*BlobRef, error)
+	KeptPageCanSee(ctx context.Context, viewer, handle string) (bool, error)
+	KeptPageEventsOK(ctx context.Context, viewer string, events []Event) ([]bool, error)
+	Pages(ctx context.Context, viewer string) ([]PageRow, error)
 	ReplaceNotePage(ctx context.Context, bead string, seq uint64, n int, file BlobFile, actor string) (*BlobRef, error)
+	PublishPage(ctx context.Context, req NewPage, actor string) (*PublishedPage, error)
+	SharePage(ctx context.Context, id string, shared bool, actor string) (*Bead, error)
+	ErasePage(ctx context.Context, id, actor string) error
 	MailBlob(ctx context.Context, viewer, hash string) (*BlobRef, error)
 	// Delegation and DelegationBlob read a delegated run's record and the
 	// body it holds in a blob: an operator's alone, anyone else told it is
@@ -123,6 +133,7 @@ type API interface {
 	DeferAskExpected(ctx context.Context, id string, ask uint64, turn int, actor string) error
 	DeclineAskExpected(ctx context.Context, id string, ask uint64, turn int, words, actor string, held int) error
 	TakeBackAsk(ctx context.Context, id string, ask uint64, reason, actor string) error
+	UseAsk(ctx context.Context, id string, ask uint64, what, actor string) error
 	// FallThroughStageAsk asks a crew-first stage's people where its
 	// crew member passed the ask up or stayed silent past the group's
 	// wait (stageaskscrew.go), at the caller's clock. The daemon calls
@@ -211,6 +222,7 @@ type API interface {
 	SetSetting(ctx context.Context, key, value, actor string) error
 	TelemetryShow(ctx context.Context) (*TelemetryPreview, error)
 	TelemetrySet(ctx context.Context, on bool, actor string) (*TelemetryChange, error)
+	SetSwitch(ctx context.Context, key string, on bool, actor string, weighed bool) (*SwitchChange, error)
 
 	RecordGOCACHEOld(ctx context.Context, dir string, at time.Time) error
 	GOCACHEOldDirs(ctx context.Context) ([]GOCACHEDir, error)
@@ -270,7 +282,8 @@ type API interface {
 	SetUser(ctx context.Context, name string, set map[string]string, actor string) (*User, error)
 	DeleteUser(ctx context.Context, name, actor string) error
 	Teammates(ctx context.Context) ([]Teammate, error)
-	UninviteTeammate(ctx context.Context, user, actor string) (*Uninvited, error)
+	UninviteTeammate(ctx context.Context, user, actor string) (*Filed, error)
+	InviteTeammate(ctx context.Context, name, email, role string, crewTalk, preview bool, actor string) (*Filed, error)
 	AddDevice(ctx context.Context, user, name, actor string) (*NewDevice, error)
 	Devices(ctx context.Context, user string) ([]Device, error)
 	RemoveDevice(ctx context.Context, user, name, actor string) (*Device, error)
@@ -278,6 +291,7 @@ type API interface {
 	DevicePairState(ctx context.Context) (*DevicePairingState, error)
 	DevicePairClose(ctx context.Context, actor string) (*DevicePairing, error)
 	DevicePairOpenSelf(ctx context.Context, user, name string) (*DevicePairingCode, error)
+	DevicePairAskOwn(ctx context.Context, user, device string) (*Filed, error)
 	DevicePairCloseSelf(ctx context.Context, user string) (*DevicePairing, error)
 	DevicePairCodeSelf(ctx context.Context, user string) (*DevicePairingCode, error)
 	UserInbox(ctx context.Context, name string, limit int, actor string) (*Mailbox, error)
@@ -304,7 +318,7 @@ type API interface {
 	// (prime.go). The operator's, on the socket alone.
 	Prime(ctx context.Context, crew string) (*PrimeInputs, error)
 	Remember(ctx context.Context, m NewMemory, actor string) (*Bead, error)
-	Recall(ctx context.Context, scope, query string) ([]MemoryInfo, error)
+	Recall(ctx context.Context, scope, query string) (*MemoryRecall, error)
 	RecallJournal(ctx context.Context, scope, query string) (*JournalRecall, error)
 	ExpireMemories(ctx context.Context) (int, error)
 	ExpireGeneralCards(ctx context.Context) (int, error)

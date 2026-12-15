@@ -2,8 +2,10 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"yardr.dev/yardr/internal/agents"
@@ -48,7 +50,7 @@ type limitWant struct {
 	// instead of d.Log, which defaults() may write while the run is in
 	// flight.
 	log *slog.Logger
-	// warm is a want Run's warm-up registered that no read has renewed:
+	// warm is a want a warm-up registered that no read has renewed:
 	// it is dropped when its first answer lands, under the same lease.
 	warm bool
 	// running is a run of this key in flight.
@@ -395,24 +397,41 @@ func limitsFreshUntil(m limitsAnswer, age time.Duration) time.Time {
 	return m.at.Add(age)
 }
 
+// rewarmLimits warms the cache (warmLimits) where the sources answer for
+// other kinds than it was last warmed for: at the daemon's first pass, and
+// at the first pass after a source was added or replaced, so that a provider
+// gets its first reading with no bead routed to it. Sources that cannot be
+// resolved are no change: the next pass looks again.
+func (d *Dispatcher) rewarmLimits(ctx context.Context) {
+	as, err := d.passAnswerers(ctx)
+	if err != nil {
+		return
+	}
+	var b strings.Builder
+	for _, a := range as {
+		fmt.Fprintf(&b, "%q %q\n", a.Source, a.Limits.Kinds) // fmt prints a map by its sorted keys
+	}
+	if fingerprint := b.String(); fingerprint != d.limitsWarmed {
+		d.warmLimits(ctx)
+		d.limitsWarmed = fingerprint
+	}
+}
+
 // warmLimits wants, concurrently through the refresher, the keys the
-// yard is known at Run's start to need: the gated groups' providers
-// under their groups' environments, the crew kinds' providers, and one
-// key per distinct source a gated route's condition names for itself.
-// A key that cannot be resolved (no source answers, an env_file that
-// cannot be read) is skipped: there is nothing to refresh, and the
-// first read says so at once, as any read does. A route written after
-// startup is not warmed; its key takes the cold path until its first
-// answer lands.
+// yard is known to need: the providers of every group that starts agents,
+// under their groups' environments, whether or not a route names it (a
+// person reads its windows before routing to it), the crew kinds'
+// providers, and one key per distinct source a route's condition names for
+// itself. A key that cannot be resolved (no source answers, an env_file
+// that cannot be read) is skipped: there is nothing to refresh, and the
+// first read says so at once, as any read does. A group, route or crew
+// member written after the warm-up is not warmed; its key takes the cold
+// path until its first answer lands.
 func (d *Dispatcher) warmLimits(ctx context.Context) {
 	groups, err := d.Store.Groups(ctx)
 	if err != nil {
 		d.Log.Warn("limits warm-up: groups", "err", err)
 		return
-	}
-	byName := make(map[string]store.Group, len(groups))
-	for _, g := range groups {
-		byName[g.Name] = g
 	}
 	settings, err := d.Store.Settings(ctx)
 	if err != nil {
@@ -425,11 +444,23 @@ func (d *Dispatcher) warmLimits(ctx context.Context) {
 		d.Log.Warn("limits warm-up: routes", "err", err)
 		return
 	}
-	sources := map[string]bool{}
-	for _, r := range routes {
-		if !r.Gated(byName, def) {
+	for _, g := range groups {
+		if !g.StartsAgents(def) {
 			continue
 		}
+		kind := g.Kind(def)
+		if kind == "" {
+			kind = agents.DefaultKind
+		}
+		provider, _ := g.Config["provider"].(string)
+		env, err := groupEnv(g, kind)
+		if err != nil {
+			continue // no key, as a read of the group finds
+		}
+		d.warmLimitWant(ctx, kind, provider, env, routeLimitsMemory)
+	}
+	sources := map[string]bool{}
+	for _, r := range routes {
 		for _, rg := range r.Groups() {
 			if rg.When != "" {
 				if parsed, err := store.ParseQuota(rg.When); err == nil {
@@ -438,23 +469,6 @@ func (d *Dispatcher) warmLimits(ctx context.Context) {
 					}
 				}
 			}
-			if rg.Name == store.RouteWait {
-				continue
-			}
-			g, ok := byName[rg.Name]
-			if !ok {
-				continue
-			}
-			kind := g.Kind(def)
-			if kind == "" {
-				kind = agents.DefaultKind
-			}
-			provider, _ := g.Config["provider"].(string)
-			env, err := groupEnv(g, kind)
-			if err != nil {
-				continue // no key, as a read of the group finds
-			}
-			d.warmLimitWant(ctx, kind, provider, env, routeLimitsMemory)
 		}
 	}
 	for source := range sources {
@@ -515,7 +529,7 @@ func (d *Dispatcher) carriedLogins(ctx context.Context) []string {
 // warmLimitWant registers a warm-up want for a provider's key, where
 // the provider resolves; nothing where none does.
 func (d *Dispatcher) warmLimitWant(ctx context.Context, kind, provider string, env []string, age time.Duration) {
-	as, err := limits.Answerers(ctx, d.Store, d.Home)
+	as, err := d.passAnswerers(ctx)
 	if err != nil {
 		return
 	}
@@ -533,7 +547,7 @@ func (d *Dispatcher) warmLimitWant(ctx context.Context, kind, provider string, e
 // warmSourceWant registers a warm-up want for a source's own key,
 // where the source answers for itself; nothing where none does.
 func (d *Dispatcher) warmSourceWant(ctx context.Context, source string, age time.Duration) {
-	as, err := limits.Answerers(ctx, d.Store, d.Home)
+	as, err := d.passAnswerers(ctx)
 	if err != nil {
 		return
 	}

@@ -247,6 +247,10 @@ func TestLimitRefreshTellsTheStoreWhatChanged(t *testing.T) {
 	const noon, later = "2026-12-01T12:00:00Z", "2026-12-01T17:00:00Z"
 	five := func(used float64) string { return limitsWindowJSON("5h", used, noon) }
 	week := limitsWindowJSON("weekly", 10, "")
+	// resetsAt is the answer with both windows and the 5h one's reset moved.
+	resetsAt := func(resets string) string {
+		return limitsReportJSON("Max", limitsWindowJSON("5h", 46, resets), week)
+	}
 	usedUp := limitsReportJSON("Max", limitsWindowJSON("5h", 100, later))
 	type answerStep struct {
 		what   string
@@ -270,8 +274,12 @@ func TestLimitRefreshTellsTheStoreWhatChanged(t *testing.T) {
 		{"the plan", limitsReportJSON("Max", five(46)), true, nil},
 		{"a window more", limitsReportJSON("Max", five(46), week), true, nil},
 		{"the same windows in another order", limitsReportJSON("Max", week, five(46)), false, nil},
-		{"a reset that moved within a second", limitsReportJSON("Max", limitsWindowJSON("5h", 46, "2026-12-01T12:00:00.100Z"), week), true, nil},
-		{"a reset that moved again within that second", limitsReportJSON("Max", limitsWindowJSON("5h", 46, "2026-12-01T12:00:00.200Z"), week), true, nil},
+		{"a reset that moved within a second", resetsAt("2026-12-01T12:00:00.100Z"), false, nil},
+		{"a reset that moved again within the jitter", resetsAt("2026-12-01T12:00:00.200Z"), false, nil},
+		{"a reset that moved by 30 s", resetsAt("2026-12-01T12:00:30Z"), true, nil},
+		{"a reset 10 s past the one told", resetsAt("2026-12-01T12:00:40Z"), false, nil},
+		{"a reset 11 s past the one told, 1 s past the one read", resetsAt("2026-12-01T12:00:41Z"), true, nil},
+		{"a reset that moved back by more than the jitter", resetsAt(noon), true, nil},
 		{"a window less", limitsReportJSON("Max", limitsWindowJSON("5h", 46, later)), true, nil},
 		{"a window used up", usedUp, true, nil},
 		{"a failure", "not json", true, func(t *testing.T, data map[string]any) {

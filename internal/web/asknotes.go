@@ -1,9 +1,12 @@
 package web
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 
 	"yardr.dev/yardr/internal/agents"
+	"yardr.dev/yardr/internal/rpc"
 	"yardr.dev/yardr/internal/store"
 )
 
@@ -28,24 +31,133 @@ type askNotes struct {
 // readAsks reads the asks of a bead, which store.ResolveAsks or store.DrawnAsks
 // resolved from its notes, oldest first: a put-aside ask is read as put aside
 // until it comes back. marks is whom the links trust (store.TrustedAs), nil for
-// none, which marks every answer from another yard as foreign.
+// none, which marks every answer from another yard as foreign. For a viewer who
+// is no operator, each ask is cut through the device cut (memberAsk) before
+// anything is rendered.
 //
 // A note of kind ask that no longer parses is left out, so it is drawn as it
 // stands: the page does not drop a note.
-func readAsks(asks []store.ResolvedAsk, marks map[string]string) askNotes {
+func readAsks(asks []store.ResolvedAsk, marks map[string]string, operator bool) askNotes {
 	out := askNotes{words: map[uint64]string{}, asks: map[uint64]uint64{}}
 	for _, r := range asks {
 		if r.AskErr != nil {
 			continue
 		}
+		if !operator {
+			r = memberAsk(r)
+		}
 		// Letters only, as every note's words are drawn: the asker's words
 		// carry no mark of direction or control character to the page.
 		out.words[r.Note.Seq] = store.NoteLetters(strings.Join(r.LinesMarked(agents.Catalogue(), marks), "\n"))
-		for _, a := range r.Answers {
+		for _, a := range slices.Concat(r.Answers, r.Uses) {
 			out.asks[a.Note.Seq] = r.Note.Seq
 		}
 	}
 	return out
+}
+
+// memberAsk cuts a resolved ask to what a viewer who is no operator is told,
+// through the device cut (rpc.MemberAsk, rpc.WithoutRunWords): its weight
+// without held words, its run card and every approval's result, no depot-push
+// card, and held yard words on a take-back.
+func memberAsk(r store.ResolvedAsk) store.ResolvedAsk {
+	if r.AskErr != nil {
+		return r
+	}
+	var runAsked *store.RunAsked
+	if r.Ask.Run != nil {
+		runAsked = &store.RunAsked{
+			Argv:        r.Ask.Run.Argv,
+			General:     r.Ask.Run.General,
+			Command:     r.Ask.Run.Command(),
+			Description: r.Ask.Run.Description,
+			Does:        r.Ask.Run.Does,
+			Back:        r.Ask.Run.Back,
+			BackBy:      r.Ask.Run.BackBy,
+			Carried:     r.Ask.Run.Carried,
+			Pack:        r.Ask.Run.Pack,
+			Ask:         r.Ask.Run.Ask,
+		}
+	}
+	var depotPush *store.DepotPushAsked
+	if r.Ask.DepotPush != nil {
+		depotPush = &store.DepotPushAsked{Depot: r.Ask.DepotPush.Depot, Off: r.Ask.DepotPush.Off}
+	}
+	ba := store.BeadAsk{Weight: r.Ask.Weight, Run: runAsked, DepotPush: depotPush}
+	if r.Current != nil {
+		ba.Ran = r.Current.Answer.Ran
+		if r.State == store.AskTakenBack {
+			ba.By, ba.Words = r.Current.Note.Author, r.Current.Answer.Words
+		}
+	}
+	rpc.MemberAsk(&ba)
+	r.Ask.Weight = ba.Weight
+	if r.Ask.Run != nil && ba.Run != nil {
+		r.Ask.Run = &store.AskRun{
+			Argv:        ba.Run.Argv,
+			Follows:     r.Ask.Run.Follows,
+			General:     ba.Run.General,
+			Description: ba.Run.Description,
+			Does:        ba.Run.Does,
+			Back:        ba.Run.Back,
+			BackBy:      ba.Run.BackBy,
+			Carried:     ba.Run.Carried,
+			Pack:        ba.Run.Pack,
+			Ask:         ba.Run.Ask,
+		}
+	}
+	if r.Ask.DepotPush != nil && ba.DepotPush == nil {
+		r.Ask.DepotPush = nil
+	}
+	if len(r.Answers) > 0 {
+		answers := slices.Clone(r.Answers)
+		for i := range answers {
+			ans := &answers[i]
+			if ans.Answer.Ran != nil {
+				if depotPush != nil {
+					ans.Answer.Ran = nil
+				} else {
+					_, ans.Answer.Ran = rpc.WithoutRunWords(runAsked, ans.Answer.Ran)
+				}
+			}
+			if ans.Answer.TakeBack {
+				if held, ok := store.HeldYardWords(ans.Note.Author, ans.Answer.Words); ok {
+					ans.Answer.Words = held
+				}
+			}
+			if r.Current != nil && ans.Note.Seq == r.Current.Note.Seq {
+				r.Current = ans
+			}
+		}
+		r.Answers = answers
+	}
+	return r
+}
+
+// memberNotes rewrites the JSON text of ask and answer notes in notes to what
+// a viewer who is no operator is told (memberAsk), so a bead page's JSON holds
+// back the same words its HTML does.
+func memberNotes(notes []store.Note, asks []store.ResolvedAsk) {
+	bySeq := make(map[uint64]string, len(asks)*2)
+	for _, r := range asks {
+		if r.AskErr != nil {
+			continue
+		}
+		cut := memberAsk(r)
+		if data, err := json.Marshal(cut.Ask); err == nil {
+			bySeq[cut.Note.Seq] = store.NoteLetters(string(data))
+		}
+		for _, ans := range slices.Concat(cut.Answers, cut.Uses) {
+			if data, err := json.Marshal(ans.Answer); err == nil {
+				bySeq[ans.Note.Seq] = store.NoteLetters(string(data))
+			}
+		}
+	}
+	for i := range notes {
+		if text, ok := bySeq[notes[i].Seq]; ok {
+			notes[i].Text = text
+		}
+	}
 }
 
 // Words is the words of the ask note seq, "" for a note that is no ask, or

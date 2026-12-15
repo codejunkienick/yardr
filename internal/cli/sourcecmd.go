@@ -290,9 +290,9 @@ With no kinds the source answers for itself instead: its command takes no
   limits:
     command: [queue/limits]
 
-One such source is built into the yard: machine, the load, swap, disk and
-memory of the machine the yard runs on, answered in process with no file
-and no credential. Its windows carry no target and never reset: the
+One such source is built into the yard: machine, the load, swap, disk,
+memory and memory pressure of the machine the yard runs on, answered in
+process with no file and no credential. Its windows carry no target and never reset: the
 thresholds live in the route conditions that name them (machine.load<80),
 as docs/integrations.md says. A declared source named machine wins over
 it while it stands.
@@ -1416,7 +1416,7 @@ group is granted.`,
 					for _, call := range calls {
 						s, err = st.GrantSource(c.Context(), args[0], call, g, grantAs, a.who())
 						if err != nil {
-							return fmt.Errorf("preset %s of connector %s: %w", grantPreset, packName, err)
+							return presetGrantRefusal(c.Context(), st, args[0], call, grantPreset, packName, err)
 						}
 					}
 					saved = append(saved, s)
@@ -1718,7 +1718,7 @@ func (a *app) showBuiltin(c *cobra.Command) error {
 		fmt.Fprintf(w, "  %s\n", d.About)
 		fmt.Fprintf(w, "  credential: %s\n", state)
 		fmt.Fprintln(w, "  limits: the yard answers what the source itself carries, in process (yardr limits)")
-		fmt.Fprintln(w, "    load, swap, disk and mem, each how far it is used, with no target and no reset")
+		fmt.Fprintln(w, "    load, swap, disk, mem and pressure, each a percent, with no target and no reset")
 		fmt.Fprintln(w, "  notify: none: no user is told through it")
 		fmt.Fprintln(w, "  built in: no file declares it; a declared source named machine wins over it (yardr source add)")
 	})

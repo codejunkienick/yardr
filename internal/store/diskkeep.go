@@ -14,8 +14,8 @@ import (
 const DiskKept = "disk_kept"
 
 // DiskKeepGBSetting is the gigabytes of free space on GOCACHE's volume
-// below which a landing keeps the disk before its tests run: it rotates
-// GOCACHE at a fresh sibling directory and clears stale go-tmp.
+// below which the disk is kept, before a landing's tests and by the daemon:
+// GOCACHE is rotated at a fresh sibling directory and stale go-tmp cleared.
 const DiskKeepGBSetting = "disk_keep_gb"
 
 // DefaultDiskKeepGB is the threshold while the setting is unset: 30 GB of
@@ -25,7 +25,7 @@ const DiskKeepGBSetting = "disk_keep_gb"
 const DefaultDiskKeepGB = 30
 
 // DiskKeepGB is the disk_keep_gb of settings: the gigabytes of free space
-// below which a landing keeps the disk. An unset, unreadable or negative
+// below which the disk is kept. An unset, unreadable or negative
 // value reads as the default; 0 turns the keeping off.
 func DiskKeepGB(settings map[string]string) int {
 	v, ok := settings[DiskKeepGBSetting]

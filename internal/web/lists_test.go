@@ -610,14 +610,14 @@ func TestConfigHub(t *testing.T) {
 	for _, l := range got.Links {
 		paths = append(paths, l.Path)
 	}
-	if want := []string{"/groups", "/routes", "/peers", "/limits", "/telemetry"}; !slices.Equal(paths, want) || got.Head == 0 {
+	if want := []string{"/groups", "/routes", "/people", "/peers", "/limits", "/telemetry"}; !slices.Equal(paths, want) || got.Head == 0 {
 		t.Errorf("the hub as JSON links %v, want %v: %+v", paths, want, got)
 	}
 	// A page of Settings stands under it with its own row open (Depots and
 	// Deps are Lines' rows), and has no link back to the hub: Config is the
 	// first row of Settings' list.
 	for path, tile := range map[string]string{
-		"/config": "/config", "/depots": "/flows", "/groups": "/config", "/routes": "/config", "/peers": "/config",
+		"/config": "/config", "/depots": "/flows", "/groups": "/config", "/routes": "/config", "/people": "/config", "/peers": "/config",
 		"/deps": "/flows", "/limits": "/config",
 	} {
 		body := f.get(path).body
@@ -636,10 +636,10 @@ func TestConfigHub(t *testing.T) {
 			t.Errorf("%s is no page of a stage kind, or has the shell's heading over its own", path)
 		}
 	}
-	// Settings' list has a row for each page the reader may open: Peers and
-	// Telemetry for the operator alone.
-	if rows := listOf(t, f.get("/config").body); !strings.Contains(rows, `href="/peers"`) || !strings.Contains(rows, `href="/telemetry"`) {
-		t.Errorf("the operator's list lacks Peers or Telemetry: %s", rows)
+	// Settings' list has a row for each page the reader may open: People,
+	// Peers and Telemetry for the operator alone.
+	if rows := listOf(t, f.get("/config").body); !strings.Contains(rows, `href="/people"`) || !strings.Contains(rows, `href="/peers"`) || !strings.Contains(rows, `href="/telemetry"`) {
+		t.Errorf("the operator's list lacks People, Peers or Telemetry: %s", rows)
 	}
 }
 

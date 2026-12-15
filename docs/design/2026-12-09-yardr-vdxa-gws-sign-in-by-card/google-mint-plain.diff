@@ -1,0 +1,42 @@
+--- a/google-mint
++++ b/google-mint
+@@ -69,6 +69,21 @@
+     head -n 1 | sed 's/^[^:]*:[[:space:]]*"//;s/"$//'
+ }
+ 
++# creds_of <status answer> <gws command...> prints the client id, client secret
++# and refresh token of the login the status answer describes. gws prints them
++# for a login it encrypted. A login the yard's own sign-in wrote is the plain
++# file gws reads after credentials.enc, which `export` refuses, so the file gws
++# names in its answer is read instead.
++creds_of() {
++  st=$1
++  shift
++  if [ "$(first "$st" storage)" = plaintext ]; then
++    cat "$(first "$st" plain_credentials)"
++  else
++    "$@" auth export --unmasked
++  fi
++}
++
+ # num <text> <key> is the number of the first "key": <number> in text, ""
+ # when there is none.
+ num() {
+@@ -135,7 +150,7 @@
+   # The refresh credentials are decrypted by gws: masked without
+   # --unmasked, so that flag is the point. The values reach neither
+   # stdout nor stderr from here on.
+-  export_out=$("$GWS" auth export --unmasked 2>&1) || fail "gws auth export failed (exit $?)"
++  export_out=$(creds_of "$status_out" "$GWS" 2>&1) || fail "gws auth export failed (exit $?)"
+ else
+   # The account names a directory below, so one that is no single name
+   # is refused before it names one.
+@@ -164,7 +179,7 @@
+     fail "sign-in needed for $account: $(why "$acct_dir" "$status_out")"
+   fi
+   [ "$user" = "$account" ] || fail "the gws login in $acct_dir is for $user, not GOOGLE_ACCOUNT=$account ($login_cmd makes it)"
+-  export_out=$(gws_acct auth export --unmasked 2>&1) || fail "gws auth export for GOOGLE_ACCOUNT=$account in $acct_dir failed (exit $?)"
++  export_out=$(creds_of "$status_out" gws_acct 2>&1) || fail "gws auth export for GOOGLE_ACCOUNT=$account in $acct_dir failed (exit $?)"
+ fi
+ # (What it said is not repeated: on this line the refresh credentials
+ # themselves would be the leak.)

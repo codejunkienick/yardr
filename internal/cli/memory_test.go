@@ -129,6 +129,8 @@ func TestRecallFindsJournalEntries(t *testing.T) {
 		Memories []store.MemoryInfo `json:"memories"`
 		Journal  []store.JournalHit `json:"journal"`
 		Omitted  int                `json:"journal_omitted"`
+		Cut      int                `json:"journal_cut"`
+		Left     int                `json:"memories_omitted"`
 	}
 	if err := json.Unmarshal([]byte(mustAs(t, st, "yardmaster", "recall", "frozen", "--json")), &got); err != nil {
 		t.Fatal(err)
@@ -154,7 +156,8 @@ func TestRecallFindsJournalEntries(t *testing.T) {
 	}
 
 	// More entries answer than a recall prints: the best are printed, and a
-	// line counts the rest.
+	// line counts the rest. The older entry that only says the common word
+	// is left out, and a last line says so.
 	for i := 0; i <= store.RecallHits; i++ {
 		if _, err := st.Journal(ctx, "yardmaster", store.NoteJournal, fmt.Sprintf("deploy window %02d", i), "yardmaster"); err != nil {
 			t.Fatal(err)
@@ -167,15 +170,37 @@ func TestRecallFindsJournalEntries(t *testing.T) {
 	if !strings.Contains(out, "deploy window 20") || strings.Contains(out, "deploy window 00") || strings.Contains(out, "deploys are frozen") {
 		t.Fatalf("recall deploy window does not keep the best, newest first:\n%s", out)
 	}
-	if !strings.HasSuffix(out, "... and 2 more: narrow the query\n") {
+	if !strings.HasSuffix(out, "... and 1 more: narrow the query\n"+
+		"... 1 more left out, holding only common words: fewer words widen the search\n") {
 		t.Fatalf("recall deploy window counts no rest:\n%s", out)
 	}
 	got.Journal, got.Omitted = nil, 0
 	if err := json.Unmarshal([]byte(mustAs(t, st, "yardmaster", "recall", "deploy", "window", "--json")), &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Journal) != store.RecallHits || got.Omitted != 2 {
-		t.Fatalf("recall --json = %d entries, %d omitted; want %d, 2", len(got.Journal), got.Omitted, store.RecallHits)
+	if len(got.Journal) != store.RecallHits || got.Omitted != 1 || got.Cut != 1 {
+		t.Fatalf("recall --json = %d entries, %d omitted, %d cut; want %d, 1, 1", len(got.Journal), got.Omitted, got.Cut, store.RecallHits)
+	}
+
+	// The entry that holds both words leads, the one with the rare word
+	// follows, and the ones that only say "mail" are left out, counted.
+	for _, title := range []string{"Mail: reply in the thread", "Mail: quote the seq", "Check the mail twice",
+		"Morning standup is at nine", "Morning mail goes first", "Unrelated one", "Unrelated two"} {
+		if _, err := st.Remember(ctx, store.NewMemory{Title: title, Scope: "crew:yardmaster"}, "yardmaster"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out = mustAs(t, st, "yardmaster", "recall", "morning", "mail")
+	first, second := strings.Index(out, "Morning mail goes first"), strings.Index(out, "Morning standup is at nine")
+	if first < 0 || second < first || strings.Contains(out, "reply in the thread") ||
+		!strings.HasSuffix(out, "... 3 more left out, holding only common words: fewer words widen the search\n") {
+		t.Fatalf("recall morning mail:\n%s", out)
+	}
+	if err := json.Unmarshal([]byte(mustAs(t, st, "yardmaster", "recall", "morning", "mail", "--json")), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Memories) != 2 || got.Left != 3 {
+		t.Fatalf("recall morning mail --json = %d memories, %d omitted; want 2, 3", len(got.Memories), got.Left)
 	}
 }
 

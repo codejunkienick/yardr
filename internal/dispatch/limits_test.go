@@ -37,6 +37,8 @@ func TestPassWithNothingStoppedAsksLimitsOnlyForTheStarts(t *testing.T) {
 	must(t, s.PutGroup(ctx, store.Group{Name: "g", Runner: "fake", Limit: 2, Config: map[string]any{"kind": "kimi"}}, "me"))
 	_, err = s.AddRoute(ctx, store.Route{Stage: "new", Group: "g"}, "me")
 	must(t, err)
+	// What the passes' reads ask is counted: not the first pass's warm-up.
+	dispatch.MarkLimitsWarmed(d)
 	var beads []string
 	for _, title := range []string{"x", "y"} {
 		b, err := s.CreateBead(ctx, store.NewBead{Title: title}, "me")
@@ -92,6 +94,7 @@ func TestPassWithNothingStoppedAsksLimitsOnlyForTheStarts(t *testing.T) {
 	must(t, d.Reconcile(ctx))
 	// A daemon that has just started, too.
 	d2 := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"fake": r}, Backoff: time.Hour}
+	dispatch.MarkLimitsWarmed(d2)
 	must(t, d2.Reconcile(ctx))
 	if b, err := os.ReadFile(asked); err != nil || string(b) != "kimi\n" {
 		t.Fatalf("the limits command was run for %q (%v) by a pass with nothing stopped, want only the starts' one", b, err)

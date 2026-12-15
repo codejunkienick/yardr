@@ -156,8 +156,8 @@ func (s *Server) previewsPage(ctx context.Context, head uint64) (Previews, error
 	// approval's command with the card's: it is the same command.
 	operator := s.isOperator(ctx)
 	for _, p := range all {
-		if p.Kind == store.PreviewKindWatch && p.State != store.PreviewRunning {
-			continue
+		if p.Kind == store.PreviewKindPage || p.Kind == store.PreviewKindWatch && p.State != store.PreviewRunning {
+			continue // a page's row is an address, listed under /pages
 		}
 		c := PreviewCard{Preview: p}
 		// A row forgotten between the list and this read leaves the

@@ -1,0 +1,110 @@
+# Shared Drives as a declared source in its own connector, beside
+# google-drive: the Shared Drives the account belongs to listed, the files
+# of one named Shared Drive listed, one file's metadata read, and a stored
+# file's bytes taken out. It is a connector and source of its own so a
+# person turns Shared Drives on apart from My Drive, its apply card fits
+# the card line limit, and a read grant on google-drive does not widen to
+# Shared Drives.
+#
+# What it does: drives lists the Shared Drives the account belongs to, one
+# page of 100 at most. files lists the files of one Shared Drive (its
+# required driveId, from drives, with corpora=drive), at every depth, one
+# page, never listing My Drive; optional q narrows them. file reads one
+# file's metadata with the driveId it lives in. download writes a stored
+# file's bytes into the working directory (alt=media); a Google Doc, Sheet
+# or Slides file has no stored bytes and Drive refuses it.
+#
+# Reach: files, file and download set supportsAllDrives, which Drive wants
+# of a call that may meet a Shared Drive's file. file and download read any
+# file the account can open, by its id, a Shared Drive's or not: Drive gives
+# no way to bound a by-id read to one corpus.
+#
+# What it never does: no update call (nothing created, renamed, moved,
+# uploaded, copied or shared), no export, no trash and no delete, and no
+# paging (pageToken is not declared, so one page is all a call reads, and
+# nextPageToken says there is more).
+#
+# It declares no mint_scopes, so the hosted mint does not serve it (the
+# relay's Google connection holds drive.file, which reaches the files the
+# yard made alone and not Shared Drives): a gws login mints its token. The
+# credential is google-drive's: GOOGLE_ACCOUNT names the account (an
+# address, no secret) and google-mint, beside this file, mints from it,
+# which the operator's own mint_command wins over.
+#
+# Checked against the discovery document
+# (https://www.googleapis.com/discovery/v1/apis/drive/v3/rest) on 9
+# December 2026: drives.list takes pageSize (default 10, 100 at most),
+# pageToken, q and useDomainAdminAccess, and answers drives and
+# nextPageToken, each drive in the few fields it answers by default;
+# files.list takes corpora=drive with driveId, includeItemsFromAllDrives
+# and supportsAllDrives for one Shared Drive's items, and answers files,
+# incompleteSearch and nextPageToken, in the fields the call names;
+# files.get takes supportsAllDrives and alt=media, and the file carries
+# driveId only where it is in a Shared Drive. Listing a real Shared Drive
+# with corpora=drive requires an account that belongs to one and is untried.
+name: google-drive-shared
+about: Shared Drives listed, and the files in them listed, read and downloaded; nothing changed.
+base: https://www.googleapis.com
+credential:
+  env: GOOGLE_TOKEN
+  header: "Authorization: Bearer {credential}"
+  mint:
+    - name: GOOGLE_ACCOUNT
+      secret: false               # an address, asked in the clear
+      bound: true                 # one holder: the yard or one user, never both
+  mint_command: [google-mint]       # the file beside this one; the source's own mint_command wins
+check: drives
+calls:
+  drives:
+    kind: read
+    about: List the Shared Drives the account belongs to, one page of 100 at most
+    request:
+      method: GET
+      path: /drive/v3/drives
+      query: { pageSize: "100" }   # Drive's default is 10 and its most 100; paging is left out, so a call asks for the most
+    answer: { select: [drives, nextPageToken] }   # nextPageToken says there is more; paging is left out
+  files:
+    kind: read
+    about: List the files of one Shared Drive (its id from drives), at every depth, one page; q narrows them
+    params:
+      driveId: { type: string, pattern: "^[A-Za-z0-9_-]+$", max: 200, log: true }
+      q: { type: string, max: 1000, optional: true }   # free text, Drive's query syntax; left out, the first files of the drive
+    request:
+      method: GET
+      path: /drive/v3/files
+      query:
+        q: "{q}"
+        corpora: drive
+        driveId: "{driveId}"
+        includeItemsFromAllDrives: "true"
+        supportsAllDrives: "true"
+        fields: "files(id,name,mimeType,driveId,parents,modifiedTime),incompleteSearch,nextPageToken"   # Drive answers a default few fields unless told which
+    answer: { select: [files, incompleteSearch, nextPageToken] }   # nextPageToken says there is more; paging is left out
+  file:
+    kind: read
+    about: Read one file's metadata, with the driveId of the Shared Drive it is in
+    params:
+      id: { type: string, pattern: "^[A-Za-z0-9_-]+$", max: 200, log: true }
+    request:
+      method: GET
+      path: /drive/v3/files/{id}
+      query: { supportsAllDrives: "true", fields: "id,name,mimeType,driveId,parents,modifiedTime,size,trashed" }   # Drive answers a default few fields unless told which
+    answer: { select: [id, name, mimeType, driveId, parents, modifiedTime, size, trashed] }
+  download:
+    kind: read
+    about: Download a file's bytes into the working directory; not Docs, Sheets or Slides, which have no bytes to take
+    params:
+      id: { type: string, pattern: "^[A-Za-z0-9_-]+$", max: 200, log: true }
+    request:
+      method: GET
+      path: /drive/v3/files/{id}
+      query: { alt: media, supportsAllDrives: "true" }
+    answer: { file: true }
+
+# The mint runs gws on this machine; GWS_BIN may name another copy.
+# install-gws leaves it in ~/.local/bin where npm cannot write its global
+# directory, which a server's PATH need not hold: any names the mint's
+# common directories, so the yard finds gws there all the same.
+needs:
+  - { program: gws, env: GWS_BIN, any: [~/.local/bin/gws, ~/.cargo/bin/gws, /opt/homebrew/bin/gws, /usr/local/bin/gws], install: [install-gws] }
+  - { program: curl }

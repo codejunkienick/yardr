@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"yardr.dev/yardr/internal/store"
+	"yardr.dev/yardr/internal/storetest"
 )
 
 // sameRole holds the role the Prime read answers to the one `prime --crew`
@@ -823,5 +824,38 @@ func testPrimeCrewHostedYardHasNoTerminal(t *testing.T) {
 	mustAs(t, st, "jo", "settings", "set", store.DelegationSetting, "")
 	if got := prime("yardmaster"); got != plain {
 		t.Errorf("unsetting hosted left the section:\n%s", got)
+	}
+}
+
+// The crew prime names the yard's home, and where it is not the default
+// one says a command for the operator's own shell must pass --home: that
+// shell has no YARDR_HOME, so without the flag it reaches the default
+// yard instead.
+func TestPrimeCrewNamesTheYardHome(t *testing.T) {
+	// A yard outside the default home names its home and the flag.
+	st := userYard(t)
+	home := yardEnv(t, st)["YARDR_HOME"]
+	out := mustAs(t, st, "yardmaster", "prime", "--crew", "yardmaster")
+	for _, want := range []string{
+		"This yard's home is " + home + ".",
+		"must pass --home " + shellQuote(home),
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("prime lacks %q:\n%s", want, out)
+		}
+	}
+
+	// The default home is named with no flag beside it.
+	user := shortDir(t, "yu")
+	t.Setenv("HOME", user)
+	def := filepath.Join(user, ".yardr")
+	defSt := storetest.New(t)
+	testYard(t, defSt, def)
+	if out, err := as(t, defSt, "jo", "init", "--harness", "gemini", "--operator", "jo"); err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+	out = mustAs(t, defSt, "yardmaster", "prime", "--crew", "yardmaster")
+	if !strings.Contains(out, "This yard's home is "+def+".") || strings.Contains(out, "--home") {
+		t.Errorf("default home prime:\n%s", out)
 	}
 }

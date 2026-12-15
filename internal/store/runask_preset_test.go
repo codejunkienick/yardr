@@ -291,7 +291,7 @@ func TestRunAskPresetGrantRefusals(t *testing.T) {
 	y = presetYard(t, odd)
 	if _, err := y.AddAsk(y.ctx, y.bead, listAsk("mckean", "source grant crm --preset standard --crew yardmaster"), "yardmaster"); err == nil ||
 		!strings.Contains(err.Error(), "the preset standard of connector crm-pack grants missing of the source crm, and the yard's declaration has no such call (it has: find, get, note)") ||
-		!strings.Contains(err.Error(), "grant by name in a terminal (yardr source grant crm read|<call> --group <group> | --crew <crew member>)") {
+		!strings.Contains(err.Error(), "it is older than the connector's. Apply the connector again: yardr connector apply crm-pack") {
 		t.Fatalf("a preset call the declaration has not = %v", err)
 	}
 }

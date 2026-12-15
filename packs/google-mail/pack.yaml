@@ -1,8 +1,8 @@
 # Gmail as a connector of kind source: the integration, imported into the
 # yard and into no depot. What Gmail is here: the declared source
-# google-mail, which reads mail and threads, lists drafts, and writes
-# and edits drafts, and sends nothing. Its credential mints from a gws
-# login on this machine, by
+# google-mail, which reads mail and threads, saves an attachment as a
+# file, lists drafts, and writes and edits drafts, and sends nothing. Its
+# credential mints from a gws login on this machine, by
 # google-mint, the mint command the connector brings beside its declaration:
 # applying the connector sets it, with no command typed, and a mint_command
 # the operator sets on a source wins over it. One command mints every
@@ -20,6 +20,9 @@
 # reads, each update by its name, plain by the operator and as a user
 # by that user alone.
 name: google-mail
+
+# A call that names run answers with a file from API 11: attachment_file.
+api: 12
 kind: source
 setup: SETUP.md
 
@@ -32,14 +35,14 @@ sources:
 # terminal connector apply ignores them.
 presets:
   read:
-    about: Read mail, threads and drafts; write nothing
+    about: Read mail, threads and drafts, and save attachments as files; change nothing
     grants:
-      google-mail: [read]
+      google-mail: [read, attachment_file]
   drafts:
-    about: Read mail, and write drafts the person sends
+    about: Read mail, save attachments as files, and write drafts the person sends
     grants:
-      google-mail: [read, draft]
+      google-mail: [read, attachment_file, draft]
   everything:
-    about: Read mail, and write and edit drafts the person sends
+    about: Read mail, save attachments as files, and write and edit drafts the person sends
     grants:
-      google-mail: [read, draft, draft_edit]
+      google-mail: [read, attachment_file, draft, draft_edit]

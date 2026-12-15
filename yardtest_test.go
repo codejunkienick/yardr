@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -914,19 +916,27 @@ func TestYardTestSaysItsBase(t *testing.T) {
 	})
 }
 
-// A branch carries the page of the core's Line ceilings it branched with, and
-// main may have lowered a ceiling in it since: the landing's rebase onto main
-// meets that, and a run that judged the tree by the branch's page alone passed
-// first. When its base changed the page after the branch point, a
-// run says so, and runs TestCorePackagesKeepUnderTheirCeilings once more with
-// the base's copy of the page, in the file YARDR_CEILINGS_PAGE names, which the
-// run removes. It does neither when main moved without the page, when a landing
-// has been rebased onto its base (the page is then its own, as a reviewer's
-// base on the branch has it), or when the base has no page. A landing that was
-// not rebased is held to main's page as a plain run is: both lists of steps
-// have it. A caller's YARDR_CEILINGS_PAGE reaches no call but that one, which
-// has the run's own, and a failure of the test fails the run, the rerun of its
-// package holding to the one test.
+// A branch carries the page of the core's Line ceilings and the raise files it
+// branched with, and main has moved since: a ceiling it lowered, or lines it
+// added to a package, are ones the landing's rebase meets first, and a run that
+// judged the tree by the branch's page alone passed. When its base changed the
+// page, a raise file or a non-test .go file of a core package after the branch
+// point, a run says so, and runs TestCorePackagesKeepUnderTheirCeilings once
+// more with, in the directory YARDR_CEILINGS_BASE names, the base's page and
+// raise files, the branch point's and the lines the base added to each package;
+// the run removes it. It does neither when main moved without those (a test
+// file, a subdirectory's file and a package with no row among them), when a
+// landing has been rebased onto its base (the branch point is then the base, as
+// a reviewer's base on the branch has it), or when the base has no page. A
+// landing that was not rebased is held so as a plain run is: both lists of
+// steps have it. A caller's YARDR_CEILINGS_BASE reaches no call but that one,
+// which has the run's own, and a failure of the test fails the run, the rerun
+// of its package holding to the one test. The step holds the tree to the page
+// and raise files it carries first, on every run and whatever its base is: a
+// package over its ceiling fails the run there, naming the test that would fail
+// it later and ahead of every go test, and the rows of the page that have room
+// (as numbers: 11 lines are under 1,040), are gone or cannot be read have no
+// line.
 func TestYardTestHoldsABranchToItsBasesCeilings(t *testing.T) {
 	t.Parallel()
 	realGo := needTool(t, "go")
@@ -935,18 +945,36 @@ func TestYardTestHoldsABranchToItsBasesCeilings(t *testing.T) {
 	const (
 		pagePath = "docs/contracts/core.md"
 		// The page as the branch point has it, and as main has it after it
-		// lowered a ceiling; the fake go reads neither, and writes down the file
-		// it is handed.
+		// lowered a ceiling; the fake go reads neither, and copies what it is
+		// handed.
 		pageThen = "## Line ceilings\n\n| package | ceiling | measured |\n|---|---:|---|\n| `internal/store` | 107,416 | 107,416 lines at 0d0777d08 |\n"
 		pageNow  = "## Line ceilings\n\n| package | ceiling | measured |\n|---|---:|---|\n| `internal/store` | 101,634 | 101,634 lines at 0d0777d08 |\n"
+		// A raise file of a bead that has landed on main.
+		raisePath = "docs/contracts/raises/yardr-9.md"
+		raiseNine = "`internal/store` +40: ask 1\n"
 		// The test the step runs, as the fake go sees it: in one word, -run=..., for
 		// the rerun to keep.
 		ceilingsCall = "test -run=^TestCorePackagesKeepUnderTheirCeilings$ ."
 		failing      = "--- FAIL: TestCorePackagesKeepUnderTheirCeilings (0.00s)\n" +
-			"    ceilings_test.go:50: the landing base's docs/contracts/core.md: internal/store holds 101675 non-test Go lines, 41 over its ceiling of 101634: move it out\n" +
+			"    ceilings_test.go:50: the landing base's Line ceilings: internal/store holds 101675 non-test Go lines and the base added +0\n" +
 			"FAIL\nFAIL\tm.test/m\t0.012s"
 		// The caller's value, which the script drops.
-		callers = "YARDR_CEILINGS_PAGE=/the/page/of/the/caller"
+		callers = "YARDR_CEILINGS_BASE=/the/base/of/the/caller"
+		// A tree's own page with a package over its ceiling by 3 lines, and after
+		// it the rows that are no fault of the tree: a package with room that a
+		// comparison of the digits as text would call over, one that is gone and
+		// one whose ceiling cannot be read.
+		pageOver = "## Line ceilings\n\n| package | ceiling | measured |\n|---|---:|---|\n" +
+			"| `internal/crowded` | 5 | 5 lines at 0d0777d08 |\n" +
+			"| `internal/roomy` | 1,040 | 11 lines at 0d0777d08 |\n" +
+			"| `internal/vanished` | 500 | 400 lines at 0d0777d08 |\n" +
+			"| `internal/lots` | lots | 7 lines at 0d0777d08 |\n"
+		// What the step says of a package over its ceiling, the raise files of
+		// the tree added in: two raise the crowded package and still leave it
+		// short, one takes all but 10 lines of the roomy one's, and a line that
+		// is no raise line raises nothing.
+		overLine  = "test: package internal/crowded holds 8 non-test Go lines, 1 over its ceiling of 7 (docs/contracts/core.md, Line ceilings): TestCorePackagesKeepUnderTheirCeilings fails it"
+		roomyLine = "test: package internal/roomy holds 11 non-test Go lines, 1 over its ceiling of 10 (docs/contracts/core.md, Line ceilings): TestCorePackagesKeepUnderTheirCeilings fails it"
 	)
 	// fixture is a repository whose branch point has the page, whose branch (the
 	// checked-out one) has a commit that changes go.mod past it, so that the run
@@ -963,8 +991,8 @@ func TestYardTestHoldsABranchToItsBasesCeilings(t *testing.T) {
 			files[pkg+"/p.go"] = "package p\n"
 		}
 	}
-	fixture := func(edits map[string]string, removes ...string) repo {
-		dir, point := gateRepo(t, files)
+	fixture := func(tree, edits map[string]string, removes ...string) repo {
+		dir, point := gateRepo(t, tree)
 		gitT(t, dir, "checkout", "-q", "-b", "feature")
 		writeFile(t, dir, "go.mod", "module m.test/m\n\ngo 1.21\n\n// the branch's work\n")
 		gitT(t, dir, "add", "-A")
@@ -981,19 +1009,44 @@ func TestYardTestHoldsABranchToItsBasesCeilings(t *testing.T) {
 		gitT(t, dir, "checkout", "-q", "feature")
 		return repo{dir, gitT(t, dir, "rev-parse", "--short", point)}
 	}
-	lowered := fixture(map[string]string{pagePath: pageNow})
-	moved := fixture(map[string]string{"docs/other.md": "two\n"})
-	removed := fixture(nil, pagePath)
-	// The fake go writes down its calls and, for each, the page it was given; the
-	// test it is asked to run with a page has a copy of the file in the fake's
+	lowered := fixture(files, map[string]string{pagePath: pageNow})
+	// What main moved of no ceiling: docs, and Go that no row counts.
+	moved := fixture(files, map[string]string{
+		"docs/other.md": "two\n", "internal/store/p_test.go": "package p\n", "internal/store/testdata/x.go": "package x\n",
+		"internal/cli/p.go": "package p\n// more\n",
+	})
+	// Main added two lines to the core package, with a raise file.
+	grown := fixture(files, map[string]string{"internal/store/p.go": "package p\n// one\n// two\n", raisePath: raiseNine})
+	// A line ending can change the packageLines count without a line appearing
+	// in git's numstat delta, so the base and point files themselves set it.
+	withoutFinalNewline := maps.Clone(files)
+	withoutFinalNewline["internal/store/p.go"] = "package p"
+	newline := fixture(withoutFinalNewline, map[string]string{"internal/store/p.go": "package p\n"})
+	raised := fixture(files, map[string]string{raisePath: raiseNine})
+	removed := fixture(files, nil, pagePath)
+	// The same repository with a page of its own that a package of the tree is
+	// over, as a branch that added lines to it would have, and a base that moved
+	// and left the page.
+	overTree := map[string]string{}
+	for name, text := range files {
+		overTree[name] = text
+	}
+	overTree[pagePath] = pageOver
+	overTree["docs/contracts/raises/yardr-1.md"] = "`internal/crowded` +1: ask 1\n`internal/roomy` -1,030: ask 1\n"
+	overTree["docs/contracts/raises/yardr-2.md"] = "`internal/crowded` +1: ask 2\nnot a raise line\n"
+	overTree["internal/crowded/p.go"] = "package p\n" + strings.Repeat("// x\n", 7)
+	overTree["internal/roomy/p.go"] = "package p\n" + strings.Repeat("// x\n", 10)
+	over := fixture(overTree, map[string]string{"docs/other.md": "two\n"})
+	// The fake go writes down its calls and, for each, the directory it was
+	// given; the test it is asked to run with one has a copy of it in the fake's
 	// directory, since the run removes it. It fails that test, as the line
 	// FAKE_CEILINGS says, when the case wants it to. go list is the real go's.
 	const fakeCeilingsGo = `#!/bin/sh
 if [ "$1" = list ]; then exec "$REAL_GO" "$@"; fi
 echo "${YARDR_TEST_RPC:+rpc }${GOOS:+$GOOS }$*" >>"$FAKE/calls"
-echo "$* page=${YARDR_CEILINGS_PAGE-unset}" >>"$FAKE/pages"
+echo "$* base=${YARDR_CEILINGS_BASE-unset}" >>"$FAKE/bases"
 case "$*" in *TestCorePackagesKeepUnderTheirCeilings*)
-  [ -z "$YARDR_CEILINGS_PAGE" ] || cp "$YARDR_CEILINGS_PAGE" "$FAKE/page"
+  [ -z "$YARDR_CEILINGS_BASE" ] || [ -d "$FAKE/given" ] || cp -R "$YARDR_CEILINGS_BASE" "$FAKE/given"
   if [ -n "$FAKE_CEILINGS" ]; then
     printf '%s\n' "$FAKE_CEILINGS" >&2
     exit 1
@@ -1008,20 +1061,32 @@ esac
 	landing := []string{"vet ./...", "linux vet ./...", hostScanCall, staticCall, "test -race ./...", socket}
 	landingHeld := []string{"vet ./...", "linux vet ./...", ceilingsCall, hostScanCall, staticCall, "test -race ./...", socket}
 	line := func(short string) string {
-		return "test: main (YARDR_BASE) changed docs/contracts/core.md since the branch point " + short + ": holding the branch to its Line ceilings\n"
+		return "test: main (YARDR_BASE) changed a Line ceiling or a package it holds since the branch point " + short +
+			": holding the branch to what it will meet there\n"
 	}
+	// What the step gives the test: the files of its directory.
+	loweredGiven := map[string]string{"base/core.md": pageNow, "point/core.md": pageThen, "added": ""}
 	for _, c := range []struct {
 		name    string
 		repo    repo
-		rebase  bool     // the branch is rebased onto main first, as the assembly does
-		env     []string // beyond the base
-		calls   []string // what go was run as
-		told    bool     // the output has the step's line
-		page    string   // what the call that has a page was given, none for no such call
-		failure string   // what the test prints when it is to fail, which fails the run
+		rebase  bool              // the branch is rebased onto main first, as the assembly does
+		env     []string          // beyond the base
+		calls   []string          // what go was run as
+		given   map[string]string // the files of the directory the test was given, none for no such call
+		failure string            // what the test prints when it is to fail, which fails the run
+		budget  []string          // the lines the step prints of packages over their ceilings, which fail the run
 	}{
 		{name: "a plain run whose base lowered the page after the branch point",
-			repo: lowered, calls: plainHeld, told: true, page: pageNow},
+			repo: lowered, calls: plainHeld, given: loweredGiven},
+		{name: "a plain run whose base added lines to a core package",
+			repo: grown, calls: plainHeld,
+			given: map[string]string{"base/core.md": pageThen, "base/raises/yardr-9.md": raiseNine, "point/core.md": pageThen, "added": "internal/store 2\n"}},
+		{name: "a plain run whose base adds a counted line with a final newline",
+			repo: newline, calls: plainHeld,
+			given: map[string]string{"base/core.md": pageThen, "point/core.md": pageThen, "added": "internal/store 1\n"}},
+		{name: "a plain run whose base added a raise file",
+			repo: raised, calls: plainHeld,
+			given: map[string]string{"base/core.md": pageThen, "base/raises/yardr-9.md": raiseNine, "point/core.md": pageThen, "added": ""}},
 		{name: "a plain run whose base moved and left the page",
 			repo: moved, calls: plain},
 		{name: "a plain run whose base has no page",
@@ -1029,10 +1094,14 @@ esac
 		{name: "a landing rebased onto the base",
 			repo: lowered, rebase: true, env: []string{"YARDR_LANDING=1"}, calls: landing},
 		{name: "a landing that was not rebased",
-			repo: lowered, env: []string{"YARDR_LANDING=1"}, calls: landingHeld, told: true, page: pageNow},
+			repo: lowered, env: []string{"YARDR_LANDING=1"}, calls: landingHeld, given: loweredGiven},
 		{name: "a test that fails fails the run, and its rerun holds to it",
-			repo: lowered, told: true, page: pageNow, failure: failing,
+			repo: lowered, given: loweredGiven, failure: failing,
 			calls: []string{"vet ./...", "build ./...", ceilingsCall, "test -run=^TestCorePackagesKeepUnderTheirCeilings$ m.test/m"}},
+		{name: "a plain run of a tree with a package over its ceiling fails ahead of every go test",
+			repo: over, calls: []string{"vet ./...", "build ./..."}, budget: []string{overLine, roomyLine}},
+		{name: "a landing of a tree with a package over its ceiling fails ahead of every go test",
+			repo: over, env: []string{"YARDR_LANDING=1"}, calls: []string{"vet ./...", "linux vet ./..."}, budget: []string{overLine, roomyLine}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -1045,46 +1114,91 @@ esac
 			cmd.Dir = dir
 			cmd.Env = boxEnv(fake, tmp, append([]string{"YARDR_BASE=main", "YARDR_RACE_HELD=1", "REAL_GO=" + realGo, callers, "FAKE_CEILINGS=" + c.failure}, c.env...)...)
 			out, code := runCmd(t, cmd)
-			if (code != 0) != (c.failure != "") {
-				t.Errorf("exit %d, want it to fail: %v, output:\n%s", code, c.failure != "", out)
+			if fails := c.failure != "" || c.budget != nil; (code != 0) != fails {
+				t.Errorf("exit %d, want it to fail: %v, output:\n%s", code, fails, out)
 			}
 			wantGoCalls(t, fake, c.calls)
-			if got := strings.Contains(out, line(c.repo.short)); got != c.told {
-				t.Errorf("the output has the step's line %q: %v, want %v, output:\n%s", line(c.repo.short), got, c.told, out)
+			// The budget names the packages over their ceilings, and no other: the
+			// rows of the page that have room, are gone or cannot be read have no
+			// line.
+			var named []string
+			for _, l := range splitLines(out) {
+				if strings.HasPrefix(l, "test: package ") {
+					named = append(named, l)
+				}
 			}
-			if strings.Contains(out, "holding the branch to its Line ceilings") != c.told {
-				t.Errorf("the output speaks of the Line ceilings: %v, want %v, output:\n%s", !c.told, c.told, out)
+			if !slices.Equal(named, c.budget) {
+				t.Errorf("the output names the packages over their ceilings as %q, want %q, output:\n%s", named, c.budget, out)
 			}
-			// Every call has none of the caller's page, and the one that runs the
-			// test has the run's own, a file that held main's page when the test
-			// was run and is gone now.
-			pages := splitLines(fakeLog(fake, "pages"))
-			if len(pages) == 0 {
-				t.Fatalf("go was called with no page recorded, output:\n%s", out)
+			told := c.given != nil
+			if got := strings.Contains(out, line(c.repo.short)); got != told {
+				t.Errorf("the output has the step's line %q: %v, want %v, output:\n%s", line(c.repo.short), got, told, out)
 			}
-			for _, call := range pages {
+			if strings.Contains(out, "holding the branch to") != told {
+				t.Errorf("the output speaks of holding the branch: %v, want %v, output:\n%s", !told, told, out)
+			}
+			// Every call has none of the caller's directory, and the one that runs
+			// the test has the run's own, which held what the case gives it when
+			// the test was run and is gone now.
+			bases := splitLines(fakeLog(fake, "bases"))
+			if len(bases) == 0 {
+				t.Fatalf("go was called with no base recorded, output:\n%s", out)
+			}
+			for _, call := range bases {
 				if !strings.Contains(call, "TestCorePackagesKeepUnderTheirCeilings") {
-					if !strings.HasSuffix(call, " page=unset") {
-						t.Errorf("go was run as %q, want it with no page", call)
+					if !strings.HasSuffix(call, " base=unset") {
+						t.Errorf("go was run as %q, want it with no base", call)
 					}
 					continue
 				}
-				_, file, _ := strings.Cut(call, " page=")
-				if file == "" || file == "unset" || "YARDR_CEILINGS_PAGE="+file == callers {
-					t.Errorf("the ceilings test was run as %q, want it with the run's own page", call)
-				} else if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
-					t.Errorf("the run's page %s is left behind: %v", file, err)
+				_, given, _ := strings.Cut(call, " base=")
+				if given == "" || given == "unset" || "YARDR_CEILINGS_BASE="+given == callers {
+					t.Errorf("the ceilings test was run as %q, want it with the run's own directory", call)
+				} else if _, err := os.Stat(given); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the run's directory %s is left behind: %v", given, err)
 				}
 			}
-			if got := fakeLog(fake, "page"); got != strings.TrimSpace(c.page) {
-				t.Errorf("the page the test was given:\n%q\nwant:\n%q", got, strings.TrimSpace(c.page))
+			if got := filesUnder(t, filepath.Join(fake, "given")); !maps.Equal(got, c.given) {
+				t.Errorf("the test was given:\n%q\nwant:\n%q", got, c.given)
 			}
 			wantEmpty(t, tmp)
-			if c.failure != "" && !strings.Contains(out, "test: FAILED: env YARDR_CEILINGS_PAGE=") {
+			if c.failure != "" && !strings.Contains(out, "test: FAILED: env YARDR_CEILINGS_BASE=") {
 				t.Errorf("the output has no summary of the failed step, output:\n%s", out)
 			}
 		})
 	}
+}
+
+// filesUnder is the text of each file under dir, by its path there with slashes,
+// none when dir is not there.
+func filesUnder(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	var files map[string]string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && path == dir {
+			return nil
+		}
+		if err != nil || d.IsDir() {
+			return err
+		}
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		if files == nil {
+			files = map[string]string{}
+		}
+		files[filepath.ToSlash(rel)] = string(text)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
 
 // What a plain run selects, in a module that has the table's packages and
@@ -3063,7 +3177,7 @@ func TestYardTestRefusesASplitFlag(t *testing.T) {
 	}{
 		{"a race leg with its joined -p", "go test -race -p=4 ./...", ""},
 		{"a socket leg, whose env words come before test", "env YARDR_TEST_RPC=1 go test ./internal/store/", ""},
-		{"the ceilings step as it landed", "env YARDR_CEILINGS_PAGE=page go test -run=^TestCorePackagesKeepUnderTheirCeilings$ .", ""},
+		{"the ceilings step as it landed", "env YARDR_CEILINGS_BASE=base go test -run=^TestCorePackagesKeepUnderTheirCeilings$ .", ""},
 		{"a joined -run", "go test -run=^TestX$ .", ""},
 		{"a joined -timeout beside a boolean", "go test -timeout=5m -race ./x", ""},
 		{"every boolean flag", "go test -race -v -short -failfast -json -cover ./x", ""},
@@ -7881,7 +7995,7 @@ func TestYardTestBudgets(t *testing.T) {
 		}
 	})
 
-	// A pull request meets all three Mac jobs before review. Main has met the
+	// A pull request meets both Mac jobs before review. Main has met the
 	// yard's Mac at landing and keeps the Linux backstop; no Mac job there can
 	// turn it red for want of a hosted runner. The trigger carries the rule,
 	// so a job needs no event condition of its own.
@@ -7897,7 +8011,7 @@ func TestYardTestBudgets(t *testing.T) {
 				continue
 			}
 			if job.If != "" {
-				t.Errorf("ci-macos.yml job %s has condition %q, want none: the workflow trigger applies to all three jobs", name, job.If)
+				t.Errorf("ci-macos.yml job %s has condition %q, want none: the workflow trigger applies to both jobs", name, job.If)
 			}
 			if job.runsGate() {
 				gated++
@@ -7931,7 +8045,7 @@ func TestYardTestBudgets(t *testing.T) {
 			}
 		}
 		slices.Sort(legs)
-		if want := []string{"test-macos", "test-macos-plain", "test-macos-rpc"}; !slices.Equal(legs, want) {
+		if want := []string{"test-macos", "test-macos-plain"}; !slices.Equal(legs, want) {
 			t.Errorf("ci-macos.yml has the macOS jobs %q, want %q: a status check is named by its job", legs, want)
 		}
 	})
@@ -8553,7 +8667,7 @@ loadedmachine() {
 	})
 }
 
-// `sh .yardr/test sizes [path]` reports how much room the Go files have under
+// `sh .yardr/test sizes [path...]` reports how much room the Go files have under
 // their ceilings, ahead of everything a gate run does: it asks git and go for
 // nothing, leaves nothing in the run's TMPDIR, prints no test line, which would
 // pass for the record of a run, and exits 0 however the tree stands. One tree
@@ -8565,10 +8679,14 @@ loadedmachine() {
 // report leaves out are in it too (one at 950 lines, a test file, one under
 // .git). Without a path the report ends with a line for each row of the Line
 // ceilings table of the tree's docs/contracts/core.md, which the same tree
-// holds as a made-up page: a package with room, one over its ceiling, one
-// whose directory is gone and a row that cannot be read, among the other
-// tables of the page, which the report does not read. A tree with no page, and
-// a path, have none.
+// holds as a made-up page: a package with room, one at its ceiling, one whose
+// directory is gone and a row that cannot be read, among the other tables of
+// the page, which the report does not read. A ceiling is the row's cell and the
+// lines of the raise files beside the page, the number ceilingRows gives the
+// same page and files, and a line of them that cannot be read is named. With
+// paths it ends with the lines of the rows of the packages they are in, once
+// each and in the table's order, and none for a package with no row. A tree
+// with no page has none.
 func TestYardTestSizes(t *testing.T) {
 	t.Parallel()
 	_, _, _, sizeRows := yardTestProbe(t)
@@ -8609,11 +8727,20 @@ func TestYardTestSizes(t *testing.T) {
 	}
 	dir := t.TempDir()
 	tree(t, dir)
-	writeFile(t, dir, "docs/contracts/core.md", corePage(corePageList, corePageTypes,
+	page := corePage(corePageList, corePageTypes,
 		"| `internal/roomy` | 1,040 | 11 lines at abc1234 |",
 		"| `internal/crowded` | 25 | 20 lines at abc1234 |",
 		"| `internal/vanished` | 500 | 400 lines at abc1234 |",
-		"| `internal/lots` | lots | 7 lines at abc1234 |"))
+		"| `internal/lots` | lots | 7 lines at abc1234 |")
+	writeFile(t, dir, "docs/contracts/core.md", page)
+	// Two files raise and lower: roomy to 60 and crowded to 30. The files a
+	// raise file is not, by its name, raise nothing.
+	writeFiles(t, dir, map[string]string{
+		"docs/contracts/raises/yardr-1.md": "`internal/roomy` +20: ask 1\n`internal/crowded` +2: ask 1\n",
+		"docs/contracts/raises/yardr-2.md": "`internal/crowded` +3: ask 2\r\n\n`internal/roomy` -1,000: ask 2\n",
+		"docs/contracts/raises/.draft.md":  "`internal/crowded` +1,000: ask 3\n",
+		"docs/contracts/raises/notes.txt":  "`internal/crowded` +1,000: ask 3\n",
+	})
 	listed := func(path string, lines, ceil int) string {
 		return fmt.Sprintf("test: sizes: %s %d/%d (%+d)", path, lines, ceil, ceil-lines)
 	}
@@ -8658,8 +8785,8 @@ func TestYardTestSizes(t *testing.T) {
 	// order: the room as a signed number, which is negative over the ceiling,
 	// and the ceiling as plain digits, though the page groups its thousands.
 	packages := []string{
-		"test: sizes: package internal/roomy 11/1040 (+1029)",
-		"test: sizes: package internal/crowded 30/25 (-5)",
+		"test: sizes: package internal/roomy 11/60 (+49)",
+		"test: sizes: package internal/crowded 30/30 (+0)",
 		"test: sizes: package internal/vanished gone",
 		"test: sizes: package `internal/lots` has a row the report cannot read: TestCorePackagesKeepUnderTheirCeilings says why",
 	}
@@ -8673,12 +8800,12 @@ func TestYardTestSizes(t *testing.T) {
 		cmd.Env = env
 		return runCmd(t, cmd)
 	}
+	// Every tool a gate step runs is a recorder first on the PATH: a report may
+	// run none of them, and it leaves no temporary file.
+	record := "#!/bin/sh\necho \"$0 $*\" >>\"$FAKE/calls\"\n"
 
 	t.Run("lists each listed file with its lines, ceiling and room, and the files near 1000, then the core packages", func(t *testing.T) {
 		t.Parallel()
-		// Every tool a gate step runs is a recorder first on the PATH: the
-		// report may run none of them, and it leaves no temporary file.
-		record := "#!/bin/sh\necho \"$0 $*\" >>\"$FAKE/calls\"\n"
 		fake, tmp := fakeBins(t, map[string]string{"go": record, "git": record, "gofmt": record})
 		out, code := run(t, dir, boxEnv(fake, tmp, "PWD="+dir))
 		// Exactly these lines: no step's seconds, no test line of a run.
@@ -8690,6 +8817,47 @@ func TestYardTestSizes(t *testing.T) {
 			t.Errorf("the report ran:\n%s", calls)
 		}
 		wantEmpty(t, tmp)
+		// The ceilings the report gives are the ones the test holds the tree to,
+		// for the one page and the one raises directory.
+		p, err := readCeilingPage(filepath.Join(dir, "docs", "contracts"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ceilings, problems := ceilingRows(p)
+		if len(problems) != 1 || !strings.Contains(problems[0], "internal/lots") {
+			t.Errorf("the reader's problems are %q, want only the row that cannot be read", problems)
+		}
+		reported := regexp.MustCompile(`(?m)^test: sizes: package (internal/\S+) \d+/(\d+) `)
+		found := reported.FindAllStringSubmatch(out, -1)
+		if len(found) != 2 {
+			t.Fatalf("the report has %d packages with a ceiling, want 2:\n%s", len(found), out)
+		}
+		for _, m := range found {
+			if want := strconv.Itoa(ceilings[m[1]]); m[2] != want {
+				t.Errorf("the report gives %s a ceiling of %s, the reader %s", m[1], m[2], want)
+			}
+		}
+	})
+
+	// A raise line the report cannot read raises nothing, and is named: the
+	// package then has the ceiling of its row.
+	t.Run("a raise line that cannot be read is named", func(t *testing.T) {
+		t.Parallel()
+		bad := t.TempDir()
+		writeFiles(t, bad, map[string]string{
+			"docs/contracts/core.md":           page,
+			"docs/contracts/raises/yardr-3.md": "`internal/roomy` +5: ask 1\n`internal/roomy` 5: ask 2\n",
+			"internal/roomy/a.go":              strings.Repeat("x\n", 10),
+		})
+		out, code := run(t, bad, append(scriptEnv(), "PWD="+bad), "internal/roomy/a.go")
+		want := []string{
+			noRow("internal/roomy/a.go", 10),
+			"test: sizes: docs/contracts/raises/yardr-3.md line 2 is not a raise line: TestCorePackagesKeepUnderTheirCeilings says why",
+			"test: sizes: package internal/roomy 10/1045 (+1035)",
+		}
+		if got := splitLines(out); code != 0 || !slices.Equal(got, want) {
+			t.Errorf("exit %d, output:\n%s\nwant exit 0 and:\n%s", code, out, strings.Join(want, "\n"))
+		}
 	})
 
 	// The packages are the page's to name: a tree with no page, which is what
@@ -8701,6 +8869,11 @@ func TestYardTestSizes(t *testing.T) {
 		out, code := run(t, bare, append(scriptEnv(), "PWD="+bare))
 		if got := splitLines(out); code != 0 || !slices.Equal(got, report) {
 			t.Errorf("exit %d, output:\n%s\nwant exit 0 and:\n%s", code, out, strings.Join(report, "\n"))
+		}
+		// A path under internal/ has no page to take its package's row from.
+		out, code = run(t, bare, append(scriptEnv(), "PWD="+bare), "internal/roomy/a.go")
+		if want := noRow("internal/roomy/a.go", 10) + "\n"; code != 0 || out != want {
+			t.Errorf("with a path: exit %d, output %q, want exit 0 and %q", code, out, want)
 		}
 	})
 
@@ -8729,6 +8902,50 @@ func TestYardTestSizes(t *testing.T) {
 			if code != 0 || out != c.want+"\n" {
 				t.Errorf("exit %d, output %q, want exit 0 and %q", code, out, c.want)
 			}
+		})
+	}
+
+	// A path under internal/ also asks for the room of its package: after the
+	// files, in the order they are given, a line for each package that has a row,
+	// in the table's order and once, however many paths name it. A package with no
+	// row has none, as a file outside internal/ has none and a file under a
+	// package's directory is of the package it stands in; a row that is gone or
+	// cannot be read is told as the full report tells it. The run asks git and go
+	// for nothing and leaves nothing in TMPDIR, as the full report does.
+	const roomyA, roomyB, crowdedA = "internal/roomy/a.go", "internal/roomy/b.go", "internal/crowded/a.go"
+	for _, c := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"a file of a package with a row", []string{roomyA},
+			[]string{noRow(roomyA, 10), packages[0]}},
+		{"files of two packages", []string{roomyA, crowdedA},
+			[]string{noRow(roomyA, 10), noRow(crowdedA, 30), packages[0], packages[1]}},
+		{"files of two packages, against the table's order", []string{crowdedA, roomyA},
+			[]string{noRow(crowdedA, 30), noRow(roomyA, 10), packages[0], packages[1]}},
+		{"two files of one package", []string{roomyA, roomyB},
+			[]string{noRow(roomyA, 10), noRow(roomyB, 1), packages[0]}},
+		{"a file of a package with no row", []string{"internal/roomy/sub/c.go"},
+			[]string{noRow("internal/roomy/sub/c.go", 50)}},
+		{"a file outside internal/ beside a package's", []string{"small.go", roomyA},
+			[]string{noRow("small.go", 12), noRow(roomyA, 10), packages[0]}},
+		{"paths of a row that is gone and one that cannot be read", []string{"internal/vanished/x.go", "internal/lots/x.go"},
+			[]string{noFile("internal/vanished/x.go"), noFile("internal/lots/x.go"), packages[2], packages[3]}},
+		{"paths as ./ spells them and in full", []string{"./" + roomyA, dir + "/" + crowdedA},
+			[]string{noRow(roomyA, 10), noRow(crowdedA, 30), packages[0], packages[1]}},
+	} {
+		t.Run("with paths, "+c.name, func(t *testing.T) {
+			t.Parallel()
+			fake, tmp := fakeBins(t, map[string]string{"go": record, "git": record, "gofmt": record})
+			out, code := run(t, dir, boxEnv(fake, tmp, "PWD="+dir), c.args...)
+			if got := splitLines(out); code != 0 || !slices.Equal(got, c.want) {
+				t.Errorf("exit %d, output:\n%s\nwant exit 0 and:\n%s", code, out, strings.Join(c.want, "\n"))
+			}
+			if calls := fakeLog(fake, "calls"); calls != "" {
+				t.Errorf("the report ran:\n%s", calls)
+			}
+			wantEmpty(t, tmp)
 		})
 	}
 
@@ -8821,7 +9038,6 @@ func TestYardTestSizes(t *testing.T) {
 				}
 				want = head + "\nfilesizes='\n" + strings.Join(kept, "\n") + "\n'\n" + tail
 			}
-			record := "#!/bin/sh\necho \"$0 $*\" >>\"$FAKE/calls\"\n"
 			fake, tmp := fakeBins(t, map[string]string{"go": record, "git": record, "gofmt": record})
 			cmd := exec.Command("sh", yardTest, "sizes", "--rewrite")
 			cmd.Dir = d

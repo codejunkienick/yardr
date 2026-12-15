@@ -48,12 +48,22 @@ func TestHeadLine(t *testing.T) {
 			"size": map[string]any{"additions": float64(7), "deletions": float64(2), "files": float64(3)}}}),
 			"Head: 1a2b3c4, pushed by hal at 2026-11-10 08:41 UTC, +7 -2 in 3 files, as the delivery that told it said."},
 	} {
-		if got := headLine(c.bead); got != c.want {
+		if got := headLine(c.bead, &AskHead{Accepts: "accepted"}); got != c.want {
 			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
 		}
 	}
-	none := headLine(bead(nil))
-	if want := "Head: none told. No delivery of this pull request has named its head, so this card has none to accept: "; len(none) < len(want) || none[:len(want)] != want {
-		t.Errorf("no head: %q", none)
+	// With no head, the line says how the yes the card would record is given
+	// by hand: the field the card records, and the label it adds.
+	for _, c := range []struct {
+		head *AskHead
+		want string
+	}{
+		{&AskHead{Accepts: "accepted"}, "Head: none told. No delivery of this pull request has named its head, so this card has none to accept: put the label accepted on the pull request, or yardr bead update web-ab12 --meta accepted_head=<sha> and yardr bead advance web-ab12 --to review."},
+		{&AskHead{Accepts: "merge", Labels: []string{"merge-ok"}}, "Head: none told. No delivery of this pull request has named its head, so this card has none to accept: yardr bead update web-ab12 --meta accepted_head=<sha> --add-label merge-ok with the head you read, and move the bead by hand."},
+		{&AskHead{Accepts: "merge", Records: "merge_head", Labels: []string{"merge-ok"}}, "Head: none told. No delivery of this pull request has named its head, so this card has none to accept: yardr bead update web-ab12 --meta merge_head=<sha> --add-label merge-ok with the head you read, and move the bead by hand."},
+	} {
+		if got := headLine(bead(nil), c.head); got != c.want {
+			t.Errorf("no head, recording %s:\n got %q\nwant %q", c.head.record(), got, c.want)
+		}
 	}
 }

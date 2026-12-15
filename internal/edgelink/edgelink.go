@@ -44,8 +44,11 @@
 //	                      against before it prints the token.
 //	POST /member/add    {"yard_handle", "yard_name", "email",
 //	                      "yard_user", "invited_by", "yard_key"}: the
-//	                      yard reports an approved invite; 200 lands it,
-//	                      a signed 403/409/422 refuses it for good, and
+//	                      yard reports an approved invite; 200 lands it
+//	                      and may say whether the edge mailed, as {"mail":
+//	                      "sent", "account", "recent", "active" or "none",
+//	                      "mailed": <RFC 3339>} (MemberAdded), a signed
+//	                      403/409/422 refuses it for good, and
 //	                      a signed 503 (or no answer) leaves it owed.
 //	POST /member/remove {"yard_handle", "yard_name", "email",
 //	                      "yard_key"}: the yard reports an approved
@@ -55,12 +58,20 @@
 //	                      503 (or no answer) leaves it owed. The router
 //	                      sets who reports from the signing key, so no
 //	                      body field names the reporter.
+//	POST /member/state  {}: the yard reads where its members stand. 200
+//	                      answers {"members": [{"email", "state",
+//	                      "mailed"}]}, this yard's rows alone, each
+//	                      invited, active or removed, with when its last
+//	                      mail was asked for as RFC 3339, blank where none
+//	                      was (MemberStates). An edge from before the read
+//	                      answers nothing the pinned key signed.
 //	POST /preview/report {"app", "port", "kind", "state"}: the yard
 //	                      reports one of its previews. An app has no kind
 //	                      and the port it binds; a watch has kind "watch"
-//	                      and port 0, since it binds none. The state is
-//	                      the yard's own (approved, running, stopped), or
-//	                      "forgotten" for a preview the yard has dropped.
+//	                      and a kept page kind "page", each with port 0,
+//	                      since it binds none. The state is the yard's own
+//	                      (approved, running, stopped), or "forgotten" for
+//	                      a preview the yard has dropped.
 //	                      Answered {"status", "preview_id", "host"}: the id
 //	                      the edge issued the preview and the host it is
 //	                      opened at, which a state the edge keeps no
@@ -111,6 +122,7 @@ const (
 	MintGooglePath    = "/mint/google"
 	MemberAddPath     = "/member/add"
 	MemberRemovePath  = "/member/remove"
+	MemberStatePath   = "/member/state"
 	PreviewReportPath = "/preview/report"
 )
 
@@ -129,6 +141,9 @@ const (
 	// maxAnswer bounds what is read of an answer: a key, a code or a handle
 	// is a few dozen bytes.
 	maxAnswer = 4 << 10
+	// maxMemberStates bounds a read of member states, which holds a row for
+	// each member of the yard.
+	maxMemberStates = 1 << 20
 	// maxText bounds each word of the edge's that is shown to a person.
 	maxText = 64
 	// maxHost bounds a preview's host: the longest host name there is, and a
@@ -267,6 +282,10 @@ func (c *Client) call(ctx context.Context, edgeKey string, yard ed25519.PrivateK
 		now = c.Now
 	}
 	at, signedAgain := now(), false
+	limit := maxAnswer
+	if path == MemberStatePath {
+		limit = maxMemberStates
+	}
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+path, bytes.NewReader(body))
 		if err != nil {
@@ -281,14 +300,14 @@ func (c *Client) call(ctx context.Context, edgeKey string, yard ed25519.PrivateK
 		if err != nil {
 			return 0, nil, c.transport(err)
 		}
-		answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+		answer, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 		// Closed here and not deferred, since the loop may make a second call.
 		resp.Body.Close()
 		if err != nil {
 			return 0, nil, err
 		}
-		if len(answer) > maxAnswer {
-			return 0, nil, fmt.Errorf("the answer of %s is larger than %d bytes", c.URL, maxAnswer)
+		if len(answer) > limit {
+			return 0, nil, fmt.Errorf("the answer of %s is larger than %d bytes", c.URL, limit)
 		}
 		if store.VerifyResponse(edgeKey, resp.StatusCode, reqSig, resp.Header.Get(yardkey.HeaderSig), answer) == nil {
 			return resp.StatusCode, answer, nil
@@ -516,12 +535,65 @@ type MemberRemove struct {
 	YardKey    string `json:"yard_key"`
 }
 
+// What the edge says of mail in its 200 to a member add: whether it asked
+// for one to go to the invited address, and why not where it did not. They
+// say nothing of whether the add landed, which every 200 does.
+const (
+	MailSent    = "sent"    // a mail with a link to set a password was asked for
+	MailAccount = "account" // the address holds a verified account, so none was needed
+	MailRecent  = "recent"  // a mail went less than an hour ago, so no second was sent
+	MailActive  = "active"  // the person accepted the invite already, so none was needed
+	MailNone    = "none"    // no mail, and the edge says nothing more of why
+)
+
+// MemberAdded is what the edge said of mail to a member add it took. Mail
+// is one of the Mail values, or empty where the edge said none of them: an
+// edge from before the field, or one that names a word this yard has no
+// sentence for. Mailed is when the mail the answer names went (MailSent,
+// and the earlier one for MailRecent), zero where the edge gave no time.
+type MemberAdded struct {
+	Mail   string
+	Mailed time.Time
+}
+
+// Words is the sentence an invite's result gives for whether the edge mailed
+// the address, one for each thing the edge says of it and one for an edge
+// that says none (design yardr-efar 3.3): the operator reads it to know
+// whether to tell the person themselves. It lives here because what each
+// value means is the edge's to say, and the carrier only carries it. A time
+// reads as HH:MM in the yard's zone, which is the server's own, and is left
+// out where the edge gave none.
+func (a MemberAdded) Words(email string) string {
+	at := func(lead string) string {
+		if a.Mailed.IsZero() {
+			return ""
+		}
+		return lead + "at " + a.Mailed.Local().Format("15:04")
+	}
+	switch a.Mail {
+	case MailSent:
+		return fmt.Sprintf("the edge mailed %s a link to set a password%s.", email, at(", "))
+	case MailAccount:
+		return fmt.Sprintf("the edge sent no mail: %s has an account there already. They sign in with it and find the invite waiting on the edge's page; tell them.", email)
+	case MailRecent:
+		return fmt.Sprintf("the edge had mailed %s%s, so it sent no second; that link is still good. If they cannot find it, they can ask for another on the edge's sign-in page.", email, at(" "))
+	case MailActive:
+		return fmt.Sprintf("the edge sent no mail: %s already accepted this invite and nothing waits for them to accept. They can pair a device.", email)
+	case MailNone:
+		return "the edge sent no mail and does not say why; ask the service operator."
+	}
+	return "the edge did not say whether it sent mail."
+}
+
 // memberAnswer is what the edge says to a member or a preview report,
 // and its refusals: the edge's own door writes "refused", the
 // provisioner's socket writes "error"; both are signed, so both are read.
+// A member add's 200 adds mail and mailed, the time as RFC 3339.
 type memberAnswer struct {
 	Refused string `json:"refused"`
 	Error   string `json:"error"`
+	Mail    string `json:"mail"`
+	Mailed  string `json:"mailed"`
 }
 
 func (a memberAnswer) reason() string {
@@ -531,26 +603,40 @@ func (a memberAnswer) reason() string {
 	return a.Error
 }
 
+// added is what a 200 says of mail. Only the five words above count: the
+// answer is shown to a person, so what it says is one of the yard's own
+// sentences and never the edge's text, and a word the yard has no sentence
+// for is no more said than none at all.
+func (a memberAnswer) added() MemberAdded {
+	switch a.Mail {
+	case MailSent, MailAccount, MailRecent, MailActive, MailNone:
+		at, _ := time.Parse(time.RFC3339, a.Mailed)
+		return MemberAdded{Mail: a.Mail, Mailed: at}
+	}
+	return MemberAdded{}
+}
+
 // MemberAdd reports an approved invite to the edge, signed with the
-// yard's key to the edge's, as MintGoogle is. A 200 says it landed; any
-// other signed answer is a *Refused the caller reads by status (503
+// yard's key to the edge's, as MintGoogle is. A 200 says it landed, and
+// what it says of mail, which is nothing from an edge that does not say;
+// any other signed answer is a *Refused the caller reads by status (503
 // leaves the report owed; 403, 409 and 422 refuse it for good), and an
 // answer no signature covers is ErrUnsigned.
-func (c *Client) MemberAdd(ctx context.Context, edgeKey string, yard ed25519.PrivateKey, m MemberAdd) error {
+func (c *Client) MemberAdd(ctx context.Context, edgeKey string, yard ed25519.PrivateKey, m MemberAdd) (MemberAdded, error) {
 	body, err := json.Marshal(m)
 	if err != nil {
-		return err
+		return MemberAdded{}, err
 	}
 	status, answer, err := c.call(ctx, edgeKey, yard, MemberAddPath, body)
 	if err != nil {
-		return err
-	}
-	if status == http.StatusOK {
-		return nil
+		return MemberAdded{}, err
 	}
 	var a memberAnswer
 	_ = json.Unmarshal(answer, &a)
-	return &Refused{Status: status, Reason: words(a.reason())}
+	if status == http.StatusOK {
+		return a.added(), nil
+	}
+	return MemberAdded{}, &Refused{Status: status, Reason: words(a.reason())}
 }
 
 // MemberRemove reports an approved removal to the edge, signed as
@@ -575,14 +661,66 @@ func (c *Client) MemberRemove(ctx context.Context, edgeKey string, yard ed25519.
 	return &Refused{Status: status, Reason: words(a.reason())}
 }
 
+// memberStateRows is the 200 of a read of member states: a row for each of the
+// yard's memberships, in any state the edge holds it.
+type memberStateRows struct {
+	Members []struct {
+		Email  string `json:"email"`
+		State  string `json:"state"`
+		Mailed string `json:"mailed"`
+	} `json:"members"`
+}
+
+// MemberStates asks the edge where each of this yard's members stands, signed
+// as MemberAdd is, and answers it in the yard's own words by address, lower
+// case: TeammateInvited for the edge's invited, TeammateAccepted for its
+// active, and when it last mailed the address, nil where it has not. A removed
+// row, and a word the yard has no state for, are left out, so the yard reads
+// the address as one the edge says nothing of. Any answer but a 200 is an
+// error: an edge from before the read answers nothing its pinned key signed
+// (ErrUnsigned), and any other signed answer is a *Refused, as MemberAdd's is.
+func (c *Client) MemberStates(ctx context.Context, edgeKey string, yard ed25519.PrivateKey) (map[string]store.Teammate, error) {
+	status, answer, err := c.call(ctx, edgeKey, yard, MemberStatePath, []byte("{}"))
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		// A refusal is read to the size every other answer is held to.
+		var a memberAnswer
+		_ = json.Unmarshal(answer[:min(len(answer), maxAnswer)], &a)
+		return nil, &Refused{Status: status, Reason: words(a.reason())}
+	}
+	var a memberStateRows
+	if err := json.Unmarshal(answer, &a); err != nil {
+		return nil, fmt.Errorf("the edge's answer to the read of member states is no JSON object (%d)", status)
+	}
+	rows := make(map[string]store.Teammate, len(a.Members))
+	for _, m := range a.Members {
+		row := store.Teammate{}
+		switch m.State {
+		case "invited":
+			row.State = store.TeammateInvited
+		case "active":
+			row.State = store.TeammateAccepted
+		default:
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, m.Mailed); err == nil && !at.IsZero() {
+			row.Mailed = &at
+		}
+		rows[strings.ToLower(m.Email)] = row
+	}
+	return rows, nil
+}
+
 // PreviewForgotten is the state a yard reports for a preview its registry no
 // longer holds, where its own states (approved, running, stopped) name the
 // ones it does.
 const PreviewForgotten = "forgotten"
 
 // PreviewReport is one yard's report of a preview to the edge: the app, the
-// loopback port it binds in the yard (0 for a watch, which binds none), its
-// kind (empty for an app, which has none) and its state as the yard's
+// loopback port it binds in the yard (0 for a watch or a kept page, which bind
+// none), its kind (empty for an app, which has none) and its state as the yard's
 // registry holds it, or PreviewForgotten for one the registry no longer holds.
 type PreviewReport struct {
 	App   string `json:"app"`

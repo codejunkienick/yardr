@@ -30,21 +30,28 @@ func askDefaultOf(picks, by string, now time.Time) (func(now time.Time) store.As
 	if list == nil {
 		list = []int{option}
 	}
-	duration, err := store.ParseSpan(by)
-	if err == nil {
-		return func(now time.Time) store.AskDefault {
-			at := now.Add(duration)
-			return store.AskDefault{Default: list, By: &at}
-		}, nil
-	}
-	at, err := parseAt(by, now)
+	at, err := askTime(by, now)
 	if err != nil {
 		return nil, fmt.Errorf("--by %q: use a span from now such as 4h or 1d, or a time: RFC 3339 (%s) or 15:04", strings.TrimSpace(by), now.Format(time.RFC3339))
 	}
 	return func(now time.Time) store.AskDefault {
-		// A clock time is the one read when the command began, even if
-		// uploading its files takes it past that time. The store then refuses
-		// a deadline that has passed instead of moving it to tomorrow.
-		return store.AskDefault{Default: list, By: &at}
+		t := at(now)
+		return store.AskDefault{Default: list, By: &t}
 	}, nil
+}
+
+// askTime reads a time of an ask, for --by and --until: a span from when the
+// ask is made, or a clock time (15:04, or RFC 3339) read when the command
+// began, even if uploading the ask's files takes it past that time: the store
+// then refuses a time that has passed instead of moving it to tomorrow. It
+// answers what gives the time once the ask is made.
+func askTime(s string, now time.Time) (func(now time.Time) time.Time, error) {
+	if duration, err := store.ParseSpan(s); err == nil {
+		return func(now time.Time) time.Time { return now.Add(duration) }, nil
+	}
+	at, err := parseAt(s, now)
+	if err != nil {
+		return nil, err
+	}
+	return func(time.Time) time.Time { return at }, nil
 }

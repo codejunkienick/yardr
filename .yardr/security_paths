@@ -13,6 +13,8 @@ internal/store/**
 internal/rpc/**
 # Who a web request is trusted as.
 internal/web/**
+# Which signed tokens are taken, and where their keys are fetched from.
+internal/jwtkeys/**
 # What a hook may do, and no secret in what it records.
 internal/hooks/**
 # Linked yards and devices, and who one is trusted as.

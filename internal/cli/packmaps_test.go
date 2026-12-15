@@ -395,7 +395,7 @@ func TestPackCheckShowsTheLinesItAddsAndKeeps(t *testing.T) {
 	// Applied, the hook has the lines of both, the starter's in their places
 	// and the pack's after them as it gives them. They are read from the pack,
 	// not counted, so that a line the pack gains does not break this.
-	applied := append([]string{"apply", "../../packs/contributors", "--yes", "--members", "maintainers=jo", "--members", "outside=", "--bind", "pr-reviewers=claude,read-only"}, check...)
+	applied := append([]string{"apply", "../../packs/contributors", "--yes", "--members", "maintainers=jo", "--members", "outside=", "--members", "merging=", "--bind", "pr-reviewers=claude,read-only"}, check...)
 	if out, err := run(t, a.packCmd(), applied...); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}

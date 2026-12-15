@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"io"
 	"yardr.dev/yardr/internal/store"
@@ -77,47 +78,11 @@ bead stands.`,
   TIMER`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
-			nt := store.NewTimer{To: to}
-			set := 0
-			for _, v := range []string{in, at, every} {
-				if v != "" {
-					set++
-				}
-			}
-			if set != 1 {
-				return errors.New("timer add: say when with one of --in <duration>, --at <time> or --every <duration>")
-			}
-			now := time.Now()
-			var err error
-			// Read before anything is written, so that a reason with no words
-			// sets no timer, in words that name stdin, not the store's.
-			if nt.Reason, err = stdinWords(c, args[0]); err != nil {
+			nt, err := timerWhen(c, args[0], in, at, every, runs, true)
+			if err != nil {
 				return err
 			}
-			if args[0] == "-" && strings.TrimSpace(nt.Reason) == "" {
-				return errors.New("nothing to write: stdin gave no reason, so no timer was set")
-			}
-			switch {
-			case in != "":
-				d, err := store.ParseSpan(in)
-				if err != nil {
-					return fmt.Errorf("--in: %w", err)
-				}
-				nt.Due = now.Add(d)
-			case at != "":
-				if nt.Due, err = parseAt(at, now); err != nil {
-					return err
-				}
-			default:
-				if nt.Every, err = store.ParseSpan(every); err != nil {
-					return fmt.Errorf("--every: %w", err)
-				}
-			}
-			if runs != "" {
-				if nt.For, err = store.ParseSpan(runs); err != nil {
-					return fmt.Errorf("--for: %w", err)
-				}
-			}
+			nt.To = to
 			if nt.UnlessBead, nt.UnlessStage, err = parseUnless(unless); err != nil {
 				return err
 			}
@@ -132,11 +97,14 @@ bead stands.`,
 			return a.out(c.OutOrStdout(), t, func(w io.Writer) { fmt.Fprintf(w, "timer %s set: %s\n", t.ID, timerLine(*t, a.who(), time.Now())) })
 		},
 	}
+	whenFlags := func(f *pflag.FlagSet) {
+		f.StringVar(&in, "in", "", "fire once, this long from now: 40m, 12h, 2d")
+		f.StringVar(&at, "at", "", "fire once at this time: RFC 3339, or 15:04 (the next such local time)")
+		f.StringVar(&every, "every", "", "fire each period: 1h, 1d (no shorter than the timer_min_every setting)")
+		f.StringVar(&runs, "for", "", "with --every: how long it runs (default 7d, at most 30d)")
+	}
 	f := add.Flags()
-	f.StringVar(&in, "in", "", "fire once, this long from now: 40m, 12h, 2d")
-	f.StringVar(&at, "at", "", "fire once at this time: RFC 3339, or 15:04 (the next such local time)")
-	f.StringVar(&every, "every", "", "fire each period: 1h, 1d (no shorter than the timer_min_every setting)")
-	f.StringVar(&runs, "for", "", "with --every: how long it runs (default 7d, at most 30d)")
+	whenFlags(f)
 	f.StringVar(&to, "to", "", "whom it tells: yourself (the default), or as a crew member a user of the yard")
 	f.StringVar(&unless, "unless", "", "drop it when this came first: bead=<id> (it closed) or bead=<id>,stage=<stage> (it entered the stage)")
 
@@ -160,6 +128,19 @@ bead stands.`,
 			if err != nil {
 				return err
 			}
+			settings, err := st.Settings(c.Context())
+			if err != nil {
+				return err
+			}
+			limit, mine := store.DefaultTimerLimit, 0
+			if n, err := strconv.Atoi(settings[store.TimerLimitSetting]); err == nil && n > 0 {
+				limit = n
+			}
+			for _, t := range ts {
+				if t.By == name {
+					mine++
+				}
+			}
 			return a.out(c.OutOrStdout(), ts, func(w io.Writer) {
 				now := time.Now()
 				rows := [][]string{}
@@ -171,9 +152,46 @@ bead stands.`,
 					rows = append(rows, []string{t.ID, t.By, t.To, timerDue(t, now), or(t.Every, "-"), unless, firstLine(t.Reason)})
 				}
 				table(w, "ID\tBY\tTO\tDUE\tEVERY\tUNLESS\tREASON", rows)
+				if !all {
+					fmt.Fprintf(w, "%d of %d live timers set by you (%s)\n", mine, limit, store.TimerLimitSetting)
+				}
 			})
 		},
 	}
+	set := &cobra.Command{
+		Use:   `set <id> [--in <duration> | --at <time> | --every <duration> [--for <duration>]] [<reason|->]`,
+		Short: "Change the reason or the time of a timer you set, keeping its id",
+		Long: `Changes a timer you set. Give a new time (--in, --at, --every with --for, as
+timer add takes them), a new reason (or - to read it from stdin), or both;
+what you leave out stays: --every without --for keeps how long it runs. The
+id, whom it tells and --unless stay as set.`,
+		Example: `  yardr timer set t3 --in 2h
+  yardr timer set t3 - <<'TIMER'
+  look at the deploy and the logs
+  TIMER`,
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(c *cobra.Command, args []string) error {
+			nt, err := timerWhen(c, append(args, "")[1], in, at, every, runs, false)
+			if err != nil {
+				return err
+			}
+			if nt.Reason == "" && nt.Due.IsZero() && nt.Every == 0 {
+				return errors.New("timer set: give a new time (--in, --at or --every), a new reason, or both")
+			}
+			st, err := a.store(c.Context())
+			if err != nil {
+				return err
+			}
+			nt.ID = args[0]
+			t, err := st.AddTimer(c.Context(), nt, a.who())
+			if err != nil {
+				return err
+			}
+			return a.out(c.OutOrStdout(), t, func(w io.Writer) { fmt.Fprintf(w, "timer %s set: %s\n", t.ID, timerLine(*t, a.who(), time.Now())) })
+		},
+	}
+	whenFlags(set.Flags())
+
 	list.Flags().BoolVar(&all, "all", false, "every timer of the yard (the operator's to ask)")
 
 	rm := &cobra.Command{
@@ -191,8 +209,55 @@ bead stands.`,
 			return a.out(c.OutOrStdout(), t, func(w io.Writer) { fmt.Fprintf(w, "timer %s removed\n", t.ID) })
 		},
 	}
-	cmd.AddCommand(add, list, rm)
+	cmd.AddCommand(add, set, list, rm)
 	return cmd
+}
+
+// timerWhen reads the time and the reason timer add and timer set take: one
+// of --in, --at and --every (needed by add, optional for set) and the reason,
+// "-" for stdin. It reads stdin before anything is written, so that a reason
+// with no words sets no timer, in words that name stdin, not the store's.
+func timerWhen(c *cobra.Command, reason, in, at, every, runs string, need bool) (store.NewTimer, error) {
+	var nt store.NewTimer
+	set := 0
+	for _, v := range []string{in, at, every} {
+		if v != "" {
+			set++
+		}
+	}
+	if set > 1 || need && set == 0 {
+		return nt, errors.New("timer: say when with one of --in <duration>, --at <time> or --every <duration>")
+	}
+	now := time.Now()
+	var err error
+	if nt.Reason, err = stdinWords(c, reason); err != nil {
+		return nt, err
+	}
+	if reason == "-" && strings.TrimSpace(nt.Reason) == "" {
+		return nt, errors.New("nothing to write: stdin gave no reason, so no timer was set")
+	}
+	switch {
+	case in != "":
+		d, err := store.ParseSpan(in)
+		if err != nil {
+			return nt, fmt.Errorf("--in: %w", err)
+		}
+		nt.Due = now.Add(d)
+	case at != "":
+		if nt.Due, err = parseAt(at, now); err != nil {
+			return nt, err
+		}
+	case every != "":
+		if nt.Every, err = store.ParseSpan(every); err != nil {
+			return nt, fmt.Errorf("--every: %w", err)
+		}
+	}
+	if runs != "" {
+		if nt.For, err = store.ParseSpan(runs); err != nil {
+			return nt, fmt.Errorf("--for: %w", err)
+		}
+	}
+	return nt, nil
 }
 
 // parseAt reads --at: RFC 3339, or 15:04 for the next time the local clock

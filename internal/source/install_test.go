@@ -87,6 +87,41 @@ func TestNeedPresent(t *testing.T) {
 	if path, ok := NeedPath(anyTool); !ok || path != filepath.Join(bin, "fake-tool") {
 		t.Fatalf("NeedPath(fallback Program) = %q, %v; want %q", path, ok, filepath.Join(bin, "fake-tool"))
 	}
+	// An Any entry under ~/ is read from the user's home, where an install
+	// leaves a program that the PATH of the process asking does not reach:
+	// nothing on PATH here, the program only in the home.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	homeTool := Need{Program: "home-tool", Any: []string{"~/.local/bin/home-tool"}}
+	if NeedPresent(homeTool) {
+		t.Fatal("a program in no home is present")
+	}
+	homeExec := filepath.Join(home, ".local", "bin", "home-tool")
+	if err := os.MkdirAll(filepath.Dir(homeExec), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeProgram(t, homeExec, "not executable\n")
+	if err := os.Chmod(homeExec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if NeedPresent(homeTool) {
+		t.Fatal("a file under ~/ that is no program counts as present")
+	}
+	if err := os.Chmod(homeExec, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if path, ok := NeedPath(homeTool); !ok || path != homeExec {
+		t.Fatalf("NeedPath(any under ~/) = %q, %v; want %q", path, ok, homeExec)
+	}
+	// The home is the only place it stands: the same need with no entry for
+	// it is missing, and so is the entry with no home to read it from.
+	if NeedPresent(Need{Program: "home-tool"}) {
+		t.Fatal("home-tool is present with no any, and its directory is on no PATH")
+	}
+	t.Setenv("HOME", "")
+	if NeedPresent(homeTool) {
+		t.Fatal("an entry under ~/ is present where there is no home")
+	}
 }
 
 func TestInstallNeed(t *testing.T) {
@@ -113,6 +148,31 @@ func TestInstallNeed(t *testing.T) {
 	}
 	if len(d.MissingNeeds()) != 0 {
 		t.Fatalf("missing after install = %+v", d.MissingNeeds())
+	}
+	// An install that leaves its program under the home, where this PATH
+	// does not reach (what install-gws does where npm cannot write its
+	// global directory), answers 0 and puts nothing the yard finds, unless
+	// the need says it may stand there.
+	t.Setenv("HOME", t.TempDir())
+	installHome := "#!/bin/sh\nset -eu\nmkdir -p \"$HOME/.local/bin\"\nprintf '#!/bin/sh\\nexit 0\\n' > \"$HOME/.local/bin/home-tool\"\nchmod +x \"$HOME/.local/bin/home-tool\"\n"
+	homed := &Declaration{Name: "fake-home", Base: "https://fake.example.com"}
+	for _, tc := range []struct {
+		name string
+		need Need
+		want string
+	}{
+		{"no place named", Need{Program: "home-tool", Install: []string{"install-home"}}, "still not on this machine"},
+		{"the home's place named", Need{Program: "home-tool", Any: []string{"~/.local/bin/home-tool"}, Install: []string{"install-home"}}, ""},
+	} {
+		homeArgv, homeCleanup, err := InstallArgv(tc.need, []byte(installHome))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = InstallNeed(context.Background(), homed, tc.need, homeArgv)
+		homeCleanup()
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Fatalf("install into ~/.local/bin, %s: err = %v, want %q", tc.name, err, tc.want)
+		}
 	}
 	// RunInstall runs an argv directly under the given env without a shell
 	// and returns stderr on failure.

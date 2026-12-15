@@ -1314,9 +1314,11 @@ func TestCrewAbsentCreateAndDeleteTellAsker(t *testing.T) {
 	if _, err := y.ApproveAsk(y.ctx, y.bead, pending, "mckean", true, nil, 0); err == nil || !strings.Contains(err.Error(), "Nothing ran") {
 		t.Fatalf("approving the told hold = %v, want a refusal that ran nothing", err)
 	}
-	// Removing the member tells both a fresh grant hold and an open crew
-	// set hold. Done from a crew pane with a spoofed actor, the tell records
-	// the pane's resolved actor, matching crew_deleted.
+	// Removing the member tells a fresh grant hold, an open crew set hold
+	// and an identity hold for a source where it holds none. Done from a
+	// crew pane with a spoofed actor, the tell records the pane's resolved
+	// actor, matching crew_deleted.
+	mapping := y.ask(t, listAsk("mckean", "crew", "identity", "newhire", "--source", "crm", "--id", "u1"), "yardmaster")
 	fresh := y.ask(t, listAsk("mckean", "source", "grant", "crm", "read", "--crew=newhire"), "yardmaster")
 	open := y.ask(t, listAsk("mckean", "crew", "set", "newhire", "preset=bypass"), "ada")
 	if err := y.CrewStarted(y.ctx, "yardmaster", map[string]any{"shell_pid": os.Getpid()}); err != nil {
@@ -1325,10 +1327,13 @@ func TestCrewAbsentCreateAndDeleteTellAsker(t *testing.T) {
 	if err := y.DeleteCrew(WithCaller(y.ctx, os.Getpid()), "newhire", "", "mckean"); err != nil {
 		t.Fatal(err)
 	}
-	var freshTold, openTold int
+	var freshTold, openTold, mappingTold int
 	for _, e := range crewTells(t, y) {
 		if e.Data["name"] != "newhire" {
 			continue
+		}
+		if toldSeq(e) == mapping {
+			mappingTold++
 		}
 		if toldSeq(e) == fresh {
 			freshTold++
@@ -1346,8 +1351,8 @@ func TestCrewAbsentCreateAndDeleteTellAsker(t *testing.T) {
 			}
 		}
 	}
-	if freshTold != 1 || openTold != 1 {
-		t.Fatalf("the removal told grant %d times and crew set %d times, want once each", freshTold, openTold)
+	if freshTold != 1 || openTold != 1 || mappingTold != 1 {
+		t.Fatalf("the removal told grant %d, crew set %d and identity %d times, want once each", freshTold, openTold, mappingTold)
 	}
 }
 
@@ -1411,19 +1416,21 @@ func TestSourceMoveTellsCrewGrantHold(t *testing.T) {
 	y.crew(t, map[string]any{"kind": "claude", "args": []string{"--careful"}, "open_threads": "crm"})
 	grantHold := y.ask(t, listAsk("mckean", "source", "grant", "crm", "read", "--crew=yardmaster"), "yardmaster")
 	setHold := y.ask(t, listAsk("mckean", "crew", "set", "yardmaster", "preset=bypass"), "yardmaster")
+	mapping := y.ask(t, listAsk("mckean", "crew", "identity", "yardmaster", "--source", "crm", "--id", "u2"), "yardmaster")
 	if _, err := y.PutSource(y.ctx, "chat.yaml", strings.Replace(runCRM, "name: crm", "name: chat", 1), "mckean"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := y.MoveSourceRecords(y.ctx, "crm", "chat", "mckean"); err != nil {
 		t.Fatal(err)
 	}
-	var grantTold, setTold bool
+	var grantTold, setTold, mappingTold bool
 	for _, e := range crewTells(t, y) {
 		grantTold = grantTold || toldSeq(e) == grantHold
 		setTold = setTold || toldSeq(e) == setHold
+		mappingTold = mappingTold || toldSeq(e) == mapping
 	}
-	if !grantTold || setTold {
-		t.Fatalf("the record move told grant %v and set %v, want the grant hold alone", grantTold, setTold)
+	if !grantTold || setTold || mappingTold {
+		t.Fatalf("the record move told grant %v, set %v and identity %v, want the grant hold alone", grantTold, setTold, mappingTold)
 	}
 	if _, err := y.ApproveAsk(y.ctx, y.bead, grantHold, "mckean", false, nil, 0); err == nil || !strings.Contains(err.Error(), "Nothing ran") {
 		t.Fatalf("approving the told grant hold = %v, want a refusal that ran nothing", err)
@@ -1803,14 +1810,22 @@ func TestUserAbsentCreateAndDeleteTellAsker(t *testing.T) {
 	// hold once; its own-login-only put tells nothing more.
 	invited := y.ask(t, listAsk("mckean", "user", "set", "ada", "tell=mail"), "yardmaster")
 	rewriteSeen(t, y, invited, map[string]string{"user guest": seen("no user", "guest")})
-	if err := y.InviteTeammate(y.ctx, "guest", "guest@example.com", RoleMember, false, "mckean"); err != nil {
+	if err := y.WriteInvite(y.ctx, "guest", "guest@example.com", RoleMember, false, "mckean"); err != nil {
 		t.Fatal(err)
 	}
 	if got := userTells(t, y); len(got) != 2 || toldSeq(got[1]) != invited || got[1].Data["name"] != "guest" || got[1].Data["seen"] != "user guest" {
 		t.Fatalf("the invite absent-create tells = %v, want one tell of ask %d for guest", got, invited)
 	}
 	// Removing the user tells a tell hold, an identity hold for a source
-	// where they held no identity yet, and a grant made as them.
+	// where they held no identity yet and one where they held one, and a
+	// grant made as them.
+	if _, err := y.PutSource(y.ctx, "chat.yaml", strings.Replace(runCRM, "name: crm", "name: chat", 1), "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	if err := y.SetIdentity(y.ctx, "newhire", "chat", Identity{ID: "u2"}, "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	held := y.ask(t, listAsk("mckean", "user", "identity", "newhire", "--source", "chat", "--id", "u3"), "yardmaster")
 	mapping := y.ask(t, listAsk("mckean", "user", "identity", "newhire", "--source", "crm", "--id", "u1"), "yardmaster")
 	tell := y.ask(t, listAsk("mckean", "user", "set", "newhire", "tell=mail"), "yardmaster")
 	grant := y.ask(t, listAsk("newhire", "source", "grant", "crm", "read", "--crew", "yardmaster", "--as", "newhire"), "yardmaster")
@@ -1823,8 +1838,8 @@ func TestUserAbsentCreateAndDeleteTellAsker(t *testing.T) {
 			counts[toldSeq(e)]++
 		}
 	}
-	if counts[mapping] != 1 || counts[tell] != 1 || counts[grant] != 1 {
-		t.Fatalf("the removal's tells by ask = %v, want one each of mapping %d, tell %d and grant %d", counts, mapping, tell, grant)
+	if counts[mapping] != 1 || counts[held] != 1 || counts[tell] != 1 || counts[grant] != 1 {
+		t.Fatalf("the removal's tells by ask = %v, want one each of mappings %d and %d, tell %d and grant %d", counts, mapping, held, tell, grant)
 	}
 	if _, err := y.ApproveAsk(y.ctx, y.bead, mapping, "mckean", false, nil, 0); err == nil || !strings.Contains(err.Error(), "Nothing ran") {
 		t.Fatalf("approving the removed user's mapping hold = %v, want a refusal that ran nothing", err)
@@ -2012,12 +2027,12 @@ func TestUserRoleAndOperatorsTellAsker(t *testing.T) {
 	}
 }
 
-// Moving a source's records moves a user's identity to its new source,
-// where its fingerprint stays in the after-set: the moved mapping hold
-// is told nothing and is refused on re-read, as a crew member's is, and
-// a tell hold stands; an identity held the same under both sources is
-// the same, and a first identity in one source tells a hold that read
-// the user in another early, whose card the re-read still stands.
+// Moving a source's records moves a user's identity to its new source:
+// the moved mapping hold is told nothing and is refused on re-read, as a
+// crew member's is, and a tell hold stands, as it does where both
+// sources hold the same identity. An identity written in one source
+// tells no mapping hold of another, and one written in its own source
+// tells it, even where another source holds the same.
 func TestUserIdentityFoldTellsMovedAndUnchangedHolds(t *testing.T) {
 	t.Parallel()
 	y := listYard(t)
@@ -2059,10 +2074,8 @@ func TestUserIdentityFoldTellsMovedAndUnchangedHolds(t *testing.T) {
 		t.Fatalf("the unchanged fold told %v, want none", got)
 	}
 	y2.refusedStale(t, unchanged, "held another identity in crm")
-	// A first identity in crm tells a hold that read the user in chat,
-	// where they held none: the fingerprint a no-identity hold carries
-	// is source-blind. The hold's own card reads as it did, so its
-	// approval still runs.
+	// Two holds filed where the user held no identity: approving the crm
+	// one gives them their first there, which tells the chat one nothing.
 	y3 := listYard(t)
 	if _, err := y3.PutSource(y3.ctx, "chat.yaml", strings.Replace(runCRM, "name: crm", "name: chat", 1), "mckean"); err != nil {
 		t.Fatal(err)
@@ -2071,17 +2084,27 @@ func TestUserIdentityFoldTellsMovedAndUnchangedHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	early := y3.ask(t, listAsk("mckean", "user", "identity", "eve", "--source", "chat", "--id", "u1"), "yardmaster")
-	if err := y3.SetIdentity(y3.ctx, "eve", "crm", Identity{ID: "u9"}, "mckean"); err != nil {
+	crm := y3.ask(t, listAsk("mckean", "user", "identity", "eve", "--source", "crm", "--id", "u9"), "yardmaster")
+	if _, err := y3.ApproveAsk(y3.ctx, y3.bead, crm, "mckean", true, nil, 0); err != nil {
 		t.Fatal(err)
 	}
+	if got := userTells(t, y3); len(got) != 0 {
+		t.Fatalf("the crm identity told %v, want none", got)
+	}
+	chat := func(id string) {
+		t.Helper()
+		if err := y3.SetIdentity(y3.ctx, "eve", "chat", Identity{ID: id}, "mckean"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chat("u9")
 	if got := userTells(t, y3); len(got) != 1 || toldSeq(got[0]) != early || got[0].Data["seen"] != "user eve" {
-		t.Fatalf("the first identity's tells = %v, want one early tell of ask %d", got, early)
+		t.Fatalf("the chat identity told %v, want ask %d", got, early)
 	}
-	if _, err := y3.ApproveAsk(y3.ctx, y3.bead, early, "mckean", true, nil, 0); err != nil {
-		t.Fatalf("approving the early-told hold, whose card stands: %v", err)
-	}
-	if u, err := y3.GetUser(y3.ctx, "eve"); err != nil || u.Identities["chat"].ID != "u1" {
-		t.Fatalf("eve after the approval = %+v, %v, want the chat identity u1", u, err)
+	removal := y3.ask(t, listAsk("mckean", "user", "identity", "eve", "--source", "chat", "--id", "u2"), "yardmaster")
+	chat("")
+	if got := userTells(t, y3); len(got) != 2 || toldSeq(got[1]) != removal {
+		t.Fatalf("removing the chat identity, which crm holds too, told %v, want ask %d", got, removal)
 	}
 }
 
@@ -2119,7 +2142,7 @@ func TestUserSilentWritesNeverTellHold(t *testing.T) {
 			return err
 		}},
 		{"an invited teammate's mark", func() error {
-			return y.InviteTeammate(y.ctx, "eve", "eve@example.com", RoleMember, false, "mckean")
+			return y.WriteInvite(y.ctx, "eve", "eve@example.com", RoleMember, false, "mckean")
 		}},
 		{"a peer filter", func() error {
 			if err := y.AddSubscriptionKind(y.ctx, "ada", "user", Subscription{Source: SourcePeer, Scope: ScopeAll, Where: map[string]string{"peer": "airy"}}, "ada"); err != nil {

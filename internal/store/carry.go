@@ -104,6 +104,7 @@ type Carry struct {
 	// An old server leaves the record approved, since it does not know
 	// the mark.
 	General bool `json:"general,omitempty"`
+	Shell   bool `json:"shell,omitempty"` // a shell card's: /bin/sh runs it (runask_shell.go)
 }
 
 // CarrySource is one source's credential standing at approval, by name.
@@ -150,7 +151,7 @@ func needsCarry(was AskRun) bool {
 // what each source it names stands with now, which the stale comparison
 // has just held to the card.
 func (w *wtx) recordCarry(bead string, seq uint64, was AskRun, actor string) error {
-	rec := Carry{Bead: bead, Ask: seq, Argv: was.Argv, State: CarryApproved, Actor: actor, General: was.General != nil}
+	rec := Carry{Bead: bead, Ask: seq, Argv: was.Argv, State: CarryApproved, Actor: actor, General: was.General != nil, Shell: was.Shell}
 	rec.TeammateEmails = teammateEmails(w, was.Argv)
 	for _, carried := range was.Carried {
 		snap := CarrySource{Name: carried.Name}

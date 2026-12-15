@@ -11,11 +11,11 @@ import (
 // A rotated GOCACHE directory inside its grace is also taken while the disk is
 // under the gate's floor and no go process can hold it (diskkeep.Sweep says
 // which, and reads the process table only then). The disk falls under the floor
-// at any time, not at the end of a grace, and a builder's gate starts no
-// keeping, so the pass looks: while every recorded directory is inside its
-// grace (when one is past it, the sweep that removes it does all of this too) it
-// asks diskkeep.Early, which reads no process table, and starts the sweep of the
-// grace's end.
+// at any time, not at the end of a grace, and the daemon's keepings are
+// diskkeep.KeepEvery apart, so the pass looks: while every recorded directory is
+// inside its grace (when one is past it, the sweep that removes it does all of
+// this too) it asks diskkeep.Early, which reads no process table, and starts the
+// sweep of the grace's end.
 //
 // A pass runs on every write, many times a second, and a sweep that finds the
 // directory held has read the process table for nothing, so the looks are

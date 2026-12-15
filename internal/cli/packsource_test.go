@@ -62,8 +62,9 @@ func pushoverPack(t *testing.T) string {
 
 // The by-hand file docs/pushover.md keeps is the one the tests of yardr
 // source and of the push send through, to the byte, and the one the
-// pushover pack brings, with the one line more that names the pack's own
-// command for a picture: by hand there is no command to name.
+// pushover pack brings, with the lines more that name the pack's own
+// command for a picture and the program it runs: by hand there is no
+// command to name, so none to need a program for.
 func TestThePushoverPageHasTheTestedDeclaration(t *testing.T) {
 	t.Parallel()
 	want, err := os.ReadFile("testdata/pushover.yaml")
@@ -77,9 +78,19 @@ func TestThePushoverPageHasTheTestedDeclaration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	image := regexp.MustCompile(`(?m)^  image: \[pushover/notify, tell\].*\n`)
-	if got := image.ReplaceAllString(string(packDecl), ""); got == string(packDecl) || got != string(want) {
-		t.Fatalf("packs/pushover/pushover.yaml is not testdata/pushover.yaml with the image line (%v):\n%s", got == string(packDecl), packDecl)
+	got := string(packDecl)
+	for _, own := range []*regexp.Regexp{
+		regexp.MustCompile(`(?m)^  image: \[pushover/notify, tell\].*\n`),
+		regexp.MustCompile(`(?m)^needs:\n(?:  - \{ program: [^}]+ \}[^\n]*\n)+`),
+	} {
+		next := own.ReplaceAllString(got, "")
+		if next == got {
+			t.Fatalf("packs/pushover/pushover.yaml has no line matching %s:\n%s", own, packDecl)
+		}
+		got = next
+	}
+	if got != string(want) {
+		t.Fatalf("packs/pushover/pushover.yaml is not testdata/pushover.yaml with the image line and its bare needs:\n%s", packDecl)
 	}
 }
 

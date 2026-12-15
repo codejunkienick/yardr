@@ -18,7 +18,7 @@ func TestAccessClassesEveryServedMethod(t *testing.T) {
 	t.Parallel()
 	served := newAPI(nil, StreamWriteTimeout).methods
 	// These calls are served on the socket and implemented outside store.API.
-	computed := []string{"Arrivals", "Flows", "Providers", "ProviderStatus", "SourceStatus", "ProviderStep", "PutBlobPart", "Limits", "Cards", "GetCard", "ActCard"}
+	computed := []string{"Arrivals", "Flows", "Providers", "ProviderStatus", "SourceStatus", "ProviderStep", "PutBlobPart", "Limits", "Cards", "GetCard", "ActCard", "CallerKind"}
 	for _, name := range computed {
 		if _, ok := served[name]; !ok {
 			t.Errorf("%s is not served on the socket", name)
@@ -37,6 +37,11 @@ func TestAccessClassesEveryServedMethod(t *testing.T) {
 			t.Errorf("Access classes %s, which the socket does not serve", name)
 		}
 	}
+	// Anyone may ask who the socket takes them to be, the unidentified too:
+	// it changes nothing, and yardr down asks it before it stops anything.
+	if got := Access["CallerKind"]; got != Read {
+		t.Errorf("CallerKind has class %v, want read", got)
+	}
 	// These calls show member-only information or make a member's claim:
 	// neither is for a bead's agent or an unknown peer.
 	for _, name := range []string{"PlanRun", "TakeBead"} {
@@ -44,7 +49,7 @@ func TestAccessClassesEveryServedMethod(t *testing.T) {
 			t.Errorf("%s has class %v, want admin", name, got)
 		}
 	}
-	for _, name := range []string{"SessionScreen", "InterruptSession", "Line", "Providers", "ProviderStatus", "SourceStatus", "SourceChecked", "Prime", "Teammates", "TelemetryShow", "TelemetrySet", "DevicePairState", "LoginCode"} {
+	for _, name := range []string{"SessionScreen", "InterruptSession", "Line", "Providers", "ProviderStatus", "SourceStatus", "SourceChecked", "Prime", "Teammates", "TelemetryShow", "TelemetrySet", "SetSwitch", "DevicePairState", "DevicePairOpenSelf", "DevicePairCodeSelf", "DevicePairAskOwn", "LoginCode"} {
 		if got := Access[name]; got != Operator {
 			t.Errorf("%s has class %v, want operator", name, got)
 		}
@@ -105,10 +110,12 @@ func TestSocketPeerWithoutCredentialsCanOnlyRead(t *testing.T) {
 	if kind, err := st.CallerOf(ctx); err != nil || kind != store.CallerUnknown {
 		t.Fatalf("caller = %v, %v: want an unidentified socket peer", kind, err)
 	}
-	if err := allowed(ctx, st, "Groups"); err != nil {
-		t.Errorf("read call from an unidentified peer: %v", err)
+	for _, method := range []string{"Groups", "CallerKind"} {
+		if err := allowed(ctx, st, method); err != nil {
+			t.Errorf("read call %s from an unidentified peer: %v", method, err)
+		}
 	}
-	for _, method := range []string{"AddNote", "PutGroup", "Claim", "Backup", "SessionScreen", "InterruptSession", "Line", "Prime", "TelemetryShow", "TelemetrySet", "PlanRun"} {
+	for _, method := range []string{"AddNote", "PutGroup", "Claim", "Backup", "SessionScreen", "InterruptSession", "Line", "Prime", "TelemetryShow", "TelemetrySet", "SetSwitch", "PlanRun"} {
 		if err := allowed(ctx, st, method); err == nil {
 			t.Errorf("%s from an unidentified peer was allowed", method)
 		}

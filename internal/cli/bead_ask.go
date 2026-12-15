@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 
 	"yardr.dev/yardr/internal/agents"
 	"yardr.dev/yardr/internal/notify"
@@ -18,18 +17,18 @@ import (
 
 func (a *app) newBeadAskCmd() *cobra.Command {
 	var askTo, askWhy string
-	var askContext, askOptions, askMoves, askAbout, askFile, askOptionFile []string
+	var askContext, askOptions, askMoves, askAbout, askFile, askOptionFile, askUses, askUntil []string
 	var askNew, askSeveral bool
 	var askRecommend, askDefault, askBy string
 	var askBead store.NewBead
 	var askSecret, askForUser, askForCrew, askAs, askRun, askRunTest, askRunRole, askSecretLogin, askSecretHook, askHookSource string
-	var askRunFlow, askFollows string
+	var askRunFlow, askFollows, askRunShell, askRunDir, askRunCmd string
 	var askRunSays, askRunMakes, askRunWords, askRunFlowLines []string
 	var askDepotPush, askDepotPushOff string
 	var askEnv []string
-	var askTakeBack bool
+	var askTakeBack, askUse bool
 	ask := &cobra.Command{
-		Use:   "ask <id> <question|-> | ask --new <question|-> | ask --take-back <id> <ask> <reason|->",
+		Use:   "ask <id> <question|-> | ask --new <question|-> | ask --take-back <id> <ask> <reason|-> | ask --use <id> <ask> <what|->",
 		Short: "Ask someone a question as data: options to pick, answered, put aside or declined, or taken back",
 		Long: `Asks a person a question as data, on any bead in any stage: the question in
 one line, who must answer, two to five lines of context, the options each
@@ -63,11 +62,14 @@ field continues on the next:
 
   Q: the question, once
   C: a line of context (two to five, at least one)
-  O: <label>: <consequence>, one line for each option
+  O: <label>: <consequence>, one line for each option (": " separates; a label cannot contain ": ")
   W: why the recommended one, once (--recommend names it)
   R: the command a run ask proposes, once (--run)
   G: one verbatim word of a general run ask's command, in order (--run-word)
+  D: the absolute directory a shell card runs in, once, with X: (--run-dir)
+  X: the /bin/sh line a shell card runs, once, with D: (--run-shell)
   T: its test command, once, with R: a depot test or depot add (--run-test)
+  E: the cmd, once, with R: a group set or group add (--run-cmd)
   S: a says line of a hook add, in order, with R: a hook add (--run-says)
   M: a makes line of one, in order, with R: a hook add (--run-makes)
   F: a line of a flow set's flow, in order, with R: a flow set (--run-flow-line)
@@ -75,7 +77,7 @@ field continues on the next:
 A line with no label among labeled ones, a label among unlabeled ones, an
 unknown label and a label with no words are refused, and nothing is asked.
 With - no text is a flag: --context, --option, --why, --run, --run-word,
---run-test, --run-says, --run-makes and --run-flow-line are refused beside it, and so is --new's -b -,
+--run-shell, --run-dir, --run-test, --run-cmd, --run-says, --run-makes and --run-flow-line are refused beside it, and so is --new's -b -,
 which would read the same stdin. The flags that name no prose (--to,
 --recommend, --about, the files --run-flow and --run-role name and the
 rest) go beside it. The secret flags name a source, a user, a
@@ -96,9 +98,9 @@ took.
 An ask with no --option wants words; it is answered with --words. An ask
 needs --context (at least one line; write two to five) and a consequence
 on every option, so the card is never empty; both are refused without.
---to defaults to the yard's operator. --recommend names an option's
-number with --why saying why in a line; without them no option is
-marked.
+--to defaults to the yard's operator. --recommend names an option by
+number or exact label, case ignored, with --why saying why in a line;
+without them no option is marked.
 
 --several makes an ask whose answer is one or more of its options, for
 "which of these get fixed" and the like. It needs options and takes no
@@ -132,12 +134,26 @@ days. It is for a question that costs no more to undo than to ask again: one
 that costs more is a decision, and waits for its answer. The yard cannot tell
 the two apart from the options, so the operator decides whether it takes
 defaults at all: with ask_defaults off, as the yard ships, both flags are
-refused, and the operator turns it on with yardr settings set ask_defaults on.
-An ask with a default is told to nobody: it stands in the person's queue and is
-pushed to no phone, source or client, and no copy goes to a linked yard. It is
-refused for "You decide", for a number the ask has no option for, with --move,
---run, the secret flags, --depot-push and --to <person>@<peer>, and on a closed
-bead.
+refused, and the operator turns it on with yardr settings set ask_defaults on,
+in a terminal or on a settings set run card. An ask with a default is told to
+nobody: it stands in the person's queue and is pushed to no phone, source or
+client, and no copy goes to a linked yard. It is refused for "You decide", for
+a number the ask has no option for, with --move, --run, the secret flags,
+--depot-push and --to <person>@<peer>, and on a closed bead.
+
+--uses <n>=<count> and --until <n>=<time> limit option n: how many acts a pick
+of it is good for, how long (a time is read as --by reads one, at most 30 days
+ahead), or both, each once for an option, beside - with the labeled lines. The
+yard writes the limit into the consequence, as "(good once)", and refuses a
+pick of an option whose time has passed. Both are refused with --several or
+--move, and --default may not name a limited option.
+
+--use records one use of a limited pick before you act on it: yardr bead ask
+--use <id> <ask> <what it is for|->. It fails, writing nothing, when the
+standing answer is no pick of a limited option, its time has passed or its
+count is used up, so a script can hold itself to it. Only uses since the person
+last changed their pick count; for a new yes, ask again. It is the asker's to
+do, and the operator's.
 
 --move <name>, one for each --option in the order written or none, is for a
 question that goes to decide with its bead (yardr bead done <id> --outcome
@@ -307,7 +323,7 @@ stays one word and the yardkey invite reader validates all of it, including
 its URL; line breaks are refused. A comma is accepted only in a list the
 command takes or in the peer-add invite (the parts of tell=, the kinds peer
 allow carries, the grants crew set gives). A depot's test command, and a depot add's where it names one, go beside --run, in --run-test <command> or T: <command>, since they need those
-characters, and a hook add's says and makes lines go beside it in --run-says <line> and --run-makes <line>
+characters, and so does a group set's or group add's cmd of more than one word, in --run-cmd <command> or E: <command>, and a hook add's says and makes lines go beside it in --run-says <line> and --run-makes <line>
 (S: and M:), each repeatable in order, since a line needs spaces, -> and free-text notes. A flow set's flow goes beside
 it from the file --run-flow <file> names, read once, or as F: lines in order, since a flow line needs the same;
 a flow set-stage's stage file text goes beside it from --run-flow <file> alone, since F: trims lines and drops blank ones. It checks the
@@ -369,6 +385,21 @@ the card does not show never rides. Approving runs the words as
 typed, as the operator, once, and what the command prints is told to
 the asker. --run-word goes with no --run and no --run-test,
 --run-role, --run-says or --run-makes.
+
+--run-shell <line> with --run-dir <dir>, or X: <line> and D: <dir> on
+stdin, proposes a shell card: one /bin/sh line run in an absolute
+directory. Only the yardmaster files one, only for an operator, and only
+while shell_cards stands true: it is off until the operator turns it on
+(yardr settings set shell_cards true in a terminal), and never rides a
+card itself. The card shows cd <dir> && <line> whole and says the yard
+has not checked it and that no way back is shown; it weighs code and is
+good for one hour. Approving runs the line once on the yard's machine as
+the user the yard runs as, with no stdin, a short environment and a
+two-minute stop, and its output is told to the agents that read the
+bead. Never put a credential in the line, because the line is stored on
+the ask and printed on the card. Both flags need each other, and neither
+goes beside --run, --run-word, --run-test, --run-role, --run-says,
+--run-makes, --run-flow, --run-flow-line or --depot-push.
 
 --depot-push <depot> turns one depot's push to its origin on as one
 decision, and --depot-push-off <depot> turns it off again: the yard's
@@ -447,6 +478,15 @@ what the person asked does, and this is the asker's own.`,
   O: --keep: matches the other flags of this command
   O: --retain: matches the docs' word for it
   ASK
+  yardr bead ask yardr-n8ta - --uses 1=1 --until 2=23:59 <<'ASK'
+  Q: Upload the build to the testers' track?
+  C: The build is verified, and two more changes may land today.
+  O: This build: it goes to the testers
+  O: Any build today: each build landed today goes to the testers
+  ASK
+  yardr bead ask --use yardr-n8ta 2913 - <<'USE'
+  upload of build 131
+  USE
   yardr bead ask yardr-n8ta - --option-file 1=dark.png --option-file 2=light.png --file before.png <<'ASK'
   Q: Which of the two looks right?
   C: The shot before the change is attached to the question.
@@ -513,21 +553,12 @@ what the person asked does, and this is the asker's own.`,
   the design went back to draft; a new question follows
   REASON`,
 		Args: func(c *cobra.Command, args []string) error {
+			// Neither asks anything.
 			if askTakeBack {
-				// It asks nothing: no flag of a question goes with it.
-				var other []string
-				c.Flags().Visit(func(f *pflag.Flag) {
-					if f.Name != "take-back" {
-						other = append(other, "--"+f.Name)
-					}
-				})
-				if len(other) > 0 {
-					return fmt.Errorf("--take-back takes the bead, the ask and why, and nothing of a question: not %s", strings.Join(other, ", "))
-				}
-				if len(args) != 3 {
-					return fmt.Errorf("--take-back takes the bead, the ask and why: %s --take-back <id> <ask> - with the reason on stdin (got %d arguments)", c.CommandPath(), len(args))
-				}
-				return nil
+				return ownAskFlags(c, args, "take-back", "why", "the reason")
+			}
+			if askUse {
+				return ownAskFlags(c, args, "use", "what it is for", "that")
 			}
 			if askNew {
 				if len(args) != 1 {
@@ -546,6 +577,9 @@ what the person asked does, and this is the asker's own.`,
 			// An ask on stdin first: the texts it holds are what the checks
 			// below judge, as if they were typed.
 			if err := askFromStdin(c, args); err != nil {
+				return err
+			}
+			if err := checkShellAskFlags(c); err != nil {
 				return err
 			}
 			if len(askEnv) > 0 && askSecret == "" && !c.Flags().Changed("secret-login") && !c.Flags().Changed("secret-hook") {
@@ -626,6 +660,8 @@ what the person asked does, and this is the asker's own.`,
 				return fmt.Errorf("--run-flow-line is a line of the flow the run ask flow set <name> proposes: it goes with that command")
 			case c.Flags().Changed("run-test") && (!c.Flags().Changed("run") || !depotTestCommand(askRun) && !depotAddCommand(askRun)):
 				return fmt.Errorf("--run-test is the command the run ask depot test <depot> or depot add proposes: it goes with that command")
+			case c.Flags().Changed("run-cmd") && (!c.Flags().Changed("run") || !groupAddCommand(askRun) && !groupSetCommand(askRun)):
+				return fmt.Errorf("--run-cmd is the cmd the run ask group set <name> or group add <name> ... carries: it goes with that command")
 			case c.Flags().Changed("run-role") && (!c.Flags().Changed("run") || !crewAddCommand(askRun)):
 				return fmt.Errorf("--run-role is the role file the run ask crew add <name> ... carries: it goes with that command")
 			case c.Flags().Changed("run-says") && (!c.Flags().Changed("run") || !hookAddCommand(askRun)):
@@ -642,6 +678,9 @@ what the person asked does, and this is the asker's own.`,
 			}
 			if askTakeBack {
 				return a.takeBackAsk(c, st, args)
+			}
+			if askUse {
+				return a.useAsk(c, st, args)
 			}
 			question := args[len(args)-1]
 			var b *store.Bead
@@ -666,17 +705,23 @@ what the person asked does, and this is the asker's own.`,
 			}
 			var options []store.AskOption
 			for _, o := range askOptions {
-				label, consequence, ok := strings.Cut(o, ":")
-				if !ok {
-					return fmt.Errorf("option %q: want <label>: <consequence>, with the colon", o)
+				label, consequence, ok := strings.Cut(o, ": ")
+				label = strings.TrimSpace(label)
+				consequence = strings.TrimSpace(consequence)
+				if !ok || label == "" {
+					return fmt.Errorf("option %q: want <label>: <consequence>, a colon and a space after the label", o)
 				}
 				options = append(options, store.AskOption{Label: label, Consequence: consequence})
 			}
-			recommend, recommended, err := recommendArg(askRecommend)
+			recommend, recommended, err := recommendArg(askRecommend, options)
 			if err != nil {
 				return err
 			}
 			dflt, err := askDefaultOf(askDefault, askBy, time.Now())
+			if err != nil {
+				return err
+			}
+			ends, err := askLimitsOf(options, askUses, askUntil, time.Now())
 			if err != nil {
 				return err
 			}
@@ -699,10 +744,13 @@ what the person asked does, and this is the asker's own.`,
 			if c.Flags().Changed("depot-push-off") {
 				q.DepotPush = &store.AskDepotPush{Depot: askDepotPushOff, Off: true}
 			}
-			if c.Flags().Changed("run") || c.Flags().Changed("run-word") {
+			if c.Flags().Changed("run-shell") {
+				q.Run = &store.AskRun{General: []string{askRunDir, askRunShell}, Shell: true}
+			} else if c.Flags().Changed("run") || c.Flags().Changed("run-word") {
 				if q.Run, err = askRunCarried(askRun, askRunWords, askRunTest, c.Flags().Changed("run-test"), askRunRole, c.Flags().Changed("run-role"), askRunSays, askRunMakes, askRunFlow, c.Flags().Changed("run-flow"), askRunFlowLines); err != nil {
 					return err
 				}
+				q.Run.Cmd = askRunCmd
 			}
 			if c.Flags().Changed("follows") {
 				if q.Run == nil {
@@ -718,6 +766,7 @@ what the person asked does, and this is the asker's own.`,
 			if dflt != nil {
 				q.AskDefault = dflt(time.Now())
 			}
+			ends(time.Now())
 			var seq uint64
 			if askNew {
 				nb := askBead
@@ -873,12 +922,14 @@ what the person asked does, and this is the asker's own.`,
 	ask.Flags().StringArrayVar(&askContext, "context", nil, "what the question is about, a line (repeatable; write two to five, at least one; C: on stdin)")
 	ask.Flags().StringArrayVar(&askOptions, "option", nil, "an option as \"<label>: <consequence>\" (repeatable; none wants words; O: on stdin)")
 	ask.Flags().StringArrayVar(&askMoves, "move", nil, "where picking an option sends the bead at decide, one for each --option in the order written or none (repeatable)")
-	ask.Flags().StringVar(&askRecommend, "recommend", "", "the recommended option's number, or with --several a list of them as 1,3, with --why")
+	ask.Flags().StringVar(&askRecommend, "recommend", "", "the recommended option's number or exact label (case ignored), or with --several a list of numbers or labels as Toast,2, with --why")
 	ask.Flags().BoolVar(&askSeveral, "several", false, "the answer is one or more of the options, picked as a list: yardr bead answer <id> <ask> 1,3")
 	ask.Flags().StringVar(&askDefault, "default", "", "with --by: the option the yard takes if nobody has answered by then, or with --several options as 1,3 (needs the ask_defaults setting on)")
 	ask.Flags().StringVar(&askBy, "by", "", "with --default: when the yard takes it, a span from now (4h, 1d) or a time (15:04, RFC 3339)")
 	ask.Flags().StringArrayVar(&askOptionFile, "option-file", nil, "a file for an option, \"<n>=<path>\": a picture or a longer text to pick between (repeatable, once for an option; the label must still say what it is)")
 	ask.Flags().StringArrayVar(&askFile, "file", nil, "a file as context for the whole question, a before and an after (repeatable)")
+	ask.Flags().StringArrayVar(&askUses, "uses", nil, "how many acts a pick of an option is good for, \"<n>=<count>\" (repeatable, once for an option)")
+	ask.Flags().StringArrayVar(&askUntil, "until", nil, "until when a pick of an option is good, \"<n>=<time>\", a span from now (4h, 1d) or a time (15:04, RFC 3339) (repeatable, once for an option)")
 	ask.Flags().StringVar(&askWhy, "why", "", "why the recommended option, in a line (W: on stdin)")
 	ask.Flags().StringSliceVar(&askAbout, "about", nil, "the other beads the question is about")
 	ask.Flags().StringVar(&askSecret, "secret", "", "ask for the credential of this declared source: answered with a value typed unseen, never with words")
@@ -891,7 +942,10 @@ what the person asked does, and this is the asker's own.`,
 	ask.Flags().StringVar(&askRun, "run", "", "propose this yardr command for the operator to approve, as it is typed: one the yard runs from a card (yardr bead ask --help; R: on stdin)")
 	ask.Flags().StringVar(&askFollows, "follows", "", "with --run (R:): <ask>[:<option>], the card on the same bead this run ask follows, run after it on its approval or after that option's pick")
 	ask.Flags().StringArrayVar(&askRunWords, "run-word", nil, "with a general run ask: one verbatim word of the command, in order, no line split and no quoting parsed (repeatable; G: on stdin): the yardmaster proposes any command no card fits, while general_cards stands true")
+	ask.Flags().StringVar(&askRunShell, "run-shell", "", "with --run-dir: one /bin/sh line for a shell card, shown whole and unchecked (X: on stdin): the yardmaster proposes it while shell_cards stands true")
+	ask.Flags().StringVar(&askRunDir, "run-dir", "", "with --run-shell: the absolute directory the shell card's line runs in (D: on stdin)")
 	ask.Flags().StringVar(&askRunTest, "run-test", "", "with --run depot test <depot> or depot add (R:): the test command the ask proposes (T:), carried beside the command since --run quotes nothing")
+	ask.Flags().StringVar(&askRunCmd, "run-cmd", "", "with --run group set <name> or group add <name> ... (R:): the whole cmd the ask proposes (E:), carried beside the command since --run quotes nothing")
 	ask.Flags().StringVar(&askRunRole, "run-role", "", "with --run crew add <name> ... (R:): the file whose role text the ask carries beside the command, shown whole on the card")
 	ask.Flags().StringArrayVar(&askRunSays, "run-says", nil, "with --run hook add <name> ... (R:): a says line the ask proposes (S:), repeatable in order, carried beside the command since a line needs spaces, -> and notes")
 	ask.Flags().StringArrayVar(&askRunMakes, "run-makes", nil, "with --run hook add <name> ... (R:): a makes line the ask proposes (M:), repeatable in order, carried beside the command since a line needs spaces and ->")
@@ -901,6 +955,7 @@ what the person asked does, and this is the asker's own.`,
 	ask.Flags().StringVar(&askDepotPushOff, "depot-push-off", "", "turn this depot's push off as one decision for the operator to approve: the exact reverse of --depot-push for the depot")
 	ask.Flags().StringSliceVar(&askEnv, "env", nil, "with --secret: only these variables of the source's credential (default the mint's inputs where the declaration names a mint, else every one it names)")
 	ask.Flags().BoolVar(&askTakeBack, "take-back", false, "take an open ask back instead of asking: <id> <ask> <reason|-> (the asker's, the operator's, or a crew member passing a stage ask up)")
+	ask.Flags().BoolVar(&askUse, "use", false, "record a use of a limited pick instead of asking: <id> <ask> <what|-> (the asker's or the operator's)")
 	ask.Flags().BoolVar(&askNew, "new", false, "the question is about no bead: make one titled with it, and the ask on it, in one write")
 	// The bead of --new, by bead create's flags and defaults.
 	ask.Flags().StringVarP(&askBead.Body, "body", "b", "", "with --new: the bead's description (- reads stdin)")

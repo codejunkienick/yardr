@@ -83,9 +83,9 @@ func installCardNoun(does []string) string {
 
 // packInstallNeeds reads the pack argv names as a setup card reads it
 // (setupReading: the embedded pack, else the one the operator applied
-// from a directory) and answers its missing programs, each once, in
-// the pack's declaration order. carried is every source as the store
-// holds it, for the card's fingerprint of the pack's bytes.
+// from a directory) and answers its missing programs that name an install,
+// each once, in the pack's declaration order. carried is every source as the
+// store holds it, for the card's fingerprint of the pack's bytes.
 func (w *wtx) packInstallNeeds(pack string) (*PackReading, []AskSource, []resolvedNeed, error) {
 	reading, err := w.setupReading(pack)
 	if err != nil {
@@ -113,6 +113,9 @@ func (w *wtx) packInstallNeeds(pack string) (*PackReading, []AskSource, []resolv
 				continue
 			}
 			seenProg[n.Program] = true
+			if len(n.Install) == 0 {
+				continue
+			}
 			rn := resolvedNeed{decl: d, need: n}
 			if !strings.HasPrefix(n.Install[0], "/") {
 				for j := range carried[i].Files {
@@ -188,7 +191,7 @@ func (w *wtx) packInstallCardNeeds(argv []string, asking bool) (AskRun, []resolv
 			}
 			return AskRun{}, nil, fmt.Errorf("%s %s declares no program it needs: its sources name no needs, so there is nothing to install", noun, pack)
 		}
-		return AskRun{}, nil, fmt.Errorf("%s %s needs nothing this machine lacks: every program it names is here, so there is nothing to install", noun, pack)
+		return AskRun{}, nil, fmt.Errorf("%s %s has nothing to install: each program it names with an install is on this machine", noun, pack)
 	}
 	var does []string
 	totalText := 0

@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"context"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,9 +40,16 @@ const (
 // ada and mckean, and a manual group maintainers working triage.
 func stageHeadYard(t *testing.T) (store.API, *store.Store, context.Context) {
 	t.Helper()
+	return stageHeadYardOf(t, stageHeadFlow, "triage", stageHeadTriage)
+}
+
+// stageHeadYardOf is stageHeadYard with the flow, and the stage the
+// maintainers work with its stage file.
+func stageHeadYardOf(t *testing.T, flow, stage, file string) (store.API, *store.Store, context.Context) {
+	t.Helper()
 	dir := gitRepo(t, map[string]string{
-		".yardr/flows/default.flow":      stageHeadFlow,
-		".yardr/flows/default/triage.md": stageHeadTriage,
+		".yardr/flows/default.flow":             flow,
+		".yardr/flows/default/" + stage + ".md": file,
 	})
 	s, own := storetest.NewOwned(t)
 	ctx := context.Background()
@@ -58,7 +67,7 @@ func stageHeadYard(t *testing.T) (store.API, *store.Store, context.Context) {
 	if err := s.PutGroup(ctx, store.Group{Name: "maintainers", Runner: "manual", Members: []string{"ada", "mckean"}}, "jo"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddRoute(ctx, store.Route{Stage: "triage", Group: "maintainers"}, "jo"); err != nil {
+	if _, err := s.AddRoute(ctx, store.Route{Stage: stage, Group: "maintainers"}, "jo"); err != nil {
 		t.Fatal(err)
 	}
 	return s, own, ctx
@@ -89,6 +98,7 @@ func stageHeadAccepted(t *testing.T, s store.API, ctx context.Context, id string
 // pick records none.
 func TestStageHeadCardAndPick(t *testing.T) {
 	t.Parallel()
+	stageHeadMergeCard(t)
 	s, _, ctx := stageHeadYard(t)
 	at := time.Date(2026, 11, 10, 9, 41, 0, 0, time.UTC)
 	b, err := s.CreateBead(ctx, store.NewBead{Title: "a fix", Depot: "web", Stage: "triage", Metadata: headTold(headA, at)}, "me")
@@ -383,5 +393,137 @@ func TestStageHeadPickFromLink(t *testing.T) {
 	}
 	if sha, _ := stageHeadAccepted(t, s, ctx, current.ID); sha != headA {
 		t.Fatalf("accepted_head = %q, want %s", sha, headA)
+	}
+}
+
+// stageHeadMergeFlow is the shape of the contributors pack's pr approved: the
+// maintainer's yes to merge goes to merging, where the yard's script merges at
+// the head recorded, and a push takes the bead back to triage.
+const stageHeadMergeFlow = "triage -> approved\napproved -> merging on merge | closed on dropped | triage on unaccepted\nmerging -> merged\nmerged terminal\nclosed terminal\n"
+
+// stageHeadApproved is an approved stage file whose card records the head
+// shown as merge_head and adds merge-ok (records:, labels:), as the pack's does.
+const stageHeadApproved = `A reviewed pull request waits here for a maintainer's yes to merge.
+
+## Ask
+kind: choice
+question: Merge this pull request at the head shown?
+accepts: merge
+records: merge_head
+labels: merge-ok
+context:
+- The yard's tests passed on ci_head.
+merge: The bead goes to merging with merge-ok and the head shown as merge_head.
+dropped: The bead closes.
+`
+
+// The merge card writes its named head and label with the move; it refuses a
+// stale head and a bead's agent cannot answer it under another actor's name.
+func stageHeadMergeCard(t *testing.T) {
+	t.Helper()
+	s, _, ctx := stageHeadYardOf(t, stageHeadMergeFlow, "approved", stageHeadApproved)
+	at := time.Date(2026, 11, 10, 9, 41, 0, 0, time.UTC)
+	mergeOf := func(id string) (string, bool) {
+		t.Helper()
+		b, err := s.GetBead(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sha, _ := b.Metadata["merge_head"].(string)
+		return sha, slices.Contains(b.Labels, "merge-ok")
+	}
+	b, err := s.CreateBead(ctx, store.NewBead{Title: "a fix", Depot: "web", Stage: "approved", Metadata: headTold(headA, at)}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := stageAsks(t, s, b.ID)
+	if len(got) != 2 {
+		t.Fatalf("asks = %d, want one per maintainer", len(got))
+	}
+	if h := got[0].Ask.Head; h == nil || h.Sha != headA || h.Accepts != "merge" || h.Records != "merge_head" || !slices.Equal(h.Labels, []string{"merge-ok"}) {
+		t.Fatalf("head = %+v, want %s recorded as merge_head with merge-ok by the pick of merge", h, headA)
+	}
+
+	// A push after the card was put: the yes is of another commit, so the
+	// pick is refused whole and nothing of it is written.
+	stale, err := s.CreateBead(ctx, store.NewBead{Title: "pushed to", Depot: "web", Stage: "approved", Metadata: headTold(headA, at)}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleAsks := stageAsks(t, s, stale.ID)
+	if _, err := s.UpdateBead(ctx, stale.ID, store.BeadPatch{Metadata: headTold(headB, at.Add(time.Hour))}, store.Expect{}, "yard"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddAnswer(ctx, stale.ID, store.Answer{Ask: staleAsks[0].Note.Seq, Option: 1}, "ada"); err == nil ||
+		!strings.Contains(err.Error(), "showed the head 1a2b3c4, and the pull request has 9f8e7d6 now") ||
+		!strings.Contains(err.Error(), "--meta merge_head=<sha> --add-label merge-ok") {
+		t.Fatalf("the pick of a stale card: %v", err)
+	}
+	if cur, err := s.GetBead(ctx, stale.ID); err != nil || cur.Stage != "approved" {
+		t.Fatalf("after the refused pick the bead is %+v, %v", cur, err)
+	}
+	if sha, ok := mergeOf(stale.ID); sha != "" || ok {
+		t.Fatalf("a stale pick recorded merge_head %q, merge-ok %v", sha, ok)
+	}
+
+	// The pick records the head shown and the label, and moves the bead to
+	// merging, in one write whose event names the head.
+	if err := s.AddAnswer(ctx, b.ID, store.Answer{Ask: got[0].Note.Seq, Option: 1}, "ada"); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := s.GetBead(ctx, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.Stage != "merging" {
+		t.Fatalf("after the yes the bead is in %s, want merging", cur.Stage)
+	}
+	if sha, ok := mergeOf(b.ID); sha != headA || !ok {
+		t.Fatalf("merge_head = %q, merge-ok %v: want the head shown %s and the label", sha, ok, headA)
+	}
+	if sha, ok := stageHeadAccepted(t, s, ctx, b.ID); ok {
+		t.Errorf("the merge card recorded accepted_head %q", sha)
+	}
+	evs, err := s.Events(ctx, b.ID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(evs, func(e store.Event) bool {
+		return e.Kind == "advanced" && e.Data["to"] == "merging" && e.Data["merge_head"] == headA && e.Data["outcome"] == "merge"
+	}) {
+		t.Errorf("no advanced event into merging names the outcome merge and the head %s", headA)
+	}
+
+	// A bead's agent cannot pick it, though it answers under a maintainer's
+	// name. Last: past MarkRunning every call of this process is the pane's
+	// over the socket.
+	agentBead, err := s.CreateBead(ctx, store.NewBead{Title: "another", Depot: "web", Stage: "approved", Metadata: headTold(headA, at)}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asks := stageAsks(t, s, agentBead.ID)
+	if err := s.PutGroup(ctx, store.Group{Name: "builders", Runner: "herdr"}, "jo"); err != nil {
+		t.Fatal(err)
+	}
+	own, err := s.CreateBead(ctx, store.NewBead{Title: "own", Depot: "web", Stage: "triage"}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.Claim(ctx, own.ID, "builders", "triage", "yard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkRunning(ctx, sess.ID, paneShell(t, "ada")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddAnswer(store.WithCaller(ctx, os.Getpid()), agentBead.ID, store.Answer{Ask: asks[0].Note.Seq, Option: 1}, "ada"); err == nil ||
+		!strings.Contains(err.Error(), "of a bead's agent, whatever actor the command names") {
+		t.Fatalf("a bead's agent's pick of the merge card: %v", err)
+	}
+	if cur, err := s.GetBead(ctx, agentBead.ID); err != nil || cur.Stage != "approved" {
+		t.Fatalf("after the agent's pick the bead is %+v, %v", cur, err)
+	}
+	if sha, ok := mergeOf(agentBead.ID); sha != "" || ok {
+		t.Fatalf("the agent's pick recorded merge_head %q, merge-ok %v", sha, ok)
 	}
 }

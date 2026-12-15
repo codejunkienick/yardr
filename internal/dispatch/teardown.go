@@ -18,7 +18,9 @@ import (
 //
 // A Stop that fails leaves the session unstopped, and the next pass tries
 // again. Until it lands route does not start the bead again if the session
-// ended with its agent possibly still at work (liveUnstopped).
+// ended with its agent possibly still at work (liveUnstopped). A done session
+// whose bead left its stage is also left unstopped while its agent finishes
+// its turn (doneGrace).
 func (d *Dispatcher) teardown(ctx context.Context, groups map[string]store.Group) error {
 	ended, err := d.Store.Unstopped(ctx)
 	if err != nil {
@@ -27,6 +29,18 @@ func (d *Dispatcher) teardown(ctx context.Context, groups map[string]store.Group
 	for _, s := range ended {
 		g := groups[s.Group]
 		r := d.runnerFor(s, groups)
+		if st, ok := r.(Statuser); ok && s.State == "done" && s.EndedAt != nil &&
+			g.Config["keep"] != true {
+			if status, err := st.Status(ctx, s.Handle); err == nil && status == "working" {
+				// Not with the bead back in the stage s worked: its next session
+				// takes the same agent name, refused while this agent lives.
+				if b, err := d.Store.GetBead(ctx, s.Bead); err == nil && (b.Status == "closed" || b.Stage != s.Stage) &&
+					d.now().Before(s.EndedAt.Add(doneGrace)) {
+					d.lookAt(s.EndedAt.Add(doneGrace))
+					continue
+				}
+			}
+		}
 		id := d.lastAgentSession(ctx, r, s)
 		if r != nil && len(s.Handle) > 0 {
 			if g.Config["keep"] == true {

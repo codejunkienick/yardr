@@ -9,6 +9,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -51,10 +52,10 @@ func (g Group) CrewWait() time.Duration {
 	return defaultCrewWait
 }
 
-// ruleTakeBackAsk refuses taking ask Object.Seq back to anyone but who
-// asked it (Object.Whose), the operator, and a stage ask's addressee
-// (stageAskPassUp). It lives here, not in policy.go, which has no room:
-// its crew-first case is this file's to say.
+// ruleTakeBackAsk refuses taking ask Object.Seq back, and UseAsk's write on it,
+// to anyone but who asked it (Object.Whose), the operator, and a stage ask's
+// addressee (stageAskPassUp). It lives here, not in policy.go, which has no
+// room: its crew-first case is this file's to say.
 func ruleTakeBackAsk(ctx context.Context, tx *bolt.Tx, actor string, _ Action, obj Object) error {
 	asker := obj.Whose
 	if actor == asker {
@@ -67,7 +68,7 @@ func ruleTakeBackAsk(ctx context.Context, tx *bolt.Tx, actor string, _ Action, o
 	if err != nil || this == "" {
 		return err
 	}
-	return fmt.Errorf("only %s, who asked it, or %s may take ask %d back; this is %s", asker, operator, obj.Seq, this)
+	return fmt.Errorf("only %s, who asked it, or %s may %s; this is %s", asker, operator, cmp.Or(obj.Does, fmt.Sprintf("take ask %d back", obj.Seq)), this)
 }
 
 // stageAskPassUp reports whether actor taking the ask obj.Seq on the bead
@@ -276,7 +277,7 @@ func (s *Store) FallThroughStageAsk(ctx context.Context, id string, at time.Time
 		}
 		// The people have the card now, the first to read it, so the issue is
 		// told of a question as it is where the people were asked on entry.
-		if _, outcome, _, err := reportedEntry(w.Tx, entry); err != nil {
+		if _, outcome, _, _, err := reportedEntry(w.Tx, entry); err != nil {
 			return err
 		} else if outcome == questionOutcome {
 			if err := w.queueAskComments(row, entry, row.Stage, base); err != nil {

@@ -58,6 +58,17 @@ func (a *app) gate(c *cobra.Command, st store.API, id string, seq uint64, act, a
 	return a.weighed(c, id, seq, card.Weight, act, again)
 }
 
+// yardrHere is yardr as the operator types it for this run's yard: with
+// --home where the yard is not in the default home, so a command the crew
+// member relays to the operator's own shell reaches this yard and not the
+// default one, and bare yardr where it is, or where the run names no home.
+func (a *app) yardrHere() string {
+	if home := a.home(); home != "" {
+		return yardrAt(home)
+	}
+	return "yardr"
+}
+
 // weighed says whether to send weighed with the approval of the ask seq of
 // the bead id, whose card the yard weighed as weight: false and no error
 // for a routine card, which asks for no word; true when this command is at
@@ -72,8 +83,8 @@ func (a *app) weighed(c *cobra.Command, id string, seq uint64, weight []store.As
 	}
 	in := c.InOrStdin()
 	if !a.atTerminal(in) {
-		return false, fmt.Errorf("ask %d is %s, and a command with no terminal to type its number at cannot %s it. Approve it in footplate, or in a terminal on the yard's machine: yardr bead answer %s %d %s",
-			seq, store.WeightWords(weight), act, id, seq, again)
+		return false, fmt.Errorf("ask %d is %s, and a command with no terminal to type its number at cannot %s it. Approve it in footplate, or in a terminal on the yard's machine: %s bead answer %s %d %s",
+			seq, store.WeightWords(weight), act, a.yardrHere(), id, seq, again)
 	}
 	// The prompt goes to the command's error stream, so what the command
 	// prints stays the result alone.

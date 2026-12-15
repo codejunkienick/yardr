@@ -45,6 +45,11 @@ func TestPeerBeadNoteOfABeadWhoseFlowIsGone(t *testing.T) {
 			t.Fatalf("the note %s was refused: %s", id, got.Refused)
 		}
 	}
+	// A note reports no done, so its intake reads no branch tip: that read
+	// is a git run, for answers alone.
+	if _, _, tips := y.noteReads(y.ctx, "north", []PeerMessage{{ID: "n0", Kind: PeerBeadNote, Re: "stay-1"}}); len(tips) != 0 {
+		t.Fatalf("a note's intake read tips %v", tips)
+	}
 	note("n1")
 	got, err := y.GetBead(y.ctx, b.ID)
 	if err != nil {

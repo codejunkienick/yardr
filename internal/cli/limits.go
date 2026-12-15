@@ -319,6 +319,9 @@ window and resets_at, or the reason under limits_unknown.`,
 				return a.out(c.OutOrStdout(), map[string]any{"limits": []providerLimits{}, "sources": []sourceLimits{}, "unmapped": unmapped}, func(w io.Writer) {
 					fmt.Fprintln(w, "No source of this yard says limits: nothing is known, and nothing was asked.")
 					fmt.Fprintln(w, "A source says them by a limits key in its file (yardr source --help, docs/integrations.md).")
+					for _, u := range unasked {
+						fmt.Fprintf(w, "warning: %s is in use (%s) and no source says its limits (limits.kinds)\n", u.kind, strings.Join(u.by, ", "))
+					}
 				})
 			}
 			asked := []providerLimits{}
@@ -333,6 +336,9 @@ window and resets_at, or the reason under limits_unknown.`,
 				return a.out(c.OutOrStdout(), map[string]any{"limits": asked, "sources": own, "unmapped": unmapped}, func(w io.Writer) {
 					fmt.Fprintf(w, "Nothing was asked: no group, crew member or default_kind of this yard names a kind a source says the limits of (%s).\n", answeredKinds(as))
 					fmt.Fprintln(w, "yardr limits <kind> asks for one.")
+					for _, u := range unasked {
+						fmt.Fprintf(w, "warning: %s is in use (%s) and no source says its limits (limits.kinds)\n", u.kind, strings.Join(u.by, ", "))
+					}
 				})
 			}
 			if err := a.out(c.OutOrStdout(), map[string]any{"limits": asked, "sources": own, "unmapped": unmapped}, func(w io.Writer) {
@@ -347,8 +353,8 @@ window and resets_at, or the reason under limits_unknown.`,
 						fmt.Fprintln(w, l)
 					}
 				}
-				if len(unmapped) > 0 {
-					fmt.Fprintf(w, "not asked: %s, in use here and listed by no source (limits.kinds)\n", strings.Join(unmapped, ", "))
+				for _, u := range unasked {
+					fmt.Fprintf(w, "warning: %s is in use (%s) and no source says its limits (limits.kinds)\n", u.kind, strings.Join(u.by, ", "))
 				}
 			}); err != nil {
 				return err
@@ -722,8 +728,7 @@ func resetText(at *time.Time, now time.Time) string {
 func limitsPart(ctx context.Context, cfg *config.Config, st store.API, uses []limitUse, try bool) (optionalPart, error) {
 	yardr := yardrAt(cfg.Home)
 	part := optionalPart{Key: "limits", Title: "limits",
-		Detail: fmt.Sprintf("no source says what a harness kind's subscription still carries, so a usage limit is known only by the harness stopping on it; "+
-			"a source with a limits key says it (%s source --help, docs/integrations.md)", yardr)}
+		Detail: fmt.Sprintf("no source says what a harness kind's subscription still carries, so no route can gate on a subscription's use; %s", aiquokkaInstallAndAdd)}
 	as, err := limits.Answerers(ctx, st, cfg.Home)
 	if err != nil {
 		return part, err

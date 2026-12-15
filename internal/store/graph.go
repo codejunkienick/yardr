@@ -477,6 +477,9 @@ func (w *wtx) addDep(fromRow, toRow *beadRow, kind, at, until, actor string) err
 // putDep stores the edge d says (its kind, at, until and, for a fold's, what
 // was moved) from fromRow to toRow, and logs dep_added on toRow.
 func (w *wtx) putDep(fromRow, toRow *beadRow, d *depRow, actor string) error {
+	if err := checkDepNotPage(fromRow, toRow); err != nil {
+		return err
+	}
 	from, to := fromRow.UUID, toRow.UUID
 	// Ids are never reused: a removed edge's id stays retired.
 	d.ID, d.From, d.To, d.CreatedAt, d.CreatedBy = newEdgeID(), from, to, now(), actor
@@ -824,18 +827,14 @@ type Note struct {
 	// and for every note written elsewhere. A handoff is read back by
 	// the session that wrote it, and an ask's answer routed to it.
 	Session string `json:"session,omitempty"`
+	// Ref names the bead a note is about: publisher on a version, page on a pointer.
+	Ref string `json:"ref,omitempty"`
 }
 
-// paneAuthor is the actor a write by actor is recorded as: the session's
-// actor when the call comes from a bead session's pane, the crew
-// member's name when it comes from a crew pane, whatever actor says
-// (--actor, $YARDR_ACTOR). The pane is told by the store's own records
-// (paneSession, paneCrew), as a move is checked (see Expect): an agent
-// cannot write, move, ask or answer as the operator or the yardmaster by
-// naming them. A call from no pane (a person's terminal), and one from a
-// pane whose actor the store cannot tell, keeps the actor as given. Every
-// write that records who did it resolves its actor through here, once,
-// before any other use of it.
+// paneAuthor keeps a caller in a known pane from writing as the operator
+// by recording the session's actor or crew member instead of a given name.
+// When the store cannot identify a pane's author, it keeps the given name.
+// A write resolves its author here before it uses the name.
 func paneAuthor(tx *bolt.Tx, pid int, actor string) (string, error) {
 	author, _, err := paneAuthorSession(tx, pid, actor)
 	return author, err
@@ -1167,6 +1166,9 @@ func (w *wtx) addNotedNotify(row *beadRow, kind, text, actor, notify string, fil
 // addNotedNotifySession is addNotedNotify tagging the note with the crew
 // session that wrote it (addNoteSession).
 func (w *wtx) addNotedNotifySession(row *beadRow, kind, text, actor, notify string, files []BlobRef, session string) (*Note, error) {
+	if err := w.checkPageNote(row, kind, files); err != nil {
+		return nil, err
+	}
 	if kind != NoteNote {
 		notify = ""
 	}
@@ -1177,7 +1179,7 @@ func (w *wtx) addNotedNotifySession(row *beadRow, kind, text, actor, notify stri
 	if err != nil {
 		return nil, err
 	}
-	n := Note{Bead: row.UUID, Kind: kind, Author: actor, Text: text, At: now(), Seq: seq, Via: w.viaOf(actor), Notify: notify, Files: files, Session: session}
+	n := Note{Bead: row.UUID, Kind: kind, Author: actor, Text: text, At: now(), Seq: seq, Via: w.viaOf(actor), Notify: notify, Files: files, Session: session, Ref: w.noteRef}
 	if err := put(w.Tx, bNotes, join(row.UUID, seqKey(seq)), n); err != nil {
 		return nil, err
 	}
@@ -1201,6 +1203,9 @@ func (w *wtx) addNotedNotifySession(row *beadRow, kind, text, actor, notify stri
 	}
 	// The asker's note may bring a put-aside ask back: told as new.
 	if err := w.queueAsideReturns(row, n); err != nil {
+		return nil, err
+	}
+	if err := w.pageCommentPointer(row, n); err != nil {
 		return nil, err
 	}
 	out := n
@@ -1230,82 +1235,4 @@ func (s *Store) Notes(ctx context.Context, ref string) ([]Note, error) {
 		})
 	})
 	return out, err
-}
-
-// SnapBead, SnapDep and SnapLink are the full records the BDP server serves,
-// with the actor of their latest version for attribution. Edges and links
-// name beads by handle, like everything else the store returns.
-type SnapBead struct {
-	Bead
-	LastActor *string `json:"last_actor"`
-	Notes     int     `json:"notes"`
-}
-
-type SnapDep struct {
-	ID        string    `json:"id"`
-	From      string    `json:"from"`
-	To        string    `json:"to"`
-	Kind      string    `json:"kind"`
-	Revision  string    `json:"revision"`
-	CreatedAt time.Time `json:"created_at"`
-	CreatedBy *string   `json:"created_by"`
-	LastActor *string   `json:"last_actor"`
-	At        string    `json:"at,omitempty"`
-	Until     string    `json:"until,omitempty"`
-}
-
-// SnapLink is a bead's link to an outside issue (see Link).
-type SnapLink struct {
-	ID        string    `json:"id"`
-	Bead      string    `json:"bead"`
-	Kind      string    `json:"kind"`
-	Source    string    `json:"source"`
-	URL       string    `json:"url"`
-	Thread    string    `json:"thread,omitempty"`
-	Revision  string    `json:"revision"`
-	CreatedAt time.Time `json:"created_at"`
-	CreatedBy *string   `json:"created_by"`
-	LastActor *string   `json:"last_actor"`
-}
-
-type Snapshot struct {
-	Beads []SnapBead
-	Deps  []SnapDep
-	Links []SnapLink
-}
-
-// Snapshot reads every bead, edge and link in one read transaction: a
-// single consistent state of the yard.
-func (s *Store) Snapshot(ctx context.Context) (*Snapshot, error) {
-	snap := &Snapshot{Beads: []SnapBead{}, Deps: []SnapDep{}, Links: []SnapLink{}}
-	err := s.read(func(tx *bolt.Tx) error {
-		if err := each(tx, bBeads, "", func(_ []byte, r *beadRow) error {
-			snap.Beads = append(snap.Beads, SnapBead{Bead: r.Bead, LastActor: ptr(r.LastActor), Notes: r.Notes})
-			return nil
-		}); err != nil {
-			return err
-		}
-		h := handlesIn(tx)
-		if err := each(tx, bDeps, "", func(_ []byte, d *depRow) error {
-			snap.Deps = append(snap.Deps, SnapDep{ID: d.ID, From: h.of(d.From), To: h.of(d.To), Kind: d.Kind,
-				Revision: d.Revision, CreatedAt: d.CreatedAt, CreatedBy: ptr(d.CreatedBy), LastActor: ptr(d.LastActor), At: d.At, Until: d.Until})
-			return nil
-		}); err != nil {
-			return err
-		}
-		return each(tx, bLinks, "", func(_ []byte, l *linkRow) error {
-			snap.Links = append(snap.Links, SnapLink{ID: l.ID, Bead: h.of(l.Bead), Kind: l.Kind, Source: l.Source,
-				URL: l.URL, Thread: l.Thread, Revision: l.Revision, CreatedAt: l.CreatedAt,
-				CreatedBy: ptr(l.CreatedBy), LastActor: ptr(l.LastActor)})
-			return nil
-		})
-	})
-	return snap, err
-}
-
-func ptr(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
 }

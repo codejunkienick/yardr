@@ -182,6 +182,26 @@ needs:
 The need is met only while the yard declares the source. Otherwise doctor and
 the need report print `yardr connector apply <name>`.
 
+A connector's declaration can also name a program its commands run, under its
+own `needs`:
+
+```yaml
+needs:
+  - { program: jq }
+```
+
+Where the machine lacks the program, `yardr doctor`, the connector's setup card
+and `yardr connector install <connector>` name it before a call fails. The
+`install` of a need is optional. With one (`install: [install-jq]`, a file
+beside the declaration), `yardr connector install` runs it. Without one, as
+above, the yard installs nothing: it names the program, and the operator
+installs it with the machine's package manager. A program that an install leaves
+where the server's PATH does not reach names that place in `any`
+(`any: [~/.local/bin/gws]`, as the Google connectors name where their install
+puts gws), and the yard finds it there. `env`, which names another path to the
+program, `any`, and how an install runs are in
+[pack-api.md](pack-api.md#what-a-sources-command-gets).
+
 ## The shipped connectors
 
 | connector | service |
@@ -190,16 +210,18 @@ the need report print `yardr connector apply <name>`.
 | `github` | GitHub webhooks, threads, pull requests and CI |
 | `google-mail` | Gmail reads and draft writes |
 | `google-drive` | Drive listing, reading and document creation |
+| `google-drive-shared` | Shared Drives listed, their files listed, read and downloaded |
 | `google-docs` | Document and slide reads and edits |
 | `google-calendar` | Calendar listing and event edits |
 | `google-sheets` | Spreadsheet tab and value reads, row appends and range writes |
+| `google-chat` | A Google Chat app's mentions and direct messages, with their uploaded files, answered in their threads |
 | `telegram` | Telegram notifications and operator chat |
 | `pushover` | Pushover notifications |
 | `slack` | Slack mentions and direct messages |
 | `posthog` | PostHog reads and error issue hearing |
 | `webhook` | an arbitrary webhook sender or receiver |
 | `routine` | a person's routine service |
-| `cloudflare` | Cloudflare accounts, Workers and Email Routing |
+| `cloudflare` | Cloudflare accounts, DNS, tunnels, cache rules, Workers and Email Routing |
 
 The Google connectors are separate so each one applies and checks on its own
 card. A connector may also be a notification source, with `notify: true` in

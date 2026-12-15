@@ -216,7 +216,8 @@ Each cross-concept verb is owned by exactly one interface:
   `KeyUser`, `KeyUserCredential` (a user's credentials for a source);
   `MoveSourceRecords` (a source's rename).
 - Users: `CheckFor` (`--for` names a user); `SetUser` (notify names a
-  source); `Teammates`, `UninviteTeammate` (the mapping joined to users);
+  source); `Teammates`, `UninviteTeammate`, `InviteTeammate` (the mapping
+  joined to users);
   the `DevicePair` methods (a user's device enrolment).
 - Mail: `Conversation`; `UserInbox`, `AckUserInbox`, `UserNotifications`,
   `AckUserNotifications`; `Pushes`, `DropPushes`, `PushTried` (the
@@ -244,16 +245,17 @@ Each cross-concept verb is owned by exactly one interface:
 
 ## Layers
 
-40 packages under `internal/`, each in one layer (39 at eb0423ab7 before
-`cards`; 38 at f75abf88; `shared` and `udiff` folded into `store` since,
-`pprof` moved out of `server`, `mcp`, `previewtest` and `blobpart` added,
-`flowdraw` removed, `runner/herdr` split out of `runner`):
+41 packages under `internal/`, each in one layer (40 at 0df71115a before
+`jwtkeys`; 39 at eb0423ab7 before `cards`; 38 at f75abf88; `shared` and
+`udiff` folded into `store` since, `pprof` moved out of `server`, `mcp`,
+`previewtest` and `blobpart` added, `flowdraw` removed, `runner/herdr` split
+out of `runner`):
 
-- leaves, importing no internal package (7): `pairing`, `peer`, `pprof`, `previewtest`, `rpc/clientgen`, `scripttest`, `version`.
+- leaves, importing no internal package (8): `jwtkeys`, `pairing`, `peer`, `pprof`, `previewtest`, `rpc/clientgen`, `scripttest`, `version`.
 - store (1): `store`. Measured: 220 non-test Go files, a 310-method `store.API`, 2 internal imports — the peer and source exceptions under the rules. Shared types the leaf splits move stay in store itself: there is no separate types package.
 - services (27): `agents`, `bdp`, `blobpart`, `cards`, `chat`, `config`, `depotfile`, `diskkeep`, `edgelink`, `eta`, `hooks`, `limits`, `mcp`, `notify`, `otel`, `pack`, `preview`, `rpc`, `rpc/gen`, `source`, `standin`, `storetest`, `telemetry`, `testload`, `web`, `yardkey`, `yards`. (`storetest` and `testload` are test-only helpers; `rpc/gen` is a generator.)
 - `dispatch`, `runner`, `runner/herdr`, `server` (4): the control loop and the process owners.
-- cli (1): `cli`. Measured: imports 29 of the 40 internal packages.
+- cli (1): `cli`. Measured: imports 29 of the 41 internal packages.
 - main: the root package, the binary; the only importer of `cli`.
 
 ## Import rules
@@ -283,24 +285,39 @@ holds core code has a ceiling in non-test Go lines, counted over the whole
 package. Its lines are every non-test `.go` file in its directory, not its
 subdirectories, with each line counted as `wc -l` counts it. The table has a
 row for each package under `internal/` where What is core puts some lines on
-the core side. Its measured cell says how many lines the package held, and
-at which commit, when the ceiling was set. A raise's cell names the main
-commit the raising bead's branch rests on, with the package's lines there,
-and then the lines the bead added and its id, as
-`<lines> lines at <base commit>, +<added> by <bead id>`: the assembly
-squashes the branch, so none of its commits is on main after the landing. A
-lowering's cell keeps its form, `<lines> lines at <main commit>`.
+the core side. A package's ceiling is its row's ceiling cell and the sum of
+its raise lines. The measured cell says how many lines the package held, and
+at which commit, when the ceiling cell was set, and lists the raises that were
+written into the row before a raise had a file of its own.
 
 | package | ceiling | measured |
 |---|---:|---|
-| `internal/store` | 104,526 | 102,432 lines at f43d08d4c, +66 by yardr-b700 (mckean, ask 33704), +200 by yardr-55a8 (mckean, ask 33727, for the Providers chain), +16 by yardr-b7fj (mckean, ask 33925: a harness key asked with no crew member, scoped to Providers); 102,712 lines at 86cc67d19, +284 by yardr-v9h2 (mckean, ask 33925, "Raise by 300": provider off and on, and harness logout); 102,998 lines at 30f4de5fa, +22 by yardr-449y (mckean, ask 34044, "Raise by 150": for yardr-449y, yardr-k49v and yardr-gfrx); 103,020 lines at 0302d1013, +208 by yardr-k49v (mckean, ask 34143, "Raise by 105": PutPrompt, leaving 25 for yardr-gfrx); 103,228 lines at 745935a06, +25 by yardr-gfrx (the 25 that ask left, no raise: the on line of a mail); 103,253 lines at 148bca4b3, +91 by yardr-1nxf (mckean, ask 34203, "Raise by 150": the Agents view saves at once, shared with yardr-68tv; ask 34233, "Raise by 30 more": PutGroupSettings ran 16 over its 75, leaving 89 for yardr-68tv); 103,429 lines at de3ce2191, +15 by yardr-nzse (mckean, ask 34367, "Raise by 30": the operator's device turns a provider off or on and removes its sign-in at once, shared with yardr-kcpr); 103,459 lines at 9ba095cf1, +34 by yardr-nav2 (mckean, ask 34500, "Raise by 50": the card of a question entry names the stage that asked and offers the answer first); 103,512 lines at ee90bdaac, +405 by yardr-5jw0 (yardmaster, ask 34815, "Raise by 250" from the week's allowance: an agent's hosted-Google call on a call card; mckean, ask 35102, "Raise by 155" more); 103,915 lines at e55909892, +39 by yardr-9dfs (yardmaster, "Raise by 40" from the week's allowance to Mon 7 Dec: the setup card's choice of sign-in); 103,955 lines at 41366a166, +4 by yardr-e6ee (yardmaster, mail 294293, granted +10 from the week's allowance: quote failed entries; ceiling raised by 1); 103,957 lines at c632aa490, +29 by yardr-2s2s (yardmaster, ask 34815, granted up to +30 from the week's allowance to Mon 14 Dec: the defaults of an ask dropped when its bead closes; ceiling raised by 27); 103,986 lines at d5b6fd8e6, +32 by yardr-pdg3 (yardmaster, ask 34815, granted up to +40 from the week's allowance to Mon 14 Dec: the clients told by a noted event when the yard drops an ask's default; ceiling raised by 32); 104,018 lines at 6dab73a3d, +6 by yardr-pfmy (yardmaster, ask 34815, granted +8 from the week's allowance: the bead's type and train on a Flows row; ceiling raised by 6); 104,024 lines at 18710cd3f, +38 by yardr-f4f2 (yardmaster, ask 34815, granted +40 from the week's allowance: the last answer of each source, and a check logged as a source_call; ceiling raised by 38); 104,062 lines at a9d6e8ddf, +29 by yardr-9c9f (yardmaster, ask 34815, granted +30 from the week's allowance: a crew member's pane refused the pull-request records a bead's agent is refused; ceiling raised by 29); 104,091 lines at da03d6af6, +43 by yardr-gbq5 (yardmaster, ask 34815, granted +45 from the week's allowance: the list of the delegated records; ceiling raised by 43); 104,134 lines at b1db2721d, +340 by yardr-tcvw (yardmaster, ask 34815, granted +185 and then +175 more from the week's allowance: follow-on run asks on one card; ceiling raised by 340, by 5 more in its security review: a card that lost a follow-on is approved no more, and by 5 more after it: a device pairing is no follow-on; 350 of the 360 granted); 104,484 lines at f18a9fdaf, +42 by yardr-7fe1 (yardmaster, ask 34815, granted +45 from the week's allowance: the steps off, mail and timed of the delegation switch; ceiling raised by 42) |
-| `internal/dispatch` | 20,189 | 18,381 lines at 606fd3bf5; 20,180 lines at a84243a7a, +8 by yardr-ydek (yardmaster, mail 311201, granted +10 from the week's allowance, ask 34815: a single ask's push to the operator carries its card's address) |
-| `internal/rpc` | 8,100 | 7,526 lines at f43d08d4c, raised by 450 for the Providers chain by yardr-55a8 (mckean, ask 33727), of which +182 is this bead's; 7,993 lines at 86cc67d19, +100 by yardr-v9h2 (mckean, ask 33989, for four Providers beads); 8,095 lines at 5bccc8972, +5 by yardr-shby (yardmaster, ask 34815, granted up to +5 from the week's allowance: an ActCard approve is held to the approval's transport rule; ceiling raised by 5) |
+| `internal/store` | 105,727 | 102,432 lines at f43d08d4c, +66 by yardr-b700 (mckean, ask 33704), +200 by yardr-55a8 (mckean, ask 33727, for the Providers chain), +16 by yardr-b7fj (mckean, ask 33925: a harness key asked with no crew member, scoped to Providers); 102,712 lines at 86cc67d19, +284 by yardr-v9h2 (mckean, ask 33925, "Raise by 300": provider off and on, and harness logout); 102,998 lines at 30f4de5fa, +22 by yardr-449y (mckean, ask 34044, "Raise by 150": for yardr-449y, yardr-k49v and yardr-gfrx); 103,020 lines at 0302d1013, +208 by yardr-k49v (mckean, ask 34143, "Raise by 105": PutPrompt, leaving 25 for yardr-gfrx); 103,228 lines at 745935a06, +25 by yardr-gfrx (the 25 that ask left, no raise: the on line of a mail); 103,253 lines at 148bca4b3, +91 by yardr-1nxf (mckean, ask 34203, "Raise by 150": the Agents view saves at once, shared with yardr-68tv; ask 34233, "Raise by 30 more": PutGroupSettings ran 16 over its 75, leaving 89 for yardr-68tv); 103,429 lines at de3ce2191, +15 by yardr-nzse (mckean, ask 34367, "Raise by 30": the operator's device turns a provider off or on and removes its sign-in at once, shared with yardr-kcpr); 103,459 lines at 9ba095cf1, +34 by yardr-nav2 (mckean, ask 34500, "Raise by 50": the card of a question entry names the stage that asked and offers the answer first); 103,512 lines at ee90bdaac, +405 by yardr-5jw0 (yardmaster, ask 34815, "Raise by 250" from the week's allowance: an agent's hosted-Google call on a call card; mckean, ask 35102, "Raise by 155" more); 103,915 lines at e55909892, +39 by yardr-9dfs (yardmaster, "Raise by 40" from the week's allowance to Mon 7 Dec: the setup card's choice of sign-in); 103,955 lines at 41366a166, +4 by yardr-e6ee (yardmaster, mail 294293, granted +10 from the week's allowance: quote failed entries; ceiling raised by 1); 103,957 lines at c632aa490, +29 by yardr-2s2s (yardmaster, ask 34815, granted up to +30 from the week's allowance to Mon 14 Dec: the defaults of an ask dropped when its bead closes; ceiling raised by 27); 103,986 lines at d5b6fd8e6, +32 by yardr-pdg3 (yardmaster, ask 34815, granted up to +40 from the week's allowance to Mon 14 Dec: the clients told by a noted event when the yard drops an ask's default; ceiling raised by 32); 104,018 lines at 6dab73a3d, +6 by yardr-pfmy (yardmaster, ask 34815, granted +8 from the week's allowance: the bead's type and train on a Flows row; ceiling raised by 6); 104,024 lines at 18710cd3f, +38 by yardr-f4f2 (yardmaster, ask 34815, granted +40 from the week's allowance: the last answer of each source, and a check logged as a source_call; ceiling raised by 38); 104,062 lines at a9d6e8ddf, +29 by yardr-9c9f (yardmaster, ask 34815, granted +30 from the week's allowance: a crew member's pane refused the pull-request records a bead's agent is refused; ceiling raised by 29); 104,091 lines at da03d6af6, +43 by yardr-gbq5 (yardmaster, ask 34815, granted +45 from the week's allowance: the list of the delegated records; ceiling raised by 43); 104,134 lines at b1db2721d, +340 by yardr-tcvw (yardmaster, ask 34815, granted +185 and then +175 more from the week's allowance: follow-on run asks on one card; ceiling raised by 340, by 5 more in its security review: a card that lost a follow-on is approved no more, and by 5 more after it: a device pairing is no follow-on; 350 of the 360 granted); 104,484 lines at f18a9fdaf, +42 by yardr-7fe1 (yardmaster, ask 34815, granted +45 from the week's allowance: the steps off, mail and timed of the delegation switch; ceiling raised by 42); 104,526 lines at 94fde8bd5, +6 by pull request 70 (merged on GitHub; yardmaster, ask 34815, granted up to +6 from the week's allowance, by yardr-r6a0: the parent message ID on a reply hook line; ceiling raised by 6); 104,532 lines at 5826c4dd3, +18 by yardr-zha5 (yardmaster, ask 34815, granted up to +20 from the week's allowance: the two settings of an ask's default proposed on a settings set card; ceiling raised by 18); 104,550 lines at 0df7b6dfb, +49 by yardr-p22z (yardmaster, ask 34815, granted up to +50 from the week's allowance: the card of a failed outcome names the stage that failed and offers the way back first, and each option of a card of moves says what its stage is for; ceiling raised by 49); 104,599 lines at 17115d8ad, +90 by yardr-xnrs (yardmaster, ask 34815, granted up to +90 from the week's allowance: an invite filed from a device, and a person's own pairing card filed for the web; ceiling raised by 90); 104,689 lines at 9aab7d9fa, +34 by yardr-4eb9 (yardmaster, note 38850, granted up to +35 from the week's allowance: where each teammate stands at the edge, invited, accepted, paired or unknown, in Teammates; ceiling raised by 34); 104,723 lines at 686dcf0d0, +2 by yardr-7j0e (yardmaster, note 38827, granted +2 from the week's allowance: a call that names run answers with a file, made by source.RunFile from fetchFileCall; ceiling raised by 2); 104,725 lines at 1d3bfdaf9, +28 by yardr-mwp8 (yardmaster, note 38828, granted up to +35 from the week's allowance: a run card for depot add of a dir depot; ceiling raised by 28); 104,753 lines at f7e054de0, +6 by yardr-nd05 (yardmaster, note 38829, granted up to +6 from the week's allowance: a need a connector declares with no install is named as missing on the setup card and left off the install card; ceiling raised by 6); 104,759 lines at c082c8952, +30 by yardr-gkc9 (yardmaster, note 38918, granted up to +30 from the week's allowance to Mon 14 Dec: a stage card's accepting pick records merge_head and adds merge-ok, for the contributors line's approved card; ceiling raised by 30); 104,789 lines at cc8901a27, +18 by yardr-hwzp (yardmaster, ask 34815, granted up to +20 from the week's allowance: Teammate.Says and teammateSays word each teammate's state once at the yard; ceiling raised by 18); 104,807 lines at ae4387997, +3 by yardr-pm8e (yardmaster, ask 34815, granted +3 from the week's allowance: fileExt asks source.ContainerExt for Office Open XML and OpenDocument zip containers; ceiling raised by 3); 104,810 lines at e3e67e751, +70 by yardr-kt6q (yardmaster, note 39481, granted up to +70 from the week's allowance: a shell line on the general card when shell_cards is on; ceiling raised by 70); 104,880 lines at a65bc0ce2, +30 by yardr-y8jj (yardmaster, note 39496, granted up to +30 from the week's allowance: SetSwitch, an operator's device turning shell_cards on and off; ceiling raised by 30); 104,910 lines at 21ad8dcf, +40 by pull request (multi-word cmd on run asks, issue #78): asked of the maintainers in the pull request, not yet granted; 104,950 lines at 1795aa063, +396 by yardr-trre (mckean, mail 339822, granted over the week's allowance: kept pages with versions, PublishPage, SharePage, ErasePage, comment pointers and erasure tombstones; ceiling raised by 396; +5 by yardr-trre review: generic creation fixes the page stage and UpdateBead keeps page type fixed so page rules cannot be bypassed; ceiling raised by 5); 105,351 lines at 1d12c7d2d, +300 by yardr-bv0w (mckean, mail 339822, granted over the week's allowance: kept-page boundary leg checks, event/pointer filtering, KeptPageBlob/KeptPageNoteFileBlob, SandboxBlob/SandboxNoteFileBlob, Pages list and BeadView page_from/ref; ceiling raised by 300); 105,651 lines at f6b8bea04, +40 by yardr-chff (yardmaster, reply to mail 341372, repairing yardr-trre: schema 38 migration migrateKeptPage rewrites published pages from type page to kept-page; ceiling raised by 40); 105,681 lines at 0028a1a43, +20 by yardr-3mxc (yardmaster, note 40257, granted up to +10 from the week's allowance to Mon 14 Dec: the cause of a quota_wait and the one more told of a machine wait that lasts; ceiling raised by 10); 105,689 lines at 92d0ddb97, +36 by yardr-zrtf (yardmaster, note 40493, granted up to +60 from the week's allowance: recall ranks the entries that answer a query and leaves out those that only hold common words; ceiling raised by 24); 105,725 lines at 1961e5858, +2 by yardr-jgbc (yardmaster, note 40553, granted up to +10 from the week's allowance: hookSays words a hook of scheme jwt; ceiling raised by 2) |
+| `internal/dispatch` | 20,251 | 18,381 lines at 606fd3bf5; 20,180 lines at a84243a7a, +8 by yardr-ydek (yardmaster, mail 311201, granted +10 from the week's allowance, ask 34815: a single ask's push to the operator carries its card's address); 20,182 lines at 0028a1a43, +64 by yardr-3mxc (yardmaster, note 40257, granted up to +57 from the week's allowance to Mon 14 Dec: the cause of a quota_wait and the one more told of a machine wait that lasts; ceiling raised by 57); 20,246 lines at 1961e5858, +5 by yardr-8vpd (yardmaster, note 40667, granted up to +10 from the week's allowance of 14 Dec: a limits reading is told again only when a reset moves by more than 10 seconds; ceiling raised by 5) |
+| `internal/rpc` | 8,305 | 7,526 lines at f43d08d4c, raised by 450 for the Providers chain by yardr-55a8 (mckean, ask 33727), of which +182 is this bead's; 7,993 lines at 86cc67d19, +100 by yardr-v9h2 (mckean, ask 33989, for four Providers beads); 8,095 lines at 5bccc8972, +5 by yardr-shby (yardmaster, ask 34815, granted up to +5 from the week's allowance: an ActCard approve is held to the approval's transport rule; ceiling raised by 5); 8,100 lines at 94fde8bd5, +5 by yardr-0kbg (yardmaster, ask 34815, granted up to +5 from the week's allowance: a pick that runs commands is refused in its own words; ceiling raised by 5); 8,105 lines at 6de4d55f4, +12 by yardr-xnrs (yardmaster, ask 34815, granted up to +6 and then +6 more, note 38701, from the week's allowance: InviteTeammate on the listener and DevicePairAskOwn on the socket; ceiling raised by 12); 8,117 lines at b354d0b5c, +5 by yardr-16wb (yardmaster, granted up to +6 from the week's allowance: export MemberAsk and WithoutRunWords for internal/web; ceiling raised by 5); 8,122 lines at a65bc0ce2, +11 by yardr-y8jj (yardmaster, note 39496, granted up to +12 from the week's allowance: SetSwitch on the socket and the listener; ceiling raised by 11); 8,133 lines at 1795aa063, +12 by yardr-trre (mckean, mail 339822, granted over the week's allowance: PublishPage, SharePage and ErasePage on the socket; ceiling raised by 12); 8,145 lines at 1d12c7d2d, +135 by yardr-bv0w (mckean, mail 339822, granted over the week's allowance: Pages public call, device bead/blob/event page boundary and edge gating, and splitting device blob serving out of user.go; ceiling raised by 135); 8,280 lines at the security review of yardr-bv0w, +11 (the device AddNote answers a page the user holds no leg to as a missing bead; the yardmaster's grant above covers the bead's boundary gating; ceiling raised by 11); 8,305 lines at yardr-bv0w review, +14: the edge checks the operator leg before serving a staged page blob; ceiling raised by 14) |
 | `internal/server` | 5,910 | 5,410 lines at 606fd3bf5 |
 | `internal/runner` | 2,282 | 2,092 lines at 51cd88cd5, +190 by yardr-1j10 |
 | `internal/hooks` | 4,264 | 3,764 lines at 606fd3bf5 |
 | `internal/yards` | 1,749 | 1,249 lines at 606fd3bf5 |
 | `internal/notify` | 889 | 389 lines at 606fd3bf5 |
+
+A raise is a file of its own, `docs/contracts/raises/<bead id>.md`, so that
+two beads that raise ceilings, whichever packages, never edit the same lines.
+A raise never touches the table. Each line of the file is a package as the
+table writes it, the lines added, and the grant, which says who allowed them
+and where:
+
+```
+`internal/store` +40: yardmaster, mail 1234
+`internal/dispatch` +10: yardmaster, mail 1234
+```
+
+A bead that raises two packages writes two lines in its one file. A raise is a
+delta, the lines granted, and is never "set to the package's size": a ceiling
+set to what a package holds leaves no room for the bead that lands beside
+this one. A lowering is a line with `-<n>`, or a bead that writes the
+package's count in the row's ceiling cell, with `<lines> lines at <main
+commit>` in its measured cell, and deletes the raise files it absorbs.
 
 A ceiling is a budget for the whole package, core and how-and-what alike,
 and not a ceiling of the core lines in it, so it falls as how-and-what moves
@@ -311,23 +328,31 @@ ceiling is lowered to the package's count by a bead of its own after a move
 has landed. A raise comes out of an allowance. The core's packages together
 get 1,000 lines of room a week, counted from Monday. The yardmaster grants a
 raise from the allowance when shaping the bead that needs one. The bead's
-body names the package and the lines granted. The bead's commit raises the
-row and names the grant in the row's note, as a row names an ask. When the
-week's allowance is spent, a bead that grows a core package waits for the
-next week, or says why on a card to the operator. A raise beyond what the
-body grants is refused. The bead stops and asks.
+body names the package and the lines granted. The bead's commit adds its raise
+file, each line naming the grant. When the week's allowance is spent, a bead
+that grows a core package waits for the next week, or says why on a card to
+the operator. A raise beyond what the body grants is refused. The bead stops
+and asks.
 
 `TestCorePackagesKeepUnderTheirCeilings` fails when a package holds more
 lines than its ceiling, and says the package, its count and its ceiling. It
-fails when a row names a directory where no package stands, and when this
-page names a package as core and the table has no row for it. The page names
-a package as core by a file's path in the list of what is core, and by the
-owning package of a type in Core types. A package under its ceiling by any
-amount passes, and the test never raises, lowers or rewrites a ceiling. The
-gate's plain run also holds a branch to the ceilings of its landing base's
-page when main changed that page after the branch point: it runs this test
-once more with main's copy in `YARDR_CEILINGS_PAGE`, and the test refuses a
-package over a ceiling of that copy and judges nothing else of it.
+fails when a row names a directory where no package stands, when this page
+names a package as core and the table has no row for it, and when a raise line
+cannot be read, names a package with no row, raises by nothing or lowers a
+ceiling to nothing. The page names a package as core by a file's path in the
+list of what is core, and by the owning package of a type in Core types. A
+package under its ceiling by any amount passes, and the test never raises,
+lowers or rewrites a ceiling.
+
+A branch may fit at its branch point and not once it is rebased onto main, so
+the gate's plain run holds it to what it will meet there too. When main, since
+the branch point, changed this page, a raise file or a non-test `.go` file of
+a package in the table, it runs this test once more with main's page and raise
+files, the branch point's, and the lines main added to each package
+since, in `YARDR_CEILINGS_BASE`. A package is refused when its lines here and
+those main added together are over main's ceiling with what the branch itself
+raised or lowered it by, so a branch's own raise file counts. The test judges
+nothing else of main's copy.
 
 ## Names the core may not name
 

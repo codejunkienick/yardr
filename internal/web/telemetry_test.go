@@ -245,6 +245,7 @@ func TestTelemetryPage(t *testing.T) {
 	if err := jwtStore.SetSetting(context.Background(), store.HostedSetting, "true", "jo"); err != nil {
 		t.Fatal(err)
 	}
+	setJWTUsers(t, jwtStore, map[string]string{"jo@example.net": "jo", "sam@example.net": "sam"})
 	jwtHome := filepath.Join(t.TempDir(), ".depot")
 	jwtServer, err := web.NewServer(jwtStore, jwtHome, nil)
 	if err != nil {
@@ -252,7 +253,7 @@ func TestTelemetryPage(t *testing.T) {
 	}
 	edgeHost := "my.yardr.dev"
 	jwtServer.AllowHosts(edgeHost)
-	if err := jwtServer.UseJWT(context.Background(), web.JWTConfig{
+	if err := jwtServer.UseJWT(t.Context(), web.JWTConfig{
 		Issuer: jwtTestIssuer, Audience: jwtTestAudience, JWKSURL: jwks.ts.URL,
 		Users: map[string]string{"jo@example.net": "jo", "sam@example.net": "sam"},
 	}); err != nil {

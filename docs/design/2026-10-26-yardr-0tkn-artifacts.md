@@ -1,5 +1,7 @@
 # The yard hosts its own artifacts: pages and files agents make for people
 
+The thing this design calls an artifact is called a page (mckean, 11 Dec 2026); a file that is not a page stays a file.
+
 Design yardr-0tkn, proposed 2026-10-26. A proposal as it was decided on, not a
 description of what the code does today; the decision is on the bead.
 

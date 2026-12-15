@@ -18,7 +18,8 @@ var hookNow = time.Now
 // gap.
 type hookRow struct {
 	store.Hook
-	Quiet *hookQuietJSON `json:"quiet,omitempty"`
+	Verify string         `json:"verify,omitempty"`
+	Quiet  *hookQuietJSON `json:"quiet,omitempty"`
 }
 
 // hookQuietJSON is a quiet hook's silence and usual gap, in words (span).

@@ -1,7 +1,12 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,10 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"yardr.dev/yardr/internal/agents"
 	"yardr.dev/yardr/internal/config"
+	"yardr.dev/yardr/internal/server"
 	"yardr.dev/yardr/internal/standin"
 	"yardr.dev/yardr/internal/store"
 	"yardr.dev/yardr/internal/storetest"
+	"yardr.dev/yardr/internal/testload"
+	"yardr.dev/yardr/internal/yardkey"
 )
 
 func TestPreviewProposeListStopForget(t *testing.T) {
@@ -287,5 +296,78 @@ func TestPreviewWatchStartsAndListsAWatch(t *testing.T) {
 	}
 	if _, err := run(t, a.previewCmd(), "stop", name); err == nil {
 		t.Fatal("lee stopped ada's watch")
+	}
+}
+
+// The server `yardr server run` runs answers a kept page over its preview link
+// with the web view's handler, which the CLI gives it (keptPages) because
+// internal/server cannot import internal/web.
+func TestServerAnswersAKeptPageOverThePreviewLink(t *testing.T) {
+	t.Parallel()
+	edge, err := standin.NewEdge()
+	if err != nil {
+		t.Fatal(err)
+	}
+	edgeServer := httptest.NewServer(edge)
+	t.Cleanup(edgeServer.Close)
+	cfg := config.At(newHomeDir(t))
+	ctx := context.Background()
+	if err := os.MkdirAll(cfg.Home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The yard is written to the store before the server owns it.
+	local, err := store.Open(cfg.DBPath(), agents.Catalogue())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := yardkey.Ensure(cfg.PeerKey()); err != nil {
+		t.Fatal(err)
+	}
+	page := []byte("<!DOCTYPE html><p>kept</p>")
+	ref, err := local.PutBlob(ctx, page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := local.PublishPage(ctx, store.NewPage{Title: "kept", Files: []store.BlobFile{{Hash: ref.Hash, Name: "p.html"}}}, "jo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected := store.Edge{URL: edgeServer.URL, Key: edge.PublicKey(), Handle: "jo"}
+	if err := local.SetSetting(ctx, store.EdgeSetting, connected.String(), "jo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := local.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	served, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Run(served, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), keptPages())
+	}()
+	t.Cleanup(func() {
+		stop()
+		select {
+		case <-done:
+		case <-time.After(testload.Scale(10 * time.Second)):
+			t.Error("the server did not stop")
+		}
+	})
+	var link *standin.EdgeLink
+	for deadline := time.After(testload.Scale(10 * time.Second)); link == nil; {
+		select {
+		case l := <-edge.Links():
+			if l.Header.Get("Yardr-Link-Role") == "preview" {
+				link = l
+			}
+		case <-deadline:
+			t.Fatal("the server's preview link never came up at the edge")
+		}
+	}
+	call, cancel := context.WithTimeout(ctx, testload.Scale(10*time.Second))
+	defer cancel()
+	a, err := link.Deliver(call, link.Frame(http.MethodGet, "/preview/"+store.WatchApp(pub.Bead.ID)+"/", nil, nil, false))
+	if err != nil || a.Status != http.StatusOK || !bytes.Equal(a.Body, page) || a.Header.Get("X-Robots-Tag") != "noindex" {
+		t.Fatalf("the page over the preview link = %d %q %v, %v", a.Status, a.Body, a.Header, err)
 	}
 }

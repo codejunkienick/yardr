@@ -67,7 +67,7 @@ func (e Entry) HourLabel() string {
 // journal entries and handoffs are its own notes to itself, and there are
 // many: they are left out. So are a crew member's turns beginning and ending
 // (crew_status, but for one that stops at a prompt or leaves it), its
-// session sitting down at a login screen or leaving it (crew_login: the
+// harness found not logged in or logged in again (crew_login: the
 // nudge_held that tells whoever must log it in is news), and receipts for
 // mail or the inbox.
 // Of a timer only its firing is news: not that it was set, dropped or
@@ -208,17 +208,21 @@ type reader struct {
 	askWhole bool
 	// asks are the asks among a bead's notes read as words (readAsks), once
 	// a bead, and marks whom the links trust, read when the first is: what
-	// noteOf reads an ask and its answers from.
-	asks   map[string]askNotes
-	marks  map[string]string
-	marked bool
+	// noteOf reads an ask and its answers from. viewerOp is whether the
+	// viewer is an operator, who alone reads held run words and results.
+	asks     map[string]askNotes
+	marks    map[string]string
+	marked   bool
+	viewerOp bool
 }
 
-func (s *Server) newReader(evs []store.Event) *reader { return readerOf(s.st, evs) }
+func (s *Server) newReader(evs []store.Event, operator bool) *reader {
+	return readerOf(s.st, evs, operator)
+}
 
-func readerOf(st store.API, evs []store.Event) *reader {
+func readerOf(st store.API, evs []store.Event, operator bool) *reader {
 	r := &reader{st: st, events: map[uint64]store.Event{}, titles: map[string]string{}, notes: map[string][]store.Note{},
-		byBead: map[string][]store.Event{}, beads: map[string]*store.Bead{}, asks: map[string]askNotes{}}
+		byBead: map[string][]store.Event{}, beads: map[string]*store.Bead{}, asks: map[string]askNotes{}, viewerOp: operator}
 	for _, e := range evs {
 		r.events[e.Seq] = e
 	}
@@ -284,7 +288,7 @@ func (r *reader) asksOf(ctx context.Context, bead string) askNotes {
 				r.marks = store.TrustedAs(peers)
 			}
 		}
-		a = readAsks(store.DrawnAsks(ctx, r.st, bead, r.beadNotes(ctx, bead), time.Now()), r.marks)
+		a = readAsks(store.DrawnAsks(ctx, r.st, bead, r.beadNotes(ctx, bead), time.Now()), r.marks, r.viewerOp)
 		r.asks[bead] = a
 	}
 	return a
@@ -612,7 +616,7 @@ type Feed struct {
 // keptHome filters f to what stands in home's feed, newest first. f keeps
 // the full page: the JSON names every entry either way.
 func (s *Server) keptHome(ctx context.Context, f *Feed) []Entry {
-	rd := s.newReader(f.evs)
+	rd := s.newReader(f.evs, s.isOperator(ctx))
 	out := []Entry{}
 	for i, e := range f.evs {
 		if inHomeFeed(ctx, rd, e) {
@@ -660,11 +664,24 @@ func (s *Server) feed(ctx context.Context, before uint64) (*Feed, error) {
 		if err != nil {
 			return nil, err
 		}
-		rd := s.newReader(evs)
 		viewer, operator := s.acting(ctx), s.isOperator(ctx)
+		pageOK, err := s.st.KeptPageEventsOK(ctx, viewer, evs)
+		if err != nil {
+			return nil, err
+		}
+		visible := make([]store.Event, 0, len(evs))
+		for i, e := range evs {
+			if pageOK[i] {
+				visible = append(visible, e)
+			}
+		}
+		rd := s.newReader(visible, operator)
 		for i := len(evs) - 1; i >= 0 && len(f.Events) < feedPage; i-- {
 			if e := evs[i]; e.Seq < under {
 				under = e.Seq
+				if !pageOK[i] {
+					continue
+				}
 				if told, ok := store.EventFor(viewer, operator, e); ok && inFeed(told) {
 					f.Events = append(f.Events, rd.entry(ctx, told))
 					f.evs = append(f.evs, told)

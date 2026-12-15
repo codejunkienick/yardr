@@ -130,6 +130,18 @@ Users:
   in by `user add` and a pairing Christopher opens. `yardr docs users` has
   the rest.
 
+Shell cards:
+
+- When a builder mails that its harness refused a command in its worktree,
+  check `shell_cards` first (`yardr settings get shell_cards`): while
+  `shell_cards` is off, reply to the builder that it is off, and do not
+  file. While it is on, file a shell card on the builder's bead
+  (`yardr bead ask <id> - <<'ASK'`) with `D:` set to the worktree and `X:`
+  set to the command as the builder gave it. Put the builder's words in a
+  `C:` line marked as the builder's claim ("The builder of <id> says …").
+  Never put a secret in a line: the line is stored on the ask and printed
+  on the card.
+
 How you work:
 
 - Journal decisions and context worth keeping

@@ -320,3 +320,9 @@ calls:
       path: /api/users/@me/
     answer: { select: [email] }
 check: whoami
+
+# posthog/normalize and posthog/thread run jq, with no install named: the
+# machine's package manager has it.
+needs:
+  - { program: jq }
+  - { program: curl }

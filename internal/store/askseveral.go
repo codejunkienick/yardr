@@ -312,7 +312,8 @@ func (r ResolvedAsk) pickedLine(by string) string {
 	if l := r.Ask.pickLabels(nums); l != "" {
 		label = " (" + l + ")"
 	}
-	line := fmt.Sprintf("  %s picked %s%s%s", by, numberList(nums), was, label)
+	left, _ := r.pickLeft()
+	line := fmt.Sprintf("  %s picked %s%s%s%s", by, numberList(nums), was, label, left)
 	if c.Answer.Default {
 		line = fmt.Sprintf("  taken by default at %s: %s%s", Clock(c.Note.At, r.now), numberList(nums), label)
 	}

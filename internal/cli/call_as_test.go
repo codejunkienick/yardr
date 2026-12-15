@@ -17,7 +17,8 @@ import (
 
 // yardr call --as <user> makes the call with the user's credential under a
 // grant as them; --list prints each as its command, and prime --crew names
-// them the same way. The credential is in nothing printed.
+// the source with --as and the calls by name. The credential is in nothing
+// printed.
 func TestCallAs(t *testing.T) {
 	t.Parallel()
 	const token = "tok-51aa-not-to-be-seen"
@@ -82,7 +83,7 @@ func TestCallAs(t *testing.T) {
 		t.Fatalf("call --list = %q, %v", out, err)
 	}
 	if out, err = run(t, yardmaster.primeCmd(), "--crew", "yardmaster"); err != nil ||
-		!strings.Contains(out, "- `yardr call crm customer --as ada id=<string>`: Look a customer up by id\n") {
+		!strings.Contains(out, "- crm --as ada: customer, gone\n") || strings.Contains(out, "Look a customer up by id") {
 		t.Fatalf("prime --crew = %q, %v", out, err)
 	}
 

@@ -210,7 +210,7 @@ func TestUserServesTheCallsAndNoOther(t *testing.T) {
 	if len(served) != len(Calls) || len(served) != wantCalls {
 		t.Errorf("%d calls are served and Calls has %d, want %d of each: %v", len(served), len(Calls), wantCalls, served)
 	}
-	wantOperators := []string{"ApproveAsk", "CopyRepoFlows", "GiveSecret", "Groups", "HookPayload", "IdentityHeldPayloads", "Line", "LoginCode", "PutGroupSettings", "PutPrompt", "PutRoute", "PutStageFile", "ReadyStages", "Routes", "SessionScreen", "SourceGrants", "Teammates", "TelemetrySet", "TelemetryShow", "UninviteTeammate", "Limits", "ProviderStatus", "ProviderStep", "Providers", "SourceStatus"}
+	wantOperators := []string{"ApproveAsk", "CopyRepoFlows", "GiveSecret", "Groups", "HookPayload", "IdentityHeldPayloads", "InviteTeammate", "Line", "LoginCode", "PutGroupSettings", "PutPrompt", "PutRoute", "PutStageFile", "ReadyStages", "Routes", "SessionScreen", "SetSwitch", "SourceGrants", "Teammates", "TelemetrySet", "TelemetryShow", "UninviteTeammate", "Limits", "ProviderStatus", "ProviderStep", "Providers", "SourceStatus"}
 	if !slices.Equal(operators, wantOperators) || len(OperatorCalls) != wantOperatorCalls {
 		t.Errorf("a device of the operator is served %v, want %v, and OperatorCalls has %d, want %d", operators, wantOperators, len(OperatorCalls), wantOperatorCalls)
 	}
@@ -580,6 +580,10 @@ func TestUserServesTheCallsAndNoOther(t *testing.T) {
 		{"DevicePairClose", []string{`{}`, `{"actor":"jo"}`}},
 		{"Prime", []string{`{}`, `{"crew":"yardmaster"}`}},
 		{"InterruptSession", []string{`{}`, `{"session":"yardmaster"}`}},
+		// Filing one's own pairing card is the web view's, on the socket
+		// alone, as opening one's own pairing is: no device is served it,
+		// for its own user or another.
+		{"DevicePairAskOwn", []string{`{"user":"jo","device":"tablet"}`, `{"user":"sam","device":"tablet"}`}},
 	} {
 		none, _ := json.Marshal(noSuchMethod(c.name))
 		for _, body := range c.bodies {
@@ -593,6 +597,19 @@ func TestUserServesTheCallsAndNoOther(t *testing.T) {
 				t.Errorf("%s %s down the link is answered %s, want %s", c.name, body, got, none)
 			}
 		}
+	}
+	// Nor from the router's peer, which says https.
+	if err := st.SetSetting(context.Background(), store.RouterAddrSetting, "192.0.2.15", "jo"); err != nil {
+		t.Fatal(err)
+	}
+	routedPair := httptest.NewRequest(http.MethodPost, "/user/call/DevicePairAskOwn", strings.NewReader(`{"user":"jo","device":"tablet"}`))
+	routedPair.RemoteAddr = "192.0.2.15:40000"
+	routedPair.Header.Set("Authorization", "Bearer "+token)
+	routedPair.Header.Set("X-Forwarded-Proto", "https")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, routedPair)
+	if none, _ := json.Marshal(noSuchMethod("DevicePairAskOwn")); strings.TrimSpace(w.Body.String()) != string(none) {
+		t.Errorf("DevicePairAskOwn through the TLS router is answered %s, want %s", w.Body, none)
 	}
 	for _, name := range []string{"Sing", "Subscribe", "Close", EdgeEnrolMethod} {
 		none, _ := json.Marshal(noSuchMethod(name))
@@ -614,7 +631,9 @@ func TestUserServesTheCallsAndNoOther(t *testing.T) {
 // the caller: a call added to Calls with a `name` or an `actor` must be in
 // selfArg, or say here why that argument is nobody's identity.
 func TestUserCallsNameTheirParty(t *testing.T) {
-	notAParty := map[string]string{"GetCrew": "name"} // a crew member that is read, not the reader
+	// A crew member that is read, and the user an invite makes: neither is
+	// the caller.
+	notAParty := map[string]string{"GetCrew": "name", "InviteTeammate": "name"}
 	api := reflect.TypeOf((*store.API)(nil)).Elem()
 	// Of both lists: what a device of the operator is served besides Calls
 	// is made as its user too. The socket-only calls are served to no
@@ -1014,11 +1033,11 @@ func TestUserPushRegisterRefused(t *testing.T) {
 }
 
 // Settings tells a device only the settings docs/api.md promises: the
-// operator, the caps on a file, the yard's description, and the
-// operator's own words to the agents and whether the yard is hosted to a
-// device of the operator alone.
+// operator, the caps on a file, the yard's description, the yardmaster's
+// name, and the operator's own words to the agents, whether the yard is
+// hosted and shell_cards to a device of the operator alone.
 // hook_public_url and edge, set beside them, are answered to no device, and
-// the words and hosted are answered to sam's neither, nor to any device on a
+// the words, hosted and shell_cards are answered to sam's neither, nor to any device on a
 // yard that names no operator. Set to nothing a promised key is not there
 // either. The socket answers every key to whoever calls, as before, since an
 // agent's session reads them there (yardr prime).
@@ -1059,7 +1078,9 @@ func TestUserSettingsTellsADeviceThePromisedSettingsAlone(t *testing.T) {
 	set(store.StyleSetting, "work")
 	set(store.NoteSetting, "I read diffs, not prose")
 	set(store.HostedSetting, "true")
+	set(store.ShellCardsSetting, "true")
 	set(store.YardDescriptionSetting, "The south yard.")
+	set(store.YardmasterSetting, "mayor")
 	set(store.BlobMaxSetting, "16777216")
 	set(store.HookPublicURLSetting, "https://hooks.example.com/south")
 	key, _, err := yardkey.Ensure(filepath.Join(t.TempDir(), "edge.key"))
@@ -1069,12 +1090,13 @@ func TestUserSettingsTellsADeviceThePromisedSettingsAlone(t *testing.T) {
 	set(store.EdgeSetting, store.Edge{URL: "https://edge.example.com", Key: store.Public(key), Handle: "south"}.String())
 
 	told := map[string]string{store.OperatorSetting: "jo", store.FilesMaxSetting: files, store.BlobMaxSetting: "16777216",
-		store.YardDescriptionSetting: "The south yard."}
+		store.YardDescriptionSetting: "The south yard.", store.YardmasterSetting: "mayor"}
 	check("set", "sam's device", settings(tablet.Token), told)
 	words := maps.Clone(told)
 	words[store.StyleSetting] = "work"
 	words[store.NoteSetting] = "I read diffs, not prose"
 	words[store.HostedSetting] = "true"
+	words[store.ShellCardsSetting] = "true"
 	check("set", "the operator's device", settings(jo), words)
 
 	// A yard set to false is told as it is set, so that a device reads the
@@ -1125,8 +1147,8 @@ func TestUserSettingsTellsADeviceThePromisedSettingsAlone(t *testing.T) {
 // A device's stream carries a setting_changed for every key, but its value
 // only for a setting the device is told, as in Settings: sam's stream has
 // the operator's value and none for hook_public_url, max_sessions, the
-// operator's words or whether the yard is hosted, while the operator's own
-// device has the values of the last two too. A device matches on the key
+// operator's words, whether the yard is hosted or shell_cards, while the
+// operator's own device has the values of the last three too. A device matches on the key
 // alone for what it reads again, so it keeps working without the values.
 func TestUserStreamHoldsBackUntoldSettingsValues(t *testing.T) {
 	ctx := context.Background()
@@ -1194,6 +1216,10 @@ func TestUserStreamHoldsBackUntoldSettingsValues(t *testing.T) {
 	set(store.HostedSetting, "true")
 	check("sam's stream", sams, store.HostedSetting, "", false)
 	check("the operator's stream", jos, store.HostedSetting, "true", true)
+
+	set(store.ShellCardsSetting, "true")
+	check("sam's stream", sams, store.ShellCardsSetting, "", false)
+	check("the operator's stream", jos, store.ShellCardsSetting, "true", true)
 
 	// The teammates mapping is read by Teammates alone: its change
 	// carries the key to every stream and its addresses to none.
@@ -1756,6 +1782,112 @@ func TestUserUninviteTeammate(t *testing.T) {
 	}
 	if got := localCall(t, h, token, "Teammates", `{}`); strings.Contains(got, "sam@example.net") {
 		t.Errorf("Teammates after the removal = %s, want sam gone", got)
+	}
+	t.Run("invite", func(t *testing.T) { testUserInviteTeammate(t) })
+}
+
+// InviteTeammate files the invite card from the operator's device, on a new
+// bead addressed to the operator, and its preview answers the card's
+// sentences and files nothing. It is held to an approval's rule: taken over
+// https or from the yard's own machine, and down the link from the edge from
+// the operator's paired device, but never from the router's peer, whose
+// https is the edge's word. A member's device and a credential of no device
+// are answered as for a method the yard does not have.
+func testUserInviteTeammate(t *testing.T) {
+	ctx := context.Background()
+	st, u, token := userYard(t)
+	h := u.Handler()
+	tablet, err := st.AddDevice(ctx, "sam", "tablet", "jo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _, err := yardkey.Ensure(filepath.Join(t.TempDir(), "edge.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSetting(ctx, store.EdgeSetting, store.Edge{URL: "https://edge.example.com", Key: store.Public(key), Handle: "south", Name: "shed"}.String(), "jo"); err != nil {
+		t.Fatal(err)
+	}
+	head, err := st.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := localCall(t, h, token, "InviteTeammate", `{"name":"eve","email":"eve@example.net","preview":true}`)
+	if !strings.Contains(preview, "adds the user eve with the role member") || strings.Contains(preview, `"bead"`) {
+		t.Fatalf("the preview = %s, want the card's sentences and no bead", preview)
+	}
+	if got := localCall(t, h, token, "InviteTeammate", `{"name":"sam","email":"new@example.net","preview":true}`); !strings.Contains(got, "there is a user sam already") {
+		t.Errorf("a preview of a name taken = %s, want the card's refusal", got)
+	}
+	if now, _ := st.Head(ctx); now != head {
+		t.Fatalf("the previews wrote %d events", now-head)
+	}
+	got := localCall(t, h, token, "InviteTeammate", `{"name":"eve","email":"eve@example.net","role":"operator"}`)
+	var filed struct {
+		Result store.Filed `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(got), &filed); err != nil || filed.Result.Bead == "" || filed.Result.Ask != 1 {
+		t.Fatalf("InviteTeammate = %s, want the new bead and its first ask", got)
+	}
+	notes, err := st.Notes(ctx, filed.Result.Bead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 1 || notes[0].Author != "jo" {
+		t.Fatalf("notes on the new bead = %+v, want the one ask by jo", notes)
+	}
+	filedAsk, err := store.ParseAsk(notes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filedAsk.To != "jo" || filedAsk.Run == nil || !slices.Equal(filedAsk.Run.Argv, []string{"user", "invite", "eve", "--email", "eve@example.net", "--role", "operator"}) {
+		t.Errorf("the filed ask = %+v, want user invite eve as an operator, to jo", filedAsk)
+	}
+	if got := localCall(t, h, token, "InviteTeammate", `{"name":"hal","email":"hal@example.net","actor":"sam"}`); !strings.Contains(got, `this device calls as jo: \"actor\" is jo or left out`) {
+		t.Errorf("InviteTeammate as sam = %s, want the actor held to jo", got)
+	}
+	none, _ := json.Marshal(noSuchMethod("InviteTeammate"))
+	if got := localCall(t, h, tablet.Token, "InviteTeammate", `{"name":"hal","email":"hal@example.net"}`); got != string(none) {
+		t.Errorf("InviteTeammate from sam's device = %s, want %s", got, none)
+	}
+	u.resolve = func(context.Context, string, string) (*Caller, error) {
+		return &Caller{User: "jo", SaidBy: "kratos"}, nil
+	}
+	if got := localCall(t, h, "a-session-of-the-service", "InviteTeammate", `{"name":"hal","email":"hal@example.net"}`); got != string(none) {
+		t.Errorf("InviteTeammate for a credential of no device = %s, want %s", got, none)
+	}
+	u.resolve = u.device
+	// Not from another machine, nor from the router's peer, though it says
+	// https: an invite admits a person, as an approval does.
+	if err := st.SetSetting(ctx, store.RouterAddrSetting, "192.0.2.15", "jo"); err != nil {
+		t.Fatal(err)
+	}
+	if head, err = st.Head(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, remote, proto string }{
+		{"another machine", "203.0.113.9:40000", ""},
+		{"the router's peer", "192.0.2.15:40000", "https"},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/user/call/InviteTeammate", unread{t})
+		r.RemoteAddr = c.remote
+		r.Header.Set("Authorization", "Bearer "+token)
+		if c.proto != "" {
+			r.Header.Set("X-Forwarded-Proto", c.proto)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		for _, want := range []string{"filing a teammate's invite is taken over https only", "in plain HTTP from another machine", "file it on the yard's machine", "yardr user device rm"} {
+			if !strings.Contains(w.Body.String(), want) {
+				t.Errorf("InviteTeammate from %s is answered %s, want it to say %q", c.name, w.Body, want)
+			}
+		}
+	}
+	if now, _ := st.Head(ctx); now != head {
+		t.Errorf("the refused filings wrote %d events", now-head)
+	}
+	if got := edgeCall(t, h, token, "InviteTeammate", `{"name":"hal","email":"hal@example.net"}`); !strings.Contains(got, `"bead":"yd-`) || !strings.Contains(got, `"ask":`) {
+		t.Errorf("InviteTeammate over the edge = %s, want the new bead and its ask", got)
 	}
 }
 

@@ -1881,6 +1881,267 @@ func TestMergeLocalLandsOnlyWhatItTested(t *testing.T) {
 	}
 }
 
+// reportDone reports r-1 done from new, as the stage before approved does, so
+// that bead done keeps the commit the branch is at as its tip.
+func (y *yard) reportDone() {
+	y.t.Helper()
+	y.yardr("bead", "advance", "r-1", "--to", "new")
+	y.yardr("bead", "done", "r-1")
+}
+
+// What lands is the commit the last verdict saw: a commit that reaches the
+// branch after that bead done, from the done agent or something it left
+// running, sends the bead back, naming it, before anything is rebased or
+// tested. A later verdict moves the tip with it. A verdict that found no branch
+// keeps none, and then any commit over the base goes back the same way. A bead
+// with no tip, reported done before one was recorded, lands as it is, and the
+// log says so.
+func TestMergeLocalLandsOnlyTheReviewedTip(t *testing.T) {
+	t.Parallel() // as its subtests are: see TestMain
+	commit := func(y *yard) { y.commit(y.wt, "late.txt", "late\n") }
+	// The base moves too in the refused cases, so a landing that did not stop
+	// before its rebase would show in the branch.
+	moved := func(after func(y *yard)) func(y *yard) {
+		return func(y *yard) { after(y); y.commit(y.repo, "c.txt", "main moved\n") }
+	}
+	for _, c := range []struct {
+		name  string
+		noTip bool // the bead was never reported done
+		// noBranch has the branch under another name as the verdict is
+		// reported, and back under its own after it unless the landing is to
+		// find none.
+		noBranch bool
+		after    func(y *yard) // what reaches the branch after the verdict
+		since    string        // what the note says came after it, "" where it lands
+		named    bool          // the note also names the late commit's sha
+		stays    bool          // the branch has nothing over main, which stays
+		held     string        // why the landing holds the bead instead
+	}{
+		{name: "as the verdict left it", after: func(*yard) {}},
+		{name: "a fix reported done again", after: func(y *yard) { commit(y); y.reportDone() }},
+		{name: "a commit after the verdict", after: moved(commit), since: " late.txt", named: true},
+		{name: "a rewrite after the verdict", after: moved(func(y *yard) { y.git(y.wt, "commit", "-q", "--amend", "-m", "reworded") }), since: "the branch was rewritten"},
+		{name: "no tip", noTip: true, after: commit},
+		{name: "commits on a branch the verdict did not find", noBranch: true, after: moved(func(*yard) {}), since: " b.txt", named: true},
+		{name: "nothing over the base on a branch the verdict did not find", noBranch: true, stays: true,
+			after: moved(func(y *yard) { y.git(y.wt, "reset", "-q", "--hard", "main") })},
+		{name: "still no branch", noBranch: true, after: func(*yard) {}, held: "branch yard/r-1 does not exist"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			y := newYard(t)
+			verdict := y.commit(y.wt, "b.txt", "bead\n")
+			kept := verdict
+			if c.noBranch {
+				y.git(y.wt, "branch", "-m", "elsewhere")
+				kept = "none"
+			}
+			if !c.noTip {
+				y.reportDone()
+				if got := y.bead().Metadata["tip"]; got != kept {
+					t.Fatalf("bead done kept tip %v, want %s", got, kept)
+				}
+			}
+			if c.noBranch && c.held == "" {
+				y.git(y.wt, "branch", "-m", "yard/r-1")
+			}
+			c.after(y)
+			head, main := y.git(y.wt, "rev-parse", "HEAD"), y.git(y.repo, "rev-parse", "main")
+
+			y.assembly()
+
+			b := y.bead()
+			if c.held != "" {
+				if got := y.git(y.repo, "rev-parse", "main"); !b.Hold || got != main || !strings.Contains(y.notes(), c.held) {
+					t.Fatalf("bead %s hold=%v, main %s, want held over %q with main at %s:\n%s", b.Stage, b.Hold, got, c.held, main, y.notes())
+				}
+				return
+			}
+			if c.since == "" {
+				landed := head
+				if c.stays {
+					landed = main
+				}
+				if b.Stage != "merged" || y.git(y.repo, "rev-parse", "main") != landed {
+					t.Fatalf("bead %s, main %s, want merged at %s:\n%s", b.Stage, y.git(y.repo, "rev-parse", "main"), landed, y.notes())
+				}
+				if said := strings.Contains(y.log, "== r-1 has no tip recorded by its last bead done: landing yard/r-1 as it is\n"); said != c.noTip {
+					t.Fatalf("the log says there is no tip: %v, want %v:\n%s", said, c.noTip, y.log)
+				}
+				// A tip of none stays none: the rebase of a branch with nothing
+				// of its own gives the landing nothing reviewed to record.
+				if c.noBranch && b.Metadata["tip"] != "none" {
+					t.Fatalf("tip %v after the landing, want none kept", b.Metadata["tip"])
+				}
+				return
+			}
+			if b.Stage != "new" || b.Hold {
+				t.Fatalf("bead %s hold=%v, want back in new:\n%s", b.Stage, b.Hold, y.log)
+			}
+			if got := y.git(y.repo, "rev-parse", "main"); got != main {
+				t.Fatalf("main moved to %s", got)
+			}
+			if got := y.git(y.wt, "rev-parse", "HEAD"); got != head {
+				t.Fatalf("the branch was rewritten to %s, want %s left as it is", got, head)
+			}
+			if strings.Contains(y.log, "== the tests on") {
+				t.Fatalf("the tests ran on a branch nobody reviewed:\n%s", y.log)
+			}
+			since := c.since
+			if c.named {
+				since = head[:7] + since
+			}
+			first := "assembly: 1 commit(s) on yard/r-1 after the last verdict at " + verdict[:7] + ", not reviewed:"
+			if c.noBranch {
+				first = "assembly: the last verdict recorded no branch, and yard/r-1 has 1 commit(s) over main now, not reviewed:"
+			}
+			for _, want := range []string{first, since, "Review again."} {
+				if !strings.Contains(y.notes(), want) {
+					t.Fatalf("no note saying %q:\n%s", want, y.notes())
+				}
+			}
+		})
+	}
+}
+
+// What the landing itself makes of the tip is kept as the tip: a landing held
+// after its rewrites, and run again once the base has moved again, rebases and
+// lands rather than refusing its own work.
+func TestMergeLocalRetriesAfterAHold(t *testing.T) {
+	t.Parallel() // as its subtests are: see TestMain
+	for _, c := range []struct {
+		name, opts string
+		rows       bool // the landing lowers the file size table, amending the head
+	}{
+		{name: "rebase"},
+		{name: "squash", opts: "YARDR_LAND=squash"},
+		{name: "table lowering", rows: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var y *yard
+			if c.rows {
+				y = rowsYard(t, 12, 12)
+				y.commit(y.wt, "big.go", strings.Repeat("x\n", 9))
+			} else {
+				y = newYard(t)
+				y.commit(y.wt, "b.txt", "bead\n")
+			}
+			y.opts = c.opts
+			y.reportDone()
+			verdict := y.git(y.wt, "rev-parse", "HEAD")
+			y.commit(y.repo, "c.txt", "main moved\n")
+			// Someone's work in the base's checkout holds the landing after
+			// its rewrites and its tests.
+			wip := filepath.Join(y.repo, "wip")
+			if err := os.WriteFile(wip, []byte("wip\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			y.assembly()
+
+			head := y.git(y.wt, "rev-parse", "HEAD")
+			if b := y.bead(); !b.Hold || head == verdict || b.Metadata["tip"] != head {
+				t.Fatalf("hold=%v, tip %v, branch %s, verdict %s, want held with the rewritten head as tip:\n%s", b.Hold, b.Metadata["tip"], head, verdict, y.notes())
+			}
+			if err := os.Remove(wip); err != nil {
+				t.Fatal(err)
+			}
+			main := y.commit(y.repo, "d.txt", "main moved again\n")
+			y.yardr("bead", "unhold", "r-1")
+
+			y.assembly()
+
+			if b := y.bead(); b.Stage != "merged" {
+				t.Fatalf("bead %s hold=%v, want merged:\n%s\n%s", b.Stage, b.Hold, y.notes(), y.log)
+			}
+			if got := y.git(y.repo, "rev-parse", "main"); got == main || got != y.git(y.wt, "rev-parse", "HEAD") {
+				t.Fatalf("main %s is not the rebased branch", got)
+			}
+		})
+	}
+}
+
+// A commit that reaches the branch after the last verdict is not taken as
+// part of a rewrite or the tests. The stand-ins insert one before a rebase or
+// while the landing records one of its rewrites.
+func TestMergeLocalRefusesACommitMadeBetweenItsSteps(t *testing.T) {
+	t.Parallel() // as its subtests are: see TestMain
+	for _, c := range []struct {
+		name, opts   string
+		rows         bool // the landing lowers the file size table, a second rewrite
+		nth          int
+		beforeRebase bool
+		afterRebase  bool
+		duringLower  bool
+	}{
+		{name: "before the lowering", nth: 1},
+		{name: "before the squash", opts: "YARDR_LAND=squash", rows: true, nth: 2},
+		{name: "before the tests", rows: true, nth: 2},
+		{name: "before the rebase", beforeRebase: true},
+		{name: "after the rebase", afterRebase: true},
+		{name: "after the table rewrite", rows: true, duringLower: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var y *yard
+			if c.rows {
+				y = rowsYard(t, 12, 12)
+				y.commit(y.wt, "big.go", strings.Repeat("x\n", 9))
+			} else {
+				y = newYard(t)
+				y.commit(y.wt, "b.txt", "bead\n")
+			}
+			y.opts = c.opts
+			y.reportDone()
+			main := y.commit(y.repo, "c.txt", "main moved\n")
+			if c.beforeRebase || c.afterRebase || c.duringLower {
+				gitPath, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				gitDir := t.TempDir()
+				gitScript := "#!/bin/sh\n"
+				if c.duringLower {
+					gitScript += "case \" $* \" in\n  *\" add -- \"*)\n    env GIT_REFLOG_ACTION=commit " + shellQuote(gitPath) + " -C " + shellQuote(y.wt) + " commit -q --allow-empty -m between || exit $?\n    " + shellQuote(gitPath) + " \"$@\" || exit $?\n    exit $? ;;\nesac\n"
+				} else {
+					gitScript += "case \" $* \" in\n  *\" rebase \"*)\n"
+					if c.beforeRebase {
+						gitScript += "    env GIT_REFLOG_ACTION=commit " + shellQuote(gitPath) + " -C " + shellQuote(y.wt) + " commit -q --allow-empty -m between || exit $?\n"
+					}
+					gitScript += "    " + shellQuote(gitPath) + " \"$@\" || exit $?\n"
+					if c.afterRebase {
+						gitScript += "    env GIT_REFLOG_ACTION=commit " + shellQuote(gitPath) + " -C " + shellQuote(y.wt) + " commit -q --allow-empty -m between || exit $?\n"
+					}
+					gitScript += "    exit $? ;;\nesac\n"
+				}
+				gitScript += "exec " + shellQuote(gitPath) + " \"$@\"\n"
+				writeScript(t, gitDir, "git", gitScript)
+				y.path = gitDir
+			} else {
+				count := filepath.Join(t.TempDir(), "rewrites")
+				y.bin = writeScript(t, t.TempDir(), "yardr", `#!/bin/sh
+case "$*" in *"--meta tip="*)
+  echo >>`+shellQuote(count)+`
+  [ $(($(wc -l <`+shellQuote(count)+`))) != `+strconv.Itoa(c.nth)+` ] ||
+    git -C `+shellQuote(y.wt)+` commit -q --allow-empty -m between ;;
+esac
+exec `+shellQuote(yardrBin)+` "$@"
+`)
+			}
+
+			y.assembly()
+
+			if b := y.bead(); b.Stage != "new" || b.Hold {
+				t.Fatalf("bead %s hold=%v, want back in new:\n%s", b.Stage, b.Hold, y.log)
+			}
+			if got := y.git(y.repo, "rev-parse", "main"); got != main {
+				t.Fatalf("main moved to %s", got)
+			}
+			if notes := y.notes(); !strings.Contains(notes, "after the last verdict at") || !strings.Contains(notes, " between") {
+				t.Fatalf("no note naming the commit:\n%s", notes)
+			}
+		})
+	}
+}
+
 // A child of a train lands on the train's branch, which is pushed; main does
 // not move, here or on the remote.
 func TestMergeLocalChildLandsOnItsTrain(t *testing.T) {

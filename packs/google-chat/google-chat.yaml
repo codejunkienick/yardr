@@ -1,0 +1,120 @@
+# Google Chat as a declared source: the messages that mention a Chat app in a
+# space and the direct messages sent to it, each heard by who spoke, and
+# answered in their threads as that app. The design is
+# docs/design/2026-12-09-yardr-p32z-google-chat.md; section 3.2 is the verify
+# block, 3.3 the credential and the reply, 3.5 what normalize makes of an
+# event.
+#
+# Read from Google's documentation (developers.google.com, December 2026),
+# not yet tried against the service. A Chat app made today is a Google
+# Workspace add-on app: it posts each event to the app's HTTP endpoint URL
+# with "Authorization: Bearer <token>", an OpenID Connect ID token whose
+# audience is that URL and whose email is the project's add-on service
+# account, and repeats the token in the body. An event is
+# {commonEventObject, chat: {user, eventTime, messagePayload: {space,
+# message}}}. Chat sends an app an ordinary message only where the message
+# mentions the app or is sent to it directly, and it may send an event again
+# after a timeout or a non-2xx answer.
+#
+# It answers as the app and never as a person: chat-mint turns the key of a
+# service account made in the app's Cloud project into a token with the scope
+# chat.bot, which the app grants itself, with no administrator. The one call,
+# spaces, lists the spaces the app is a member of (Google's reference gives
+# spaces.list to app authentication with chat.bot), so that yardr source
+# check has something to ask. There is no notify key, as for Slack.
+name: google-chat
+about: Mentions of a Google Chat app and messages to it, answered in their threads as that app.
+base: https://chat.googleapis.com
+credential:
+  env: GOOGLE_CHAT_TOKEN
+  header: "Authorization: Bearer {credential}"
+  mint:
+    - name: GOOGLE_CHAT_CLIENT_EMAIL   # the key account's address, no secret
+      secret: false
+    - name: GOOGLE_CHAT_PRIVATE_KEY    # its private key, typed unseen
+  mint_command: [google-chat/chat-mint]
+calls:
+  spaces:                              # yardr source check google-chat: the key mints and Google takes the token
+    kind: read
+    about: The spaces the app is a member of, one page (spaces.list); group chats and direct messages show once a message was sent in them
+    request: { method: GET, path: /v1/spaces }
+    answer: { select: [spaces, nextPageToken], max: 262144 }   # a page is 100 spaces, and nextPageToken says there are more
+check: spaces
+
+# ---- what it sends us ----------------------------------------------------
+
+hook:
+  # The core checks the token before any program runs: it is signed by a key
+  # Google publishes, names Google as its issuer and the hook's public
+  # address (hook_public_url, a slash, the hook's name) as its audience, and
+  # its email, verified, is the add-on service account the hook keeps in its
+  # secret file. That address is no secret, and it is what keeps another
+  # project's app out: any Google service account can ask for a token with
+  # any audience. The token is taken out of the body before it is kept or
+  # handed to normalize.
+  verify:
+    scheme: jwt
+    token: { header: Authorization, prefix: "Bearer " }
+    jwks: https://www.googleapis.com/oauth2/v3/certs
+    issuer: [https://accounts.google.com, accounts.google.com]
+    audience: "{hook_url}"
+    claims: { email: "{secret}", email_verified: true }
+    # An add-on's event may also carry the person's own ID and access
+    # tokens beside it. The connector uses neither, so neither is kept.
+    strip:
+      - authorizationEventObject.systemIdToken
+      - authorizationEventObject.userIdToken
+      - authorizationEventObject.userOAuthToken
+    delivery: { body: chat.messagePayload.message.name }
+  # Every event names its message and the time it was made, so no two share a
+  # body: a retry, its token taken out, hashes as the first did, and a body
+  # with no message is told from its retry by its hash alone.
+  bodies: unique
+  # Chat's deliveries follow chat activity, not a rhythm, so silence is never
+  # quiet.
+  untimed: true
+
+  # Adapter.Normalize. stdin {"headers":{…},"body":{…}}, stdout the envelope.
+  normalize: [google-chat/normalize]
+
+  # The keys its events' fields may carry: a subscription's --where may name
+  # them beside type, action, team, project, repo and label. channel is the
+  # space (spaces/AAAA), and room is dm for a direct message with the app and
+  # channel for everything else, a group chat among them: there is no group
+  # word, and none is promised.
+  keys: [channel, sender, room]
+
+# ---- who is heard ---------------------------------------------------------
+# A delivery is kept when its sender is a user of the yard, matched by
+# identity: fields.sender holds the sender's numeric id, which normalize also
+# sets as actor.id. The crew member who is the app is mapped by the key app
+# (yardr crew identity ... --key app): Chat has no call that says who the app
+# is, and it sends an app only what mentions it, so a mention of a bot in an
+# event is a mention of this app.
+hear:
+  field: sender
+  by: identity
+
+# ---- what the yard does in its threads ------------------------------------
+# One command, handed each thing's object on stdin, the token under
+# GOOGLE_CHAT_TOKEN and base above as YARDR_SOURCE_BASE. A delivery's thread
+# is Chat's name for it, spaces/<space>/threads/<thread>. A reply is posted
+# there with the reply's key as its request id, so one run again is posted
+# once. read refuses, since Chat lets an app list a space's messages only
+# with chat.app.messages.readonly, which needs an administrator's approval
+# (the design's question 3): yardr thread show and yardr reply --to are
+# refused with its reason, and yardr reply needs no read. file fetches a file
+# a message carried, once the delivery is kept: media.download takes chat.bot,
+# the scope the token has already.
+thread:
+  reply:  [google-chat/thread, reply]    # in {thread, parent, body, key}   out {id}
+  posted: [google-chat/thread, posted]   # in {thread, key}                 out {id} or {}
+  read:   [google-chat/thread, read]     # refuses
+  file:   [google-chat/thread, file]     # in {ref, dir, max_bytes}         out {path, bytes}
+
+# google-chat/normalize, thread and chat-mint run these, with no install
+# named: the machine's package manager has each.
+needs:
+  - { program: openssl }
+  - { program: curl }
+  - { program: jq }

@@ -1,0 +1,45 @@
+{
+  "commonEventObject": {
+    "userLocale": "en",
+    "hostApp": "CHAT",
+    "platform": "WEB"
+  },
+  "authorizationEventObject": {
+    "systemIdToken": "stand-in-token"
+  },
+  "chat": {
+    "user": {
+      "name": "users/111000000000000000001",
+      "displayName": "Ada",
+      "type": "HUMAN"
+    },
+    "eventTime": "2026-12-14T09:00:00.000000Z",
+    "messagePayload": {
+      "space": {
+        "name": "spaces/DMAAAAAAAAA",
+        "spaceType": "DIRECT_MESSAGE",
+        "singleUserBotDm": true
+      },
+      "message": {
+        "name": "spaces/DMAAAAAAAAA/messages/LLLL.LLLL",
+        "sender": {
+          "name": "users/111000000000000000001",
+          "displayName": "Ada",
+          "type": "HUMAN"
+        },
+        "createTime": "2026-12-14T09:00:00.000000Z",
+        "thread": {
+          "name": "spaces/DMAAAAAAAAA/threads/LLLL"
+        },
+        "space": {
+          "name": "spaces/DMAAAAAAAAA"
+        },
+        "attachedGifs": [
+          {
+            "uri": "https://example.com/shed.gif"
+          }
+        ]
+      }
+    }
+  }
+}

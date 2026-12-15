@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The asker takes an open ask back with why: it leaves the person's open
@@ -186,6 +187,122 @@ func TestTakenBackSecretAskIsNotGivable(t *testing.T) {
 	_, err = givable(bead, notes, seq, map[string]string{"CRM_TOKEN": "v"}, y.now)
 	if err == nil || !strings.Contains(err.Error(), "is asked no more: taken back by yardmaster: the key is not needed") {
 		t.Fatalf("a value for a taken-back secret ask = %v", err)
+	}
+}
+
+// A use records what the asker is about to do on a limited pick, and writes
+// nothing unless the standing answer is such a pick with a use left and its
+// time ahead. Only the uses since the person last changed their pick count, so
+// a repeat of it renews nothing. The ask stays answered with the same pick.
+func TestUseAsk(t *testing.T) {
+	// Sequential: the package's fake clock.
+	pinClockFixed(t, askNow)
+	y := answerYard(t)
+	pinClock(t, &y.now)
+	if err := y.SetSetting(y.ctx, OperatorSetting, "jo", "jo"); err != nil {
+		t.Fatal(err)
+	}
+	until := y.now.Add(time.Hour)
+	limited := linksAsk()
+	limited.Options[0].Uses = 1
+	limited.Options[1].Uses, limited.Options[1].Until = 2, until
+	limited.Options = append(limited.Options, AskOption{Label: "Not today", Consequence: "nothing moves"})
+	seq := y.ask(t, limited, "yardmaster")
+
+	state := func() ResolvedAsk { t.Helper(); return y.resolved(t)[0] }
+	shown := func(want string) {
+		t.Helper()
+		notes, err := y.Notes(y.ctx, y.bead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(NoteBlocksMarked(testCatalogue(), notes, y.now, nil, ""), "\n")
+		if !strings.Contains(text, want) || strings.Contains(text, `"used"`) {
+			t.Errorf("the notes want %q and no use as raw text:\n%s", want, text)
+		}
+	}
+	pick := func(n int) { t.Helper(); y.answer(t, Answer{Ask: seq, Option: n}, "mckean") }
+	use := func(what, by string) {
+		t.Helper()
+		if err := y.UseAsk(y.ctx, y.bead, seq, what, by); err != nil {
+			t.Fatalf("use %q by %s: %v", what, by, err)
+		}
+	}
+	refused := func(by, want string) {
+		t.Helper()
+		before := len(state().Uses)
+		if err := y.UseAsk(y.ctx, y.bead, seq, "another", by); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("a use by %q = %v, want %q", by, err, want)
+		}
+		if after := len(state().Uses); after != before {
+			t.Errorf("a refused use by %q wrote: %d uses, then %d", by, before, after)
+		}
+	}
+	const noPick = "its standing answer is no pick of an option with a limit"
+
+	refused("yardmaster", noPick)
+	pick(1)
+	shown("picked 1 (Move them now) · 1 use left")
+	for _, who := range []string{"mckean", "ada", "builder", ""} {
+		refused(who, fmt.Sprintf("only yardmaster, who asked it, or the operator (jo) may record a use of ask %d; this is ", seq))
+	}
+	use("  upload build 131 ", "yardmaster")
+	at := y.now.Local().Format("2 Jan 15:04")
+	shown("picked 1 (Move them now) · good once · used up\n  used " + at + " by yardmaster: upload build 131")
+	if r := state(); r.State != AskAnswered || r.Current.Answer.Option != 1 || r.Turn() != 1 || len(r.Uses) != 1 || r.Uses[0].Answer.Used != "upload build 131" {
+		t.Fatalf("after a use: %v, %+v, uses %+v", r.State, r.Current, r.Uses)
+	}
+	if q, err := y.UserAsks(y.ctx, "mckean", "mckean"); err != nil || len(q.Open) != 0 || len(q.Decided) != 1 || q.Decided[0].State != "answered" {
+		t.Fatalf("the person's queue after a use: %+v, %v", q, err)
+	}
+	spent := fmt.Sprintf("ask %d was good once and is used up (yardmaster, %s: upload build 131). Ask again", seq, at)
+	refused("yardmaster", spent)
+	pick(1) // a tap sent twice
+	refused("yardmaster", spent)
+
+	// A different pick starts its own count, and the operator may record on
+	// it, which answers nobody.
+	pick(2)
+	shown("(After Friday) · 2 uses left · until " + limitTime(until))
+	use("first move", "jo")
+	e := lastAnswer(t, y)
+	if line, _ := e.Data["answer"].(string); !strings.HasPrefix(line, "jo used "+y.bead+" ask ") || !strings.HasSuffix(line, ": first move") || Reason(e, "yardmaster") == ReasonAnswered {
+		t.Errorf("the operator's use is told as %q, reason %q", e.Data["answer"], Reason(e, "yardmaster"))
+	}
+	shown("(After Friday) · 1 use left · until " + limitTime(until))
+	use("second move", "yardmaster")
+	shown("(After Friday) · good for 2 uses · used up")
+	refused("yardmaster", fmt.Sprintf("ask %d was good for 2 uses and is used up (yardmaster, %s: second move). Ask again", seq, at))
+
+	// A pick with no limit takes the yes back. Picking a limited one again is a
+	// new pick, which ends at its time whatever is left of it.
+	pick(3)
+	refused("yardmaster", noPick)
+	pick(2)
+	y.now = until.Add(-time.Second)
+	use("in time", "yardmaster")
+	y.now = until
+	refused("yardmaster", fmt.Sprintf("ask %d was good until %s and that time has passed. Ask again", seq, limitTime(until)))
+	shown("(After Friday) · ended")
+
+	// Only UseAsk writes a use, and it wants what it is for. A taken-back ask
+	// and another yard's ask take none.
+	if err := y.AddAnswer(y.ctx, y.bead, Answer{Ask: seq, Used: "mine"}, "yardmaster"); err == nil ||
+		!strings.Contains(err.Error(), "with yardr bead ask --use "+y.bead) {
+		t.Errorf("a use through AddAnswer = %v", err)
+	}
+	if err := y.UseAsk(y.ctx, y.bead, seq, " \n", "yardmaster"); err == nil || !strings.Contains(err.Error(), "a use needs the ask and what it is for") {
+		t.Errorf("a use for nothing = %v", err)
+	}
+	gone := y.ask(t, linksAsk(), "yardmaster")
+	if err := y.TakeBackAsk(y.ctx, y.bead, gone, "asked again", "yardmaster"); err != nil {
+		t.Fatal(err)
+	}
+	if err := y.UseAsk(y.ctx, y.bead, gone, "x", "yardmaster"); err == nil || !strings.Contains(err.Error(), "is asked no more: taken back by yardmaster: asked again") {
+		t.Errorf("a use of a taken-back ask = %v", err)
+	}
+	if err := y.UseAsk(y.ctx, "yd-links@north", 3, "x", "jo"); err == nil || !strings.Contains(err.Error(), "its uses are recorded there") {
+		t.Errorf("a use of another yard's ask = %v", err)
 	}
 }
 

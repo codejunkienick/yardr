@@ -21,16 +21,16 @@ import (
 // payload on two calls, so it still has a bound.
 const MaxRunPackCarried = 1 << 20
 
-// packDepotDoes is the card of a depot pack: the pack line with its
-// counts, one line to a created or changed object, one to a differing object
-// left as the yard has it, one to a dropped object left where it stands,
-// the governs, and each declared source as a kind-source card renders it.
+// packDepotDoes is the card of a depot pack: the pack line with its counts,
+// one line naming every mapping, one to a created or changed object, one to
+// a differing object left as the yard has it, one to a dropped object left
+// where it stands, the governs, and each declared source as its card has it.
 func (w *wtx) packDepotDoes(name string, reading *PackReading, carried []AskSource, decls map[string]*source.Declaration) ([]string, error) {
 	plan := reading.Plan
 	counts := packActionCounts(plan)
 	does := []string{packDepotLine(name, reading, counts) + ". It asks nothing."}
-	for _, flag := range packMappingFlags(reading.Mappings) {
-		does = append(does, "the plan uses mapping "+flag+".")
+	if flags := packMappingFlags(reading.Mappings); len(flags) > 0 {
+		does = append(does, "the plan uses "+countNoun(len(flags), "mapping")+": "+strings.Join(flags, "; ")+".")
 	}
 	for _, o := range plan.Objects {
 		switch o.Action {
@@ -181,8 +181,8 @@ func (w *wtx) packReplaces(carried []AskSource) (bool, error) {
 }
 
 // packSummaryDoes is the summary's sentences, in section 3.1's order, with
-// each file's place among them. Every line but a file's is owed: a mapping,
-// a value the approval sets, a dropped object or a source is a decision, so
+// each file's place among them. Every line but a file's is owed: the
+// mappings, a value the approval sets, a dropped object or a source decide, so
 // the files take what room of the bound those leave. Where they do not all
 // fit, the last room goes to one closing line that counts the rest. Lines
 // that are owed and alone pass the bound are the bound's to refuse.
@@ -191,8 +191,8 @@ func packSummaryDoes(name string, reading *PackReading, carried []AskSource, dec
 	if first {
 		head = append(head, fmt.Sprintf("this is a first install: depot %s holds no import of line %s.", reading.Depot, name))
 	}
-	for _, flag := range packMappingFlags(reading.Mappings) {
-		head = append(head, "the plan uses mapping "+flag+".")
+	if flags := packMappingFlags(reading.Mappings); len(flags) > 0 {
+		head = append(head, "the plan uses "+countNoun(len(flags), "mapping")+": "+strings.Join(flags, "; ")+".")
 	}
 	objects := packSummaryObjects(reading.Plan)
 	objects = append(objects, packGovernsLines(reading)...)

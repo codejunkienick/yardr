@@ -1,0 +1,120 @@
+{{- /* /pages/<id>, the page viewer: current version's files (images inline,
+       pages openable inert on the view and runnable on the sandbox origin,
+       other files as downloads), version history, comments and comment box. */}}
+{{define "content"}}
+{{- with .Data}}
+{{- $p := .}}
+<article class="wv-page" data-kind="{{$.Kind}}">
+  <header class="wv-head">
+    <a class="wv-back" href="{{at "/pages"}}">{{template "chev"}}Pages</a>
+    <h1 class="wv-title">{{.Title}}</h1>
+    <p class="wv-meta"><span class="wv-id">{{.ID}}</span><span class="wv-sep">·</span>v{{.Version}}{{with .Originator}}<span class="wv-sep">·</span>for {{.}}{{end}}<span class="wv-sep">·</span>{{if .Shared}}shared{{else}}private{{end}}{{if ne .Status "open"}}<span class="wv-sep">·</span>{{.Status}}{{end}}{{with .Depot}}<span class="wv-sep">·</span>{{.}}{{end}}{{with .PageFrom}}<span class="wv-sep">·</span>from <a class="wv-page-link" href="{{at "/beads/"}}{{.}}">{{.}}</a>{{end}}</p>
+    {{- if .Error}}
+    <p class="wv-callout">{{.Error}}</p>
+    {{- end}}
+  </header>
+  {{- if .Body}}
+  <section class="wv-block" id="body">
+    <div class="wv-prose"><p>{{.Body}}</p></div>
+  </section>
+  {{- end}}
+  {{- with .Current}}
+  <section class="wv-block" id="current">
+    <h2 class="wv-sh"><span>Current version</span><span class="wv-sh__count">v{{.Version}} · {{clock .At}} · {{.Author}}</span></h2>
+    {{- if .Note}}
+    <p class="wv-page-note">{{.Note}}</p>
+    {{- end}}
+    <div class="wv-page-files">
+      {{- range .Files}}
+      {{- $kind := .Kind}}
+      {{- if $p.IsMissing .Hash}}
+      <p class="wv-faint">{{$p.FileLabel .}}: the yard no longer has it</p>
+      {{- else if eq $kind "page"}}
+      <div class="wv-page-file">
+        <div class="wv-page-file__info">
+          <span class="wv-page-file__name">{{$p.FileLabel .}}</span>
+          <span class="wv-page-file__meta">HTML page · {{$p.FileSize .Bytes}}</span>
+        </div>
+        <div class="wv-page-file__actions">
+          <a class="wv-btn wv-btn--primary" href="{{at (blobURL .Hash .Name)}}" hx-boost="false">Open</a>
+          {{- if $p.RunBase}}
+          <a class="wv-btn" href="{{$p.RunBase}}{{blobURL .Hash .Name}}" hx-boost="false">Run</a>
+          {{- end}}
+        </div>
+      </div>
+      {{- else if eq $kind "image"}}
+      <figure class="wv-page-img">
+        <img src="{{at (blobURL .Hash .Name)}}" alt="{{$p.FileLabel .}}">
+        <figcaption class="wv-page-file__meta">{{$p.FileLabel .}} · {{$p.FileSize .Bytes}}</figcaption>
+      </figure>
+      {{- else}}
+      <div class="wv-page-file">
+        <div class="wv-page-file__info">
+          <span class="wv-page-file__name">{{$p.FileLabel .}}</span>
+          <span class="wv-page-file__meta">{{$kind}} · {{$p.FileSize .Bytes}}</span>
+        </div>
+        <div class="wv-page-file__actions">
+          <a class="wv-btn" href="{{at (blobURL .Hash .Name)}}" hx-boost="false">Download</a>
+        </div>
+      </div>
+      {{- end}}
+      {{- end}}
+    </div>
+  </section>
+  {{- end}}
+  <section class="wv-block" id="versions">
+    <h2 class="wv-sh"><span>Versions</span><span class="wv-sh__count">{{len .Versions}}</span></h2>
+    <ol class="wv-notes">
+      {{- range .VersionsDesc}}
+      <li class="wv-note">
+        <header class="wv-note__head">
+          <span><strong>v{{.Version}}</strong> · <span{{if $p.Person .Author}} class="wv-person"{{end}}>{{.Author}}</span>{{with .Ref}} · from <a class="wv-page-link" href="{{at "/beads/"}}{{.}}">{{.}}</a>{{end}}</span>
+          <time datetime="{{.At.UTC.Format "2006-01-02T15:04:05Z"}}">{{clock .At}}</time>
+        </header>
+        {{- if .Note}}
+        <p>{{.Note}}</p>
+        {{- end}}
+        {{- range .Files}}
+        {{- $kind := .Kind}}
+        {{- if $p.IsMissing .Hash}}
+        <p class="wv-faint">{{$p.FileLabel .}}: the yard no longer has it</p>
+        {{- else if eq $kind "page"}}
+        <p class="wv-note__file"><a href="{{at (blobURL .Hash .Name)}}" hx-boost="false">{{$p.FileLabel .}}</a>{{if $p.RunBase}} <span class="wv-sep">·</span> <a href="{{$p.RunBase}}{{blobURL .Hash .Name}}" hx-boost="false">run</a>{{end}} <span class="wv-faint">({{$p.FileSize .Bytes}})</span></p>
+        {{- else if eq $kind "image"}}
+        <p class="wv-note__file"><a href="{{at (blobURL .Hash .Name)}}" hx-boost="false">{{$p.FileLabel .}}</a> <span class="wv-faint">({{$p.FileSize .Bytes}})</span></p>
+        {{- else}}
+        <p class="wv-note__file"><a href="{{at (blobURL .Hash .Name)}}" hx-boost="false">{{$p.FileLabel .}}</a> <span class="wv-faint">({{$p.FileSize .Bytes}})</span></p>
+        {{- end}}
+        {{- end}}
+      </li>
+      {{- else}}
+      <li class="wv-none">No version published yet.</li>
+      {{- end}}
+    </ol>
+  </section>
+  <section class="wv-block" id="comments">
+    <h2 class="wv-sh"><span>Comments</span>{{if .Comments}}<span class="wv-sh__count">{{len .Comments}}</span>{{end}}</h2>
+    <ol class="wv-notes">
+      {{- range .Comments}}
+      <li class="wv-note">
+        <header class="wv-note__head"><span{{if $p.Person .Author}} class="wv-person"{{end}}>{{.Author}}</span><time datetime="{{.At.UTC.Format "2006-01-02T15:04:05Z"}}">{{clock .At}}</time></header>
+        <p>{{.Text}}</p>
+      </li>
+      {{- else}}
+      <li class="wv-none">No comment yet.</li>
+      {{- end}}
+    </ol>
+  </section>
+  {{- if .As}}
+  <form class="wv-block" method="post" action="{{at .Self}}" hx-post="{{at .Self}}" hx-push-url="false">
+    {{template "csrf"}}
+    <h2 class="wv-sh"><span>Comment as {{.As}}</span></h2>
+    <div class="wv-ask__row">
+      <input class="wv-field" type="text" id="{{.CommentID}}" hx-preserve="true" name="comment" placeholder="Write a comment" aria-label="Comment">
+      <button class="wv-btn" type="submit">Comment</button>
+    </div>
+  </form>
+  {{- end}}
+</article>
+{{- end}}
+{{end}}

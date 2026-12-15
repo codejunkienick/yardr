@@ -183,8 +183,8 @@ type PausedGroup struct {
 }
 
 // SignedOutKind is a harness kind whose sign-in was lost: when its harness
-// last stopped at its login screen, and which crew member or group's
-// session it was.
+// last met a nudge saying it is not logged in, and which crew member or
+// group's session it was.
 type SignedOutKind struct {
 	Kind  string    `json:"kind"`
 	At    time.Time `json:"at"`

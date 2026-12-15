@@ -380,8 +380,16 @@ func TestOwnBeadsLeavesOutWhatTheReaderMayNotSee(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := api.AddDep(ctx, holder.ID, seen.ID, store.DepBlocks, "", "", "ada"); err != nil {
+	// A holder the reader sees, held after the hidden one, does not take its
+	// place: the row reads unblocked, as the oldest holder is unseen.
+	next, err := api.CreateBead(ctx, store.NewBead{Title: "Seen holder", For: "bob"}, "bob")
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, h := range []string{holder.ID, next.ID} {
+		if err := api.AddDep(ctx, h, seen.ID, store.DepBlocks, "", "", "ada"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	owned.SetPolicy(policyFunc(func(_ context.Context, _ *bolt.Tx, actor string, act store.Action, obj store.Object) error {
 		if act == store.ActSee && obj.Kind == store.KindBead && (obj.Name == hidden.ID || obj.Name == holder.ID) {
@@ -398,6 +406,11 @@ func TestOwnBeadsLeavesOutWhatTheReaderMayNotSee(t *testing.T) {
 	}
 	if own[0].BlockedBy != "" {
 		t.Fatalf("seen work is blocked by %q, want none where the holder is unseen", own[0].BlockedBy)
+	}
+	// The listing's waits_on ends at the unseen holder the same way.
+	listed, err := api.ListBeads(ctx, store.BeadFilter{Viewer: "ada"})
+	if err != nil || len(listed) != 2 || listed[0].ID != seen.ID || len(listed[0].WaitsOn) != 0 {
+		t.Fatalf("ada's listing = %+v, %v, want the seen work waiting on nothing", listed, err)
 	}
 }
 

@@ -233,6 +233,7 @@ func TestRunAskDevicePair(t *testing.T) {
 	t.Run("refusals", runAskDevicePairRefusals)
 	t.Run("address", runAskDevicePairAddress)
 	t.Run("QR string", testDevicePairQR)
+	t.Run("own, filed by the yard", runAskDevicePairOwn)
 }
 
 // The user whose pairing it is approves their own next device by the
@@ -269,6 +270,78 @@ func runAskDevicePairSelf(t *testing.T) {
 	}
 	if done.Pairing != nil {
 		t.Fatalf("a user add answered a pairing %+v", done.Pairing)
+	}
+}
+
+// DevicePairAskOwn files the user's own pairing card as the yard, asked of
+// the user with requested_by naming them, on a new bead: the card today's
+// pairing card is, which the user approves for the code and the QR. While
+// one the yard asked of them stands open, it answers that card and files
+// no second; another user's card is no answer, and a word that is not one
+// is refused before anything is filed.
+func runAskDevicePairOwn(t *testing.T) {
+	y := devicePairYard(t)
+	y.SetPairAddress(func() (string, error) { return "https://mac.example.net", nil })
+	if _, err := y.AddUser(y.ctx, "eve", "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	filed, err := y.DevicePairAskOwn(y.ctx, "eve", "laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, err := y.Notes(y.ctx, filed.Bead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 1 || notes[0].Seq != filed.Ask || notes[0].Author != "yard" {
+		t.Fatalf("notes on the new bead = %+v, want the one ask by the yard", notes)
+	}
+	ask, err := ParseAsk(notes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ask.To != "eve" || !slices.Contains(ask.Context, "requested_by: eve") || ask.Run == nil ||
+		!slices.Equal(ask.Run.Argv, []string{"user", "device", "pair", "eve", "laptop"}) ||
+		!strings.Contains(strings.Join(ask.Run.Does, " "), "opens a pairing for the device laptop of eve, reached at https://mac.example.net.") {
+		t.Fatalf("the ask = %+v, want eve's own pairing card asked of eve", ask)
+	}
+	head, err := y.Head(y.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := y.DevicePairAskOwn(y.ctx, "eve", "phone"); err != nil || again.Bead != filed.Bead || again.Ask != filed.Ask {
+		t.Fatalf("a second filing = %+v, %v, want the open card %+v", again, err, filed)
+	}
+	if now, _ := y.Head(y.ctx); now != head {
+		t.Fatalf("answering the open card wrote %d events", now-head)
+	}
+	for _, c := range []struct{ user, device, want string }{
+		{"eve", "laptop --url https://elsewhere.example", "is not one word"},
+		{"nobody", "laptop", "not found"},
+	} {
+		if _, err := y.DevicePairAskOwn(y.ctx, c.user, c.device); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("filing %s's %q = %v, want %q", c.user, c.device, err, c.want)
+		}
+	}
+	if now, _ := y.Head(y.ctx); now != head {
+		t.Fatalf("the refused filings wrote %d events", now-head)
+	}
+	if ada, err := y.DevicePairAskOwn(y.ctx, "ada", "tablet"); err != nil || ada.Bead == filed.Bead {
+		t.Fatalf("ada's own card = %+v, %v, want a bead of its own", ada, err)
+	}
+	if _, err := y.ApproveAsk(y.ctx, filed.Bead, filed.Ask, "mckean", true, nil, 0); err == nil {
+		t.Fatal("the operator approved eve's own card")
+	}
+	done, err := y.ApproveAsk(y.ctx, filed.Bead, filed.Ask, "eve", true, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := done.Pairing; p == nil || p.User != "eve" || p.Device != "laptop" || !strings.HasPrefix(p.QR, "https://mac.example.net#"+p.Code) {
+		t.Fatalf("eve's approval answered %+v, want the pairing and its QR", done.Pairing)
+	}
+	// Approved, the card stands open no more: the next filing is a new card.
+	if next, err := y.DevicePairAskOwn(y.ctx, "eve", "phone"); err != nil || next.Bead == filed.Bead {
+		t.Fatalf("filing after the approval = %+v, %v, want a new card", next, err)
 	}
 }
 

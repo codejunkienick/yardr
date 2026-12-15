@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -178,6 +179,17 @@ func packApplyReplaceRefusals(t *testing.T) {
 	largeSeq := y.ask(t, ask, "yardmaster")
 	if got := y.asked(t, largeSeq); got.Ask.Run == nil || got.Ask.Run.Pack == nil || got.Ask.Run.Pack.Summary {
 		t.Fatalf("large --replace card = %+v, want whole (non-summary) card", got.Ask.Run)
+	}
+	// Its diff, derived from both texts, is not counted again: a script cut
+	// to a shim carries about 190 KiB of text and as much again of diff.
+	var cut strings.Builder
+	for i := 0; cut.Len() < 190<<10; i++ {
+		fmt.Fprintf(&cut, "echo line %d of the old script\n", i)
+	}
+	cutPlan := AskPlan{Objects: []AskPlanObject{replaceFile("scripts/merge-local", cut.String(), "#!/bin/sh\nexec merge\n")}}
+	y.setPack(&fakePack{label: "embedded in yardr test1", kind: "git", depot: "web", plan: &cutPlan, noSources: true})
+	if _, err := y.AddAsk(y.ctx, y.bead, ask, "yardmaster"); err != nil {
+		t.Fatalf("--replace cutting a script to a shim: AddAsk = %v, want a whole card", err)
 	}
 	y.setPack(&fakePack{label: "embedded in yardr test1", kind: "git", depot: "web", plan: &AskPlan{}, noSources: true})
 	for _, argv := range []string{

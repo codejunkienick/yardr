@@ -19,6 +19,7 @@ yardr timer add --in 30m --to mckean --unless bead=yardr-1a2b,stage=review - <<'
 yardr-1a2b is stuck in new
 TIMER
 
+yardr timer set t3 --in 2h               # a new time; the id and the reason stay
 yardr timer list                         # those you set and those that tell you
 yardr timer list --all                   # the operator: every timer of the yard
 yardr timer rm t3
@@ -48,6 +49,15 @@ yardr starts, and a heredoc with a quoted delimiter expands nothing.
 | `--every 1d` | each period, first one period from now, for 7 days or `--for <duration>` |
 
 Durations are Go's (`90s`, `40m`, `12h`) or whole days (`7d`).
+
+## Changing one
+
+`yardr timer set <id> [--in <duration> | --at <time> | --every <duration>
+[--for <duration>]] [<reason|->]` changes a timer you set: a new time, taken
+as `timer add` takes it, a new reason, or both. What you leave out stays (a
+new `--every` without `--for` keeps how long the timer runs), and so do its id,
+whom it tells and its `--unless`. A change is no new timer, so it is taken at
+the limit too.
 
 ## Who sets one, and for whom
 
@@ -148,8 +158,9 @@ deleted) is dropped, with `timer_dropped`.
 
 ## Where timers are seen
 
-- `yardr timer list`: the timers you set and those that tell you; `--all`,
-  for the operator, every timer. `--json` prints the records: `id`, `by`,
+- `yardr timer list`: the timers you set and those that tell you, and how
+  many of `timer_limit` you have set (`2 of 5 live timers set by you`);
+  `--all`, for the operator, every timer, with no count. `--json` prints the records: `id`, `by`,
   `to`, `to_user`, `reason`, `set_at`, `due`, `every`, `ends`, `unless`,
   `fired`.
 - `yardr prime --crew <name>`: a crew member's live timers, under `##
@@ -165,7 +176,7 @@ asks the yardmaster, who files the command as a general card
 
 | event | when | carries |
 |---|---|---|
-| `timer_set` | a timer was set | `timer`, `to`, `due`, `reason`, `every`, `ends`, `unless` |
+| `timer_set` | a timer was set, or changed (`timer set`) | `timer`, `to`, `due`, `reason`, `every`, `ends`, `unless` |
 | `timer` | it fired | `timer`, `by`, `to`, `reason`, `text`, `set_at`, `late`, `last`, `unless` |
 | `timer_dropped` | its `--unless` held, or its receiver is gone | `timer`, `by`, `to`, `reason`, `why` |
 | `timer_removed` | `yardr timer rm` | `timer`, `by`, `to`, `reason` |
@@ -174,5 +185,5 @@ A firing to a user is two events: the `mail` the user reads (with `timer`,
 the id) and the `timer` event. Of these the [web feed](web.md) shows the
 firing, once; `yardr events` shows all of them.
 
-From Go: `store.API`'s `AddTimer`, `Timers`, `RemoveTimer`, and
+From Go: `store.API`'s `AddTimer` (which changes a timer when `NewTimer.ID` names it), `Timers`, `RemoveTimer`, and
 `FireTimers`, which the daemon calls on each pass with its clock.

@@ -369,7 +369,7 @@ func (s setupState) limitsStep() setupStep {
 		}
 	}
 	step.Detail = "no source named aiquokka is declared, so no route can gate on a subscription's use"
-	step.Next = "yardr source add aiquokka, once aiquokka is on PATH (installing it: yardr docs integrations)"
+	step.Next = aiquokkaInstallAndAdd
 	return step
 }
 

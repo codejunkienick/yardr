@@ -180,11 +180,11 @@ func (s *Server) handlePackFile(w http.ResponseWriter, r *http.Request) {
 
 // packFilePage reads one file of the full text behind a summary card. The
 // texts are the operator's configuration, so the page opens only for the
-// card's own reader: a view that acts as an operator, on an ask that is open
-// and put to that user, as the bead's page lists it. Any other request gets
-// the words of an ask that is not there: another viewer, a user who is no
-// operator now, a closed ask, a whole card, a file past the last. So the
-// page never tells a viewer who may not read it that a card exists.
+// card's own reader: a view that acts as an operator, on an ask that is open or
+// put aside and put to that user, as the bead's page lists it. Any other
+// request gets the words of an ask that is not there: another viewer, a user
+// who is no operator now, a closed ask, a whole card, a file past the last. So
+// the page never tells a viewer who may not read it that a card exists.
 func (s *Server) packFilePage(ctx context.Context, id, askWord, nWord string) (*PackFilePage, error) {
 	gone := fmt.Errorf("ask %s of bead %s has no file for you to read: %w", askWord, id, store.ErrNotFound)
 	seq, err := strconv.ParseUint(askWord, 10, 64)

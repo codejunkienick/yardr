@@ -59,6 +59,24 @@ func TestReplaceImage(t *testing.T) {
 	}
 }
 
+// writeExecutable copies src to path, a new program, while no fork can begin:
+// Linux does not start a file that any process holds open for writing, and a
+// child forked beside the copy, by a test run in parallel, holds the
+// descriptor until it execs (the hold of scripttest's launcher).
+func writeExecutable(path string, src io.Reader) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	dst, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		return err
+	}
+	return dst.Close()
+}
+
 // installBuild makes a copy of the test binary the build rev: written beside
 // bins/yardr, stamped mtime and renamed over it, as go install does, with
 // the rev file written first so that no one reads the new binary beside the
@@ -75,14 +93,7 @@ func installBuild(t *testing.T, bins, rev string, mtime time.Time) {
 	}
 	defer src.Close()
 	tmp := filepath.Join(bins, "yardr.tmp")
-	dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(dst, src); err != nil {
-		t.Fatal(err)
-	}
-	if err := dst.Close(); err != nil {
+	if err := writeExecutable(tmp, src); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(tmp, mtime, mtime); err != nil {
@@ -97,6 +108,7 @@ func installBuild(t *testing.T, bins, rev string, mtime time.Time) {
 }
 
 func TestRealExecReplaceKeepsTheSocket(t *testing.T) {
+	t.Parallel()
 	// A build made without a VCS stamp carries no revision, and only its
 	// file's time says it is newer: it was taken for a stop, and the server
 	// ended, its socket and pidfile gone, instead of execing it.

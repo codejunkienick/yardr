@@ -360,7 +360,7 @@ func TestOpenListingsDoNotReadClosedBeads(t *testing.T) {
 	}
 	write()
 	before := s.BeadReads()
-	if ms, err := s.Recall(ctx, "", ""); err != nil || len(ms) != 1 {
+	if ms, err := s.Recall(ctx, "", ""); err != nil || len(ms.Memories) != 1 {
 		t.Fatalf("recall = %+v %v", ms, err)
 	}
 	if got := s.BeadReads() - before; got != kept+1 {

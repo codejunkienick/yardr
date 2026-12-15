@@ -80,7 +80,8 @@ re-entered.
 
 **How agents are attributed.** The agent runs in a herdr tab created with
 its identity in the environment: `YARDR_ACTOR` (the agent's name,
-`<bead>-<stage>`), `YARDR_BEAD`, `YARDR_SESSION`, `YARDR_STAGE`,
+`<bead>-<stage>`, cut to end in a digest of the two where that is over 32
+characters), `YARDR_BEAD`, `YARDR_SESSION`, `YARDR_STAGE`,
 `YARDR_GROUP`, `YARDR_KIND`, `YARDR_MODEL`, `YARDR_GIT_SYSTEM_CLEAN`, `YARDR_HOME` and `YARDR_BIN`.
 Nothing depends on the agent exporting anything: every event its `yardr`
 commands log names it as actor.
@@ -120,11 +121,14 @@ no agent to ack (exec, manual, peer).
 
 **Done waits for a clean worktree.** The session's own `yardr bead done`
 is refused while the worktree its handle names has uncommitted changes.
-The refusal names each changed file, with the three ways out: commit
+The refusal names each changed file, with the four ways out: commit
 them, remove them, or attach them to a note (`yardr bead note <id>
---file <path>`) and remove them; once the worktree reads clean the same
-done passes. A person moving the bead is not gated, nor is a session
-whose handle names no worktree.
+--file <path>`) and remove them, or stash them with
+`git stash push --include-untracked -m "<id>: <why>" -- <paths>`;
+once the worktree reads clean the same done passes. The stash belongs
+to the repository, so it outlives the worktree and is read back with
+`git stash show -p --include-untracked`. A person moving the bead is not
+gated, nor is a session whose handle names no worktree.
 
 The telling reaches the session whatever its pane shows, unless its agent
 is stopped on a usage limit (below). When the pane shows the harness's
@@ -440,9 +444,11 @@ the old tip from the merger's note and runs
 conflict-resolution changes: that both sides' intent was kept, the merger's
 note names every conflicting file, and the test result is credible. It does
 not redo the original feature review. If the resolution is sound, it notes
-the range-diff and reports `done-safe` to go straight to `approved` if the
-resolution touches nothing on the security list, or `done` to send it through
-`review-security` if it does; otherwise it sends the bead to `new` or `decide`
+the range-diff and reports `done-safe`, to go straight to `approved`, only
+when the whole branch (`git diff <base>...HEAD`), not just the resolution,
+touches nothing on the security list. When the branch touches any of it, it
+reports `done`, and the bead goes on to `review-security` for a full security
+review. If the resolution is not sound, it sends the bead to `new` or `decide`
 with a concrete finding.
 
 ### Then once more, for security alone
@@ -534,7 +540,21 @@ exits.
 1. brings the base up to `YARDR_PUSH` where it names a remote, fast-forward
    only, so the branch is rebased onto the remote's commits and not a
    stale base; a base that diverged from the remote's branch reports
-   `failed` with a note saying so, and is never merged or forced. It then
+   `failed` with a note saying so, and is never merged or forced. Before it
+   rewrites anything it holds `yard/<bead>` to what was reviewed: every report
+   of a done outcome (`bead done`, `review`, the web page, a card, a rule, an
+   answer to a stage ask, a linked yard's return) keeps the commit the branch
+   is at as the bead's `tip` (metadata), or `none` where it finds no branch or
+   cannot read it, and a branch that holds anything
+   else, such as a commit the done agent or something it left running made
+   after that last done, reports `failed` (to `new`; to `open` for a train)
+   with a note naming the commits, or saying the branch was rewritten. With a
+   `tip` of `none` that is any commit over the base. Each rewrite merge-local
+   makes of the branch (the rebase, the lowered table, the squash) is kept as
+   the new `tip`, so a landing run again after a hold does not refuse its own
+   work; a fix made by hand on a held bead's branch goes back to be reviewed
+   like any other. A bead with no `tip`, reported done before one was kept,
+   lands as it is, and the log says so. It then
    rebases `yard/<bead>` onto the base in the bead's worktree, if the base
    moved; on a conflict it aborts the rebase and asks the flow what it
    allows (`prime --bead --json`) before it moves: the `conflict` outcome
@@ -800,8 +820,9 @@ clean) and:
    its resolution, and reports `yardr bead done`, which the flow sends to
    `review`.
 
-The reviewer then checks only the resolution with a range-diff and advances
-the bead to `approved`. The assembly picks it up again: `main` no longer
+The reviewer then checks only the resolution with a range-diff and sends
+the bead to `approved`, by way of `review-security` where the branch touches a
+security path (section 3). The assembly picks it up again: `main` no longer
 moved past the branch, so it runs the checks and fast-forwards. If `main`
 moved again in the meantime and conflicts again, the bead goes back to
 `merge`.
@@ -1095,7 +1116,9 @@ yardr-x7wf closes`, `footplate-xq35  waits until yardr-x7wf is in
 review`). A ready bead held only by its group is listed too, with the
 route that matched it and the group's count and limit
 (`footplate-xq35  new  waits for builders (2 of 2) by route k2abc
-(label difficulty:1)`).
+(label difficulty:1)`). `yardr bead list` marks a bead held now in its
+STATUS column with what holds it (`open,waits:yardr-x7wf`, `+` between
+two blockers), and its `--json` rows carry the handles as `waits_on`.
 
 Both flags are for kind `blocks` only. `--at` names a stage of the
 target's own flow and `--until` a stage of the blocker's, and a stage
@@ -2309,13 +2332,18 @@ yard's CI (the section above), it waits in `approved`, and from there either a
 maintainer merges it on GitHub or the yard does. The yard does for the beads
 that carry the label `merge-ok`, with [`contrib/assembly/merge-pr`](../contrib/assembly/merge-pr),
 the `cmd` of an `exec` group of its own (`pr-merges`, limit 1, so one merge
-at a time) that a yard-default route sends them to. The label is the whole
+at a time) that yard-default routes send them to. The label is the whole
 of the permission: the reviewer gives it to a bot's bump of Go modules and
-to nothing else, and a maintainer's yes for any other pull request is one
-command that gives it with the head commit they looked at:
+to nothing else, and a maintainer's yes for any other pull request is the
+card `approved` puts in their Decide. Its pick of merge records the head the
+card showed as `merge_head`, adds the label and moves the bead to `merging`,
+in one write; a push after the card was put refuses the pick. Without the
+card, the yes is one command that gives the label with the head commit they
+looked at, and a move:
 
 ```sh
 yardr bead update <id> --add-label merge-ok --meta merge_head=<sha>
+yardr bead advance <id> --to merging
 ```
 
 A bead's agent gives `merge-ok` on its own bead only, which is all the
@@ -2369,9 +2397,16 @@ yardr group add pr-merges --runner exec --limit 1 \
   --set cmd="$HOME/.yardr/scripts/merge-pr" \
   --set env_file="$HOME/.yardr/env/pr-merges.env" \
   --set log="$HOME/.yardr/logs/pr-merges.log"
+yardr route add --stage merging --type pr --originator any \
+  --group pr-merges --note "the yard merges a pr bead a maintainer's card said merge to"
 yardr route add --stage approved --type pr --label merge-ok --originator any \
   --group pr-merges --note "the yard merges a pr bead marked merge-ok; the label outranks a depot's approved/pr to decisions"
 ```
+
+The route for `merging` takes the maintainers' yes; the one for `approved`
+takes a bead that arrives with the label, the reviewer's yes to a bot's bump,
+which then gets no card. A yard without the second route has that bead wait
+for the card too.
 
 A group whose cmd sets `YARDR_LAND=squash` merges a branch of the repository's
 own as one commit on the base, with the pull request's title and body as its

@@ -70,6 +70,9 @@ func sitAt(t *testing.T, st store.API, user, kind, screen string) {
 		handle[store.HarnessLoginKey] = screen
 	}
 	// Not Fatal: the relay calls this from a goroutine of its own.
+	if err := st.CrewStartingFor(context.Background(), "yardmaster", user, handle); err != nil {
+		t.Error(err)
+	}
 	if err := st.CrewStartedFor(context.Background(), "yardmaster", user, handle); err != nil {
 		t.Error(err)
 	}

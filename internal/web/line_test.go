@@ -942,7 +942,7 @@ func TestShellStream(t *testing.T) {
 	three := "/beads/" + f.byTitle()["three"].ID
 	formats := map[string]string{"/": "home", "/flows": "card", "/beads": "seq", three: "seq",
 		"/depots": "seq", "/groups": "seq", "/routes": "seq", "/peers": "seq", "/deps": "seq", "/limits": "seq",
-		"/line": "", "/sessions": "", "/crew": "", "/config": ""}
+		"/line": "", "/sessions": "", "/crew": "", "/config": "", "/people": ""}
 	for path, format := range formats {
 		body := f.get(path).body
 		if want := shellOpen(head, format); !strings.Contains(body, want) {

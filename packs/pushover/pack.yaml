@@ -6,9 +6,10 @@
 #   yardr connector apply pushover --source-env pushover=<file> --notify <user>=pushover,<file>
 #
 # The source is named pushover: yardr knows Pushover as this connector alone.
-# The declaration is the file docs/pushover.md has, to the byte, with one
-# line more: notify's image, which names the command beside it that sends
-# a picture (the page's file has none, for there is no command by hand).
+# The declaration is the file docs/pushover.md has, to the byte, with the
+# lines more that the command beside it brings: notify's image, which names
+# the command that sends a picture, and the need of jq, which it runs (the
+# page's file has neither, for there is no command by hand).
 name: pushover
 kind: source
 setup: SETUP.md

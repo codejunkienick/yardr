@@ -531,6 +531,8 @@ type BeadNote struct {
 	// Files are the files the note carries; absent on a note without
 	// any. `GET /blobs/<hash>` answers the bytes.
 	Files []BlobRef `json:"files,omitempty"`
+	// Ref names the bead a note is about: publisher on a version, page on a pointer.
+	Ref string `json:"ref,omitempty"`
 }
 
 // AboutBead is one bead an ask is about, a step away from the card.
@@ -636,6 +638,8 @@ type BeadView struct {
 	// Now is the live session and latest recorded activity, when either
 	// remains. Absent on one of another yard's.
 	Now *BeadNow `json:"now,omitempty"`
+	// PageFrom is the bead that published a page, absent on non-page beads.
+	PageFrom string `json:"page_from,omitempty"`
 }
 
 // BeadMove is one stage move of a bead: the stages it left and entered
@@ -715,9 +719,10 @@ func (s *Store) Bead(ctx context.Context, id string, viewer ...string) (*BeadVie
 	if err != nil {
 		return nil, err
 	}
+	pageFrom, _ := b.Metadata[MetaPageFrom].(string)
 	v := &BeadView{
 		ID: b.ID, Title: b.Title, Body: b.Body, Stage: b.Stage, Status: b.Status, Topic: topicOf(*b), Labels: b.Labels,
-		Notes: []BeadNote{}, Asks: []BeadAsk{}, Rounds: b.Rounds, Visited: b.Visited,
+		Notes: []BeadNote{}, Asks: []BeadAsk{}, Rounds: b.Rounds, Visited: b.Visited, PageFrom: pageFrom,
 	}
 	for _, n := range notes {
 		if n.Kind == NoteAsk || n.Kind == NoteAnswer {
@@ -728,7 +733,7 @@ func (s *Store) Bead(ctx context.Context, id string, viewer ...string) (*BeadVie
 		if kind == "" {
 			kind = NoteNote
 		}
-		v.Notes = append(v.Notes, BeadNote{Seq: n.Seq, Kind: kind, Author: n.Author, Text: n.Text, At: n.At, Via: n.Via, Files: n.Files})
+		v.Notes = append(v.Notes, BeadNote{Seq: n.Seq, Kind: kind, Author: n.Author, Text: n.Text, At: n.At, Via: n.Via, Files: n.Files, Ref: n.Ref})
 	}
 	for _, r := range asks {
 		if r.AskErr != nil {

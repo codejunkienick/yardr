@@ -75,7 +75,7 @@ which only a person or a crew member does. An advance along the edge
 listener, `SessionScreen`, `InterruptSession`, `Line`, `Prime`, `Teammates`, `TelemetryShow`,
 `TelemetrySet`, `DevicePairState` and `DevicePairClose`, whose socket class
 is operator,
-and `UninviteTeammate`, whose socket class
+and `UninviteTeammate` and `InviteTeammate`, whose socket class
 is agent.
 
 It is a line against mistakes, not a wall. Every agent runs as the one OS
@@ -335,6 +335,8 @@ Mail was sent within the yard, or came from a linked yard for one of this yard. 
 | `data.files[].bytes` | number | how many bytes it is |
 | `data.via` | string, may be absent | the [device](#over-the-network) the sender wrote through; absent on mail written on the yard's own machine. Every event a device's call writes as its user carries it, a `noted` and a `mail_read` too |
 | `data.on` | string, may be absent | the sender's client's word on what its window showed when the mail was written, as [`Mail`](#mail) folds it; absent when it said nothing. Shown as stored, never checked |
+| `data.answered` | number, may be absent | the seq of the mail this answers; absent on mail that starts a conversation |
+| `data.answered_preview` | string, may be absent | the answered mail's first-line preview, at most 60 runes plus `…` when cut; absent on old replies and replies written without one |
 
 ### Mail to a linked yard: `mail` with `to_peer`
 
@@ -342,7 +344,7 @@ Mail was queued for one of a linked yard: the conversation with `<data.to>@<data
 
 ```json
 {
-  "seq": 205,
+  "seq": 207,
   "kind": "mail",
   "actor": "jo",
   "data": {
@@ -370,7 +372,7 @@ A user or a crew member acknowledged its mail: either everything through `data.t
 
 ```json
 {
-  "seq": 207,
+  "seq": 209,
   "kind": "mail_read",
   "data": {
     "reader": "jo",
@@ -393,13 +395,13 @@ A crew member acknowledged its inbox through at least one non-mail delivery, suc
 
 ```json
 {
-  "seq": 358,
+  "seq": 370,
   "kind": "inbox_read",
   "actor": "signalman",
   "data": {
     "reader": "signalman",
     "session": "",
-    "through": 356
+    "through": 368
   },
   "at": "2026-10-08T09:30:00Z"
 }
@@ -421,13 +423,13 @@ The yard typed an inbox line into a crew member's pane and advanced its notified
 
 ```json
 {
-  "seq": 357,
+  "seq": 369,
   "kind": "inbox_shown",
   "actor": "signalman",
   "data": {
     "reader": "signalman",
     "session": "",
-    "through": 356
+    "through": 368
   },
   "at": "2026-10-08T09:30:00Z"
 }
@@ -499,7 +501,7 @@ The daemon saw a crew member's session do something else than before. Any other 
 
 ### A crew member's login: `crew_login`
 
-A crew member's session sat down at its harness's login screen or left it, or the yard began or stopped leading that login: `data.login_screen` and `data.login_led` are the two facts as they stand now, as `Crew` says them. It is raised once for the change, not for every write the yard makes of the session's record. A session that starts or stops has the event of that, `crew_started` or `crew_stopped`, and this one is not raised besides. Like the others whose kind begins `crew_` it carries less than what changed: read `Crew` again on it. An event with `data.user` is of that user's conversation session, which `Crew` does not list: a client that shows the crew member's own session passes it over.
+A crew member's session's harness was found not logged in (its login screen, or a nudge answered that it is not logged in) or logged in again, or the yard began or stopped leading that login: `data.login_screen` and `data.login_led` are the two facts as they stand now, as `Crew` says them. It is raised once for the change, not for every write the yard makes of the session's record. A session that starts or stops has the event of that, `crew_started` or `crew_stopped`, and this one is not raised besides. Like the others whose kind begins `crew_` it carries less than what changed: read `Crew` again on it. An event with `data.user` is of that user's conversation session, which `Crew` does not list: a client that shows the crew member's own session passes it over.
 
 ```json
 {
@@ -518,7 +520,7 @@ A crew member's session sat down at its harness's login screen or left it, or th
 | `seq` | number | the event's seq |
 | `kind` | string | `crew_login` |
 | `data.crew` | string | the crew member |
-| `data.login_screen` | bool | whether the session now sits at its harness's login screen, as `login_screen` of `Crew` |
+| `data.login_screen` | bool | whether the session's harness is now not logged in, as `login_screen` of `Crew` |
 | `data.login_led` | bool | whether the yard now leads a login for it, as `login_led` of `Crew` |
 
 ### A notification: any event with `notified`
@@ -571,7 +573,7 @@ A user acknowledged their notifications, in this client or another.
 
 ```json
 {
-  "seq": 209,
+  "seq": 211,
   "kind": "notifications_read",
   "data": {
     "reader": "jo",
@@ -721,7 +723,7 @@ A hook's thread made its bounded few beads in a day, so the event that would hav
 
 ```json
 {
-  "seq": 185,
+  "seq": 187,
   "kind": "flap_held",
   "actor": "yard",
   "data": {
@@ -902,16 +904,17 @@ nothing else. What is not the same:
   `AnswerAsk`, `DeferAsk`, `DeclineAsk`, their three guarded writes,
   `TakeBackAsk`, `TakeBead`, `AddNote`, `MoveBead`,
   `GiveSecret`, `ApproveAsk`, `TelemetrySet`, `PutStageFile`,
-  `PutPrompt`, `PutGroupSettings`, `PutRoute`, `CopyRepoFlows` and `IdentityHeldPayloads`, may be left out: the yard fills in the user. One that names anyone else is refused with the
+  `PutPrompt`, `PutGroupSettings`, `PutRoute`, `SetSwitch`, `CopyRepoFlows` and `IdentityHeldPayloads`, may be left out: the yard fills in the user. One that names anyone else is refused with the
   code `error` (`this device calls as jo: "actor" is jo or left out, not
   yardmaster`). One side of `Conversation` is the user: `a` left out is the
   user, and a conversation between two others is refused. So `GetUser`
   answers the device's user and no other; `Users` lists them all.
 - **`Settings` answers the promised keys alone**: `operator`, the
-  yard's description `yard_description`, `blob_max_bytes` and `files_max`,
+  yard's description `yard_description`, the yardmaster's name `yardmaster`,
+  `blob_max_bytes` and `files_max`,
   and the operator's own words to the agents, `operator_style` and
-  `operator_note`, and whether the yard is hosted, `hosted`, for a device
-  of an operator alone, and for none in a yard with no operator. No other
+  `operator_note`, whether the yard is hosted, `hosted`, and whether shell
+  cards may be filed, `shell_cards`, for a device of an operator alone, and for none in a yard with no operator. No other
   setting is answered on the listener. A
   `setting_changed` in the stream follows the same rule: it has its
   `value` only for a key the device is told, and for any other it has the
@@ -1391,19 +1394,19 @@ address that is `http://` unless its host is loopback** (`127.0.0.1`, `::1`,
 reads (mode 0600) or in the system's key store, never in a settings file.
 
 A secret, an approval, the grant list, the teammates list, a removal
-filing, a provider step, a code card's sign-in code, a session's screen, a depot's line and the yard's ready stages, the yard's providers and their recorded and current limits, the yard's sources and how each last answered, the yard's groups and routes, the telemetry switch, a stage
-file's or a prompt's save, a group's settings save, a route's change, a copy of a depot's flows, the messages a mapping card holds and
+or an invite filing, a provider step, a code card's sign-in code, a session's screen, a depot's line and the yard's ready stages, the yard's providers and their recorded and current limits, the yard's sources and how each last answered, the yard's groups and routes, the telemetry switch, a stage
+file's or a prompt's save, a group's settings save, a route's or a switch's change, a copy of a depot's flows, the messages a mapping card holds and
 a webhook delivery's body are what the yard holds
 to this itself, as far as it can see.
 [`GiveSecret`, `ApproveAsk`, `SourceGrants`, `Teammates`,
-`UninviteTeammate`, `ProviderStep`, `LoginCode`, `SessionScreen`, `Line`, `ReadyStages`, `Providers`, `ProviderStatus`, `SourceStatus`, `Limits`, `Groups`, `Routes`, `TelemetryShow`, `TelemetrySet`,
-`PutStageFile`, `PutPrompt`, `PutGroupSettings`, `PutRoute`, `CopyRepoFlows`, `IdentityHeldPayloads` and
+`UninviteTeammate`, `InviteTeammate`, `ProviderStep`, `LoginCode`, `SessionScreen`, `Line`, `ReadyStages`, `Providers`, `ProviderStatus`, `SourceStatus`, `Limits`, `Groups`, `Routes`, `TelemetryShow`, `TelemetrySet`,
+`PutStageFile`, `PutPrompt`, `PutGroupSettings`, `PutRoute`, `SetSwitch`, `CopyRepoFlows`, `IdentityHeldPayloads` and
 `HookPayload`](#for-the-operator-alone) are taken only from a request
 that reached the listener from the yard's own machine, where the proxy or
 tunnel that ends TLS stands (or a client on that machine) — the
 approval, `SessionScreen`, `Line`, `ReadyStages`, `Providers`, `ProviderStatus`, `SourceStatus`, `Limits`, `Groups`, `Routes`, the teammates
 calls, `LoginCode` (sealed or plain, as the code of a harness login is given), `IdentityHeldPayloads` and `HookPayload` also down the link from
-the edge, `PutStageFile`, `PutPrompt`, `PutGroupSettings`, `PutRoute` and `CopyRepoFlows` there on a hosted yard and, on any
+the edge, `PutStageFile`, `PutPrompt`, `PutGroupSettings`, `PutRoute`, `SetSwitch` and `CopyRepoFlows` there on a hosted yard and, on any
 other, when the call came sealed, and `GiveSecret` there for every secret on a
 hosted yard and, on any
 other, for every secret when the call came sealed from the operator's device and
@@ -1427,7 +1430,10 @@ alone, and through `ActCard` it is refused, in the approval's words where the
 request is in the clear. So is a pick that names `shown`, in
 [`AnswerAsk`](#answerask), [`AnswerAskExpected`](#answeraskexpected) or
 [`ActCard`](#actcard): it runs the commands filed to follow its card as an
-approval does, and crosses the link as an approval does. A pick that names none
+approval does, and crosses the link as an approval does. It is refused in words
+of its own: an approval's refusal sends the person to `yardr bead answer <bead>
+<ask> --approve` at the yard, a pick's to `yardr bead answer <bead> <ask>
+<option>`. A pick that names none
 runs none, and is served wherever it comes from. The grant list holds none either
 and approves nothing; it is held to the rule because the operator's device
 token goes with the request. A session's screen can show what an agent
@@ -1553,10 +1559,10 @@ when the request says it came to the router over https
 peer. The header is read for a yes here, as it is read for a no from the
 yard's own machine: without it, or saying anything but https, the call is
 refused as from any other machine. From the router's peer `ApproveAsk`,
-`TelemetrySet`, `PutStageFile`, `PutPrompt`, `PutGroupSettings`, `PutRoute` and `CopyRepoFlows` are refused
-as from anywhere else: down the link from the edge the approvals are taken,
-and the save and the copy as above, from the router never, and the switch is
-changed from neither.
+`InviteTeammate`, `TelemetrySet`, `SetSwitch`, `PutStageFile`, `PutPrompt`, `PutGroupSettings`, `PutRoute` and `CopyRepoFlows` are refused
+as from anywhere else: down the link from the edge the approvals and the
+invite filing are taken, and the save, the copy and `SetSwitch` as above, from the router never, and
+the telemetry switch is changed from neither.
 
 Where a proxy stands in front for devices alone, let it pass `/user/` and
 nothing more: the listener also serves `/hooks/` and `/peers/`. A header a
@@ -1576,7 +1582,7 @@ POST /call/Head
 {}
 
 {
-  "result": 202
+  "result": 204
 }
 ```
 
@@ -1586,7 +1592,7 @@ POST /call/Head
 
 ### `Settings`
 
-The yard's operator setting, when set, its description in the operator's words, and its caps on a file; to the devices of an operator, also the operator's words to their agents and whether the yard is a hosted one. `yardr chat` reads the operator only to name them when the current name is not a user of the yard; a client can omit this call when it already knows who it is for and sends no file.
+The yard's operator setting, when set, its description in the operator's words, and its caps on a file; to the devices of an operator, also the operator's words to their agents whether the yard is a hosted one and whether shell cards may be filed. `yardr chat` reads the operator only to name them when the current name is not a user of the yard; a client can omit this call when it already knows who it is for and sends no file.
 
 ```
 POST /call/Settings
@@ -1600,7 +1606,9 @@ POST /call/Settings
     "operator": "jo",
     "operator_note": "I read diffs, not prose",
     "operator_style": "show",
-    "yard_description": "The yard where the south team keeps its work."
+    "shell_cards": "false",
+    "yard_description": "The yard where the south team keeps its work.",
+    "yardmaster": "yardmaster"
   }
 }
 ```
@@ -1611,11 +1619,13 @@ POST /call/Settings
 | `operator_style` | string, may be absent | how the operator asked agents to work with them: `guide`, `show`, `work` or `report`; absent when the operator has not set one, and to a device of any user who is not an operator |
 | `operator_note` | string, may be absent | the one line the operator asked agents to know about them; absent as `operator_style` is |
 | `hosted` | string, may be absent | `true` where the yard is a hosted one, which the hosting service made and runs (its provisioner writes it when it makes the yard, [configuration.md](configuration.md#settings)); `false` or absent where its operator runs the yard. Absent too to a device of any user who is not an operator, whatever the yard is. Only `true` says the yard is hosted |
+| `shell_cards` | string, may be absent | `true` where the yardmaster may file a shell card, which a device of the operator turns on and off with [`SetSwitch`](#setswitch); `false` or absent where it may not. Absent too to a device of any user who is not an operator |
 | `yard_description` | string, may be absent | the yard's description in the operator's words, two or three sentences; absent when the operator has not set one |
+| `yardmaster` | string, may be absent | the name of the yard's yardmaster, the crew member that `ask_the_yardmaster` writes to; absent when the yard has not set one |
 | `blob_max_bytes` | string, may be absent | the most bytes `PutBlob` takes, and the most a file may be that is put with `PutBlobPart`, a whole number in a string; absent when the yard has not set one, and the cap is then 8388608 (8 MiB) |
 | `files_max` | string | how many files one mail or note may carry, a whole number in a string; the yard's own count, so a client needs no copy of the number |
 
-The operator's words are what every session of an agent reads when it starts (`yardr prime`), so the socket tells them to whoever calls, and every other setting with them. Over the network a device is told these keys alone: the words and `hosted` to a device of an operator and to no other, and to none in a yard with no operator; `yard_description` to every device. A `setting_changed` in a device's stream has its `value` only for a key the device is told; for any other it has the `key` and no `value`.
+The operator's words are what every session of an agent reads when it starts (`yardr prime`), so the socket tells them to whoever calls, and every other setting with them. Over the network a device is told these keys alone: the words, `hosted` and `shell_cards` to a device of an operator and to no other, and to none in a yard with no operator; `yard_description` and `yardmaster` to every device. A `setting_changed` in a device's stream has its `value` only for a key the device is told; for any other it has the `key` and no `value`.
 
 `hosted` is how a client down the link from the edge learns which yard it has reached: a hosted yard takes `GiveSecret` there from the operator's device for every secret, and any other yard for every secret when the call came sealed and for a harness login's code alone when it came plain; either takes a member's own sign-in code from their sealed device ([TLS is yours](#tls-is-yours-and-the-clients-rule)).
 
@@ -1732,10 +1742,10 @@ POST /call/Crew
 | `[].started_at` | time, may be absent | when the running session started |
 | `[].model` | string, may be absent | the model its config names; absent when it names none, and the harness's own is then used |
 | `[].kind` | string, may be absent | the harness kind its config names (`claude`, `codex`, ...); absent when it names none, and the yard's `default_kind` is then used |
-| `[].login_screen` | bool, may be absent | `true` while the running session sits at its harness's login screen, where it reads no mail until the harness is logged in; `status` may read `idle` or `blocked` there, and a client says "not logged in" instead, as `yardr chat` does. Absent while it does not, and while no session runs |
-| `[].login_led` | bool, may be absent | `true` while the yard leads a login for the session: it asked the operator how to log in, and the operator answers at their asks ([`UserAsks`](#userasks)) until the login is made and the session starts again. Absent otherwise. Only the session the yard asked for says it: another session of the same harness at its screen is logged in by the same login, and says only `login_screen` |
+| `[].login_screen` | bool, may be absent | `true` while the running session's harness is not logged in, whether its pane shows the harness's login screen or the harness answered a nudge that it is not logged in; it reads no mail until the harness is logged in; `status` may read `idle` or `blocked` there, and a client says "not logged in" instead, as `yardr chat` does. Absent while it does not, and while no session runs |
+| `[].login_led` | bool, may be absent | `true` while the yard leads a login for the session: it asked the operator how to log in, and the operator answers at their asks ([`UserAsks`](#userasks)) until the login is made and the session starts again. Absent otherwise. Only the session the yard asked for says it: another session of the same harness that is not logged in is logged in by the same login, and says only `login_screen` |
 
-Mail to a crew member that is not running is kept, and read when it next starts. A session at its harness's login screen reads none either: `login_screen` says it, and `login_led` that the yard leads the login. Both change with no change to the crew member's definition: read `Crew` again on a `crew_login` event, as on any other whose kind begins `crew_`.
+Mail to a crew member that is not running is kept, and read when it next starts. A session whose harness is not logged in reads none either: `login_screen` says it, and `login_led` that the yard leads the login. Both change with no change to the crew member's definition: read `Crew` again on a `crew_login` event, as on any other whose kind begins `crew_`.
 
 The reply carries each crew member whole, as `curl` shows it, but only the table above is promised. `model` and `kind` are what a client reads of the config. The rest is yardr's own, and a client ignores what it does not know. Over the network a device is sent the records without the operator's configuration: `dir`, the directory the crew member runs in; every key of `config` but `kind`, `model`, `provider`, `trust`, `greet`, `for`, `open_threads`, `set_state` and `mail_peers`, which leaves out the files and commands it names; and the handles of its sessions (`handle`, `starting` and `left`, in the member and in each of its `conversations`), which name that directory too. A device of an operator is sent all of it ([over the network](#over-the-network)).
 
@@ -1792,8 +1802,8 @@ POST /call/GetCrew
 | `started_at` | time, may be absent | when the running session started |
 | `model` | string, may be absent | the model its config names; absent when it names none, and the harness's own is then used |
 | `kind` | string, may be absent | the harness kind its config names (`claude`, `codex`, ...); absent when it names none, and the yard's `default_kind` is then used |
-| `login_screen` | bool, may be absent | `true` while the running session sits at its harness's login screen, where it reads no mail until the harness is logged in; `status` may read `idle` or `blocked` there, and a client says "not logged in" instead, as `yardr chat` does. Absent while it does not, and while no session runs |
-| `login_led` | bool, may be absent | `true` while the yard leads a login for the session: it asked the operator how to log in, and the operator answers at their asks ([`UserAsks`](#userasks)) until the login is made and the session starts again. Absent otherwise. Only the session the yard asked for says it: another session of the same harness at its screen is logged in by the same login, and says only `login_screen` |
+| `login_screen` | bool, may be absent | `true` while the running session's harness is not logged in, whether its pane shows the harness's login screen or the harness answered a nudge that it is not logged in; it reads no mail until the harness is logged in; `status` may read `idle` or `blocked` there, and a client says "not logged in" instead, as `yardr chat` does. Absent while it does not, and while no session runs |
+| `login_led` | bool, may be absent | `true` while the yard leads a login for the session: it asked the operator how to log in, and the operator answers at their asks ([`UserAsks`](#userasks)) until the login is made and the session starts again. Absent otherwise. Only the session the yard asked for says it: another session of the same harness that is not logged in is logged in by the same login, and says only `login_screen` |
 
 The record is the one [`Crew`](#crew) lists, and it is sent as `Crew` sends it: over the network without `dir`, the files and commands of `config` and the handles of its sessions, unless the device is an operator's.
 
@@ -2145,7 +2155,7 @@ POST /call/Conversation
       "as": "jo"
     },
     {
-      "seq": 203,
+      "seq": 205,
       "at": "2026-10-08T09:30:00Z",
       "from": "jo",
       "to": "yardmaster",
@@ -2154,7 +2164,7 @@ POST /call/Conversation
       "on": "Line · footplate · default · review"
     },
     {
-      "seq": 204,
+      "seq": 206,
       "at": "2026-10-08T09:30:00Z",
       "from": "jo",
       "to": "yardmaster",
@@ -2180,7 +2190,7 @@ POST /call/Conversation
 {
   "result": [
     {
-      "seq": 203,
+      "seq": 205,
       "at": "2026-10-08T09:30:00Z",
       "from": "jo",
       "to": "yardmaster",
@@ -2189,7 +2199,7 @@ POST /call/Conversation
       "on": "Line · footplate · default · review"
     },
     {
-      "seq": 204,
+      "seq": 206,
       "at": "2026-10-08T09:30:00Z",
       "from": "jo",
       "to": "yardmaster",
@@ -2216,7 +2226,7 @@ POST /call/Conversation
 {
   "result": [
     {
-      "seq": 205,
+      "seq": 207,
       "at": "2026-10-08T09:30:00Z",
       "from": "jo",
       "to": "clerk@north",
@@ -2938,7 +2948,7 @@ POST /call/UserAsks
         "state": "answered",
         "option": 6,
         "option_label": "Let in, once",
-        "delivered": [190, 191],
+        "delivered": [192, 193],
         "weight": [
           {
             "class": "as-user",
@@ -2959,7 +2969,7 @@ POST /call/UserAsks
         "run": {
           "argv": ["user", "invite", "rhea", "--email", "rhea@example.net"],
           "command": "yardr user invite rhea --email rhea@example.net",
-          "does": ["adds the user rhea with the role member, and maps rhea@example.net to rhea in web_jwt_users: signed in at the edge as rhea@example.net, they act as rhea.", "reports the invite to the edge for the yard jo/edgeyard (member add): until the report lands the card reads as not yet at the edge, and nobody is admitted meanwhile.", "they set a password from the mail the edge sends to this email, then sign in; nothing the operator holds admits them.", "rhea can write to no crew member on the operator's subscription. They are marked own-login-only; each crew member serves them only where its for= allows them and their env with it stands.", "rhea's beads may be routed, but they do not build on the operator's accounts.", "rhea gets no web view: the edge refuses a member, and they come in by a paired device."],
+          "does": ["adds the user rhea with the role member, and maps rhea@example.net to rhea in web_jwt_users: signed in at the edge as rhea@example.net, they act as rhea.", "reports the invite to the edge for the yard jo/edgeyard (member add): until the report lands the card reads as not yet at the edge, and nobody is admitted meanwhile.", "the edge mails this email a link to set a password unless an account there holds it already, and the result says which; they then sign in, and nothing the operator holds admits them.", "rhea can write to no crew member on the operator's subscription. They are marked own-login-only; each crew member serves them only where its for= allows them and their env with it stands.", "rhea's beads may be routed, but they do not build on the operator's accounts.", "rhea gets no web view: the edge refuses a member, and they come in by a paired device."],
           "back": "yardr user uninvite rhea",
           "back_by": "only the operator"
         },
@@ -3329,7 +3339,7 @@ POST /call/UserAsks
 | `open[].secret.source` | string | the declared source the secret is the credential of; with `user`, `crew` or `as`, the source the address or credential is in; empty on a login or harness-key ask |
 | `open[].secret.env` | array of string | the names to ask the person a value for; with a harness-key ask, variables in that harness kind's `login_env` |
 | `open[].secret.user` | string, may be absent | the user whose own address in the source is asked for; absent on an ask for the source's credential |
-| `open[].secret.crew` | string, may be absent | the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member at whose login screen it is asked (the key goes to the operator's key file of the kind, which every session on the operator's login reads); absent on any other secret ask |
+| `open[].secret.crew` | string, may be absent | the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member whose harness, not logged in, it is asked for (the key goes to the operator's key file of the kind, which every session on the operator's login reads); absent on any other secret ask |
 | `open[].secret.as` | string, may be absent | with `login`, the user whose login that is; otherwise the user whose own credential in the source is asked for; absent on any other secret ask |
 | `open[].secret.login` | string, may be absent | the waiting login the value goes to; with `as`, the login is that user's own; absent on any other secret ask |
 | `open[].secret.harness` | string, may be absent | the harness kind whose API key is asked for; absent on any other secret ask |
@@ -3364,7 +3374,7 @@ POST /call/UserAsks
 | `decided[].secret.source` | string | the declared source the secret is the credential of; with `user`, `crew` or `as`, the source the address or credential is in; empty on a login or harness-key ask |
 | `decided[].secret.env` | array of string | the names to ask the person a value for; with a harness-key ask, variables in that harness kind's `login_env` |
 | `decided[].secret.user` | string, may be absent | the user whose own address in the source is asked for; absent on an ask for the source's credential |
-| `decided[].secret.crew` | string, may be absent | the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member at whose login screen it is asked (the key goes to the operator's key file of the kind, which every session on the operator's login reads); absent on any other secret ask |
+| `decided[].secret.crew` | string, may be absent | the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member whose harness, not logged in, it is asked for (the key goes to the operator's key file of the kind, which every session on the operator's login reads); absent on any other secret ask |
 | `decided[].secret.as` | string, may be absent | with `login`, the user whose login that is; otherwise the user whose own credential in the source is asked for; absent on any other secret ask |
 | `decided[].secret.login` | string, may be absent | the waiting login the value goes to; with `as`, the login is that user's own; absent on any other secret ask |
 | `decided[].secret.harness` | string, may be absent | the harness kind whose API key is asked for; absent on any other secret ask |
@@ -3902,7 +3912,7 @@ POST /call/UserOpenAsks
 | `open[].secret.source` | string | the declared source the secret is the credential of; with `user`, `crew` or `as`, the source the address or credential is in; empty on a login or harness-key ask |
 | `open[].secret.env` | array of string | the names to ask the person a value for; with a harness-key ask, variables in that harness kind's `login_env` |
 | `open[].secret.user` | string, may be absent | the user whose own address in the source is asked for; absent on an ask for the source's credential |
-| `open[].secret.crew` | string, may be absent | the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member at whose login screen it is asked (the key goes to the operator's key file of the kind, which every session on the operator's login reads); absent on any other secret ask |
+| `open[].secret.crew` | string, may be absent | the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member whose harness, not logged in, it is asked for (the key goes to the operator's key file of the kind, which every session on the operator's login reads); absent on any other secret ask |
 | `open[].secret.as` | string, may be absent | with `login`, the user whose login that is; otherwise the user whose own credential in the source is asked for; absent on any other secret ask |
 | `open[].secret.login` | string, may be absent | the waiting login the value goes to; with `as`, the login is that user's own; absent on any other secret ask |
 | `open[].secret.harness` | string, may be absent | the harness kind whose API key is asked for; absent on any other secret ask |
@@ -4409,7 +4419,9 @@ POST /call/Bead
         "options": [
           {
             "label": "This first",
-            "consequence": "that one waits a day"
+            "consequence": "that one waits a day (good once until Thu 8 Oct 09:30)",
+            "uses": 1,
+            "until": "2026-10-08T09:30:00Z"
           },
           {
             "label": "You decide",
@@ -5385,7 +5397,7 @@ POST /call/Bead
         "run": {
           "argv": ["user", "invite", "rhea", "--email", "rhea@example.net"],
           "command": "yardr user invite rhea --email rhea@example.net",
-          "does": ["adds the user rhea with the role member, and maps rhea@example.net to rhea in web_jwt_users: signed in at the edge as rhea@example.net, they act as rhea.", "reports the invite to the edge for the yard jo/edgeyard (member add): until the report lands the card reads as not yet at the edge, and nobody is admitted meanwhile.", "they set a password from the mail the edge sends to this email, then sign in; nothing the operator holds admits them.", "rhea can write to no crew member on the operator's subscription. They are marked own-login-only; each crew member serves them only where its for= allows them and their env with it stands.", "rhea's beads may be routed, but they do not build on the operator's accounts.", "rhea gets no web view: the edge refuses a member, and they come in by a paired device."],
+          "does": ["adds the user rhea with the role member, and maps rhea@example.net to rhea in web_jwt_users: signed in at the edge as rhea@example.net, they act as rhea.", "reports the invite to the edge for the yard jo/edgeyard (member add): until the report lands the card reads as not yet at the edge, and nobody is admitted meanwhile.", "the edge mails this email a link to set a password unless an account there holds it already, and the result says which; they then sign in, and nothing the operator holds admits them.", "rhea can write to no crew member on the operator's subscription. They are marked own-login-only; each crew member serves them only where its for= allows them and their env with it stands.", "rhea's beads may be routed, but they do not build on the operator's accounts.", "rhea gets no web view: the edge refuses a member, and they come in by a paired device."],
           "back": "yardr user uninvite rhea",
           "back_by": "only the operator"
         },
@@ -5507,7 +5519,7 @@ POST /call/Bead
         "state": "answered",
         "option": 6,
         "turn": 1,
-        "delivered": [190, 191],
+        "delivered": [192, 193],
         "weight": [
           {
             "class": "as-user",
@@ -5526,6 +5538,53 @@ POST /call/Bead
         "at": "2026-10-08T09:30:00Z"
       }
     }
+  }
+}
+```
+
+```
+POST /call/Bead
+{"bead":"yd-report","viewer":"jo"}
+
+{
+  "result": {
+    "id": "yd-report",
+    "title": "Weekly summary",
+    "body": "",
+    "stage": "page",
+    "status": "open",
+    "topic": "",
+    "labels": ["page:shared"],
+    "notes": [
+      {
+        "seq": 76,
+        "kind": "note",
+        "author": "yardmaster",
+        "text": "first draft",
+        "at": "2026-10-08T09:30:00Z",
+        "files": [
+          {
+            "hash": "5e9de0287688badd345b2ef72092ca8117defb024af55c367014d4cec583fc99",
+            "type": "text/html; charset=utf-8",
+            "bytes": 67,
+            "name": "summary.html"
+          }
+        ],
+        "ref": "yd-page-src"
+      }
+    ],
+    "asks": [],
+    "rounds": {
+      "page": 0
+    },
+    "visited": ["page"],
+    "now": {
+      "activity": {
+        "kind": "page_shared",
+        "at": "2026-10-08T09:30:00Z"
+      }
+    },
+    "page_from": "yd-page-src"
   }
 }
 ```
@@ -5557,6 +5616,7 @@ POST /call/Bead
 | `now.activity` | object, may be absent | the bead's latest recorded activity: its newest event still in the log, with its bare kind and time and no content. Absent when no event remains |
 | `now.activity.kind` | string | the kind of the bead's newest event |
 | `now.activity.at` | time | when the bead's newest event was written |
+| `page_from` | string, may be absent | on a published page bead, the bead that published it; absent otherwise |
 | `notes[].seq` | number | the note's seq |
 | `notes[].kind` | string | the note's kind: `note`, `journal` or `handoff` |
 | `notes[].author` | string | who wrote it |
@@ -5568,6 +5628,7 @@ POST /call/Bead
 | `notes[].files[].type` | string | what the bytes say: `image/png` or `image/jpeg` for an image, `text/html; charset=utf-8` for a page |
 | `notes[].files[].name` | string, may be absent | the file's base name as the sender gave it; absent on a paste and on a letter from before names |
 | `notes[].files[].bytes` | number | how many bytes it is |
+| `notes[].ref` | string, may be absent | the bead this note points at: the publishing bead on a page version, or the page bead on a publish or comment pointer note; absent otherwise |
 | `asks[].ask` | number | the ask note's seq: what an answer names |
 | `asks[].to` | string | who must answer |
 | `asks[].asker` | string | who asked: a name, or `name@peer` for a question another yard asked |
@@ -5576,7 +5637,9 @@ POST /call/Bead
 | `asks[].context` | array of string | what the question is about, two to five lines |
 | `asks[].options` | array | the options in order, `you decide` last, except on a card the yard puts for a stage, which offers its own options alone (one put before still ends in it); none wants words |
 | `asks[].options[].label` | string | the option's label |
-| `asks[].options[].consequence` | string | what picking it does, in a line |
+| `asks[].options[].consequence` | string | what picking it does, in a line; an option with a limit ends in it, as `(good once)` |
+| `asks[].options[].uses` | number, may be absent | how many acts a pick of the option is good for (`yardr bead ask --uses`); absent on an option with no count. The yard records no use of it |
+| `asks[].options[].until` | time, may be absent | when a pick of the option stops being good (`yardr bead ask --until`): from then a pick of it is refused. Absent on an option with no end |
 | `asks[].options[].file` | object, may be absent | the picture or text the option carries (`yardr bead ask --option-file`), as the yard holds it: `hash`, `type`, `bytes` and `name`, as `notes[].files[]` has them. `GET /blobs/<hash>` answers the bytes, and `GET /blobs/<hash>/<name>` under its name. Draw it by `type`: `image/png` and `image/jpeg` a picture, `text/plain; charset=utf-8` a text to show, any other type, `text/html` included, a link to open. Read a text's first 64 KiB, as the web card does. A client that does not know the field draws the label and the line alone, which stay the option's own words; absent on an option with none, and on `you decide` |
 | `asks[].files` | array, may be absent | the ask's context files, a before and an after (`yardr bead ask --file`), each as `asks[].options[].file`; absent on an ask with none. Files stay in the yard that asks: a question another yard asked carries none |
 | `asks[].recommend` | number, may be absent | the recommended option's number; absent when nothing is recommended |
@@ -5608,7 +5671,7 @@ POST /call/Bead
 | `asks[].secret.source` | string | the declared source the secret is the credential of; with `user`, `crew` or `as`, the source the address or credential is in; empty on a login or harness-key ask |
 | `asks[].secret.env` | array of string | the names to ask the person a value for, each a variable of the source's credential; with `user`, the one variable the source reads of a user's file; with `crew`, variables of the source's credential; with `as`, the names a call as that user mints or uses; on a login ask, the one name the input is asked for; on a harness-key ask, variables of the kind's `login_env` |
 | `asks[].secret.user` | string, may be absent | the user whose own address in the source is asked for (`yardr bead ask --secret <source> --for-user <user>`): the value goes to a file of that user's, and is theirs to give or the operator's. Absent on an ask for the source's credential. A client needs nothing new for it: the field, the call and `line` are the same |
-| `asks[].secret.crew` | string, may be absent | the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member at whose login screen it is asked; the value is the operator's to give. A source credential goes to a file of that crew member's and takes effect when the crew member next starts; a harness key goes to the operator's key file of the kind, which every session on the operator's login reads, and restarts the sessions of that kind on that login waiting at the login screen when given. Absent on any other secret ask |
+| `asks[].secret.crew` | string, may be absent | the crew member whose own credential in the source is asked for, or on a harness-key ask the crew member whose harness, not logged in, it is asked for; the value is the operator's to give. A source credential goes to a file of that crew member's and takes effect when the crew member next starts; a harness key goes to the operator's key file of the kind, which every session on the operator's login reads, and restarts the sessions of that kind on that login whose harness is not logged in (at its login screen, or answering a nudge that it is not) when given. Absent on any other secret ask |
 | `asks[].secret.as` | string, may be absent | with `login`, the user whose login that is; otherwise the user whose own credential in the source is asked for (`yardr bead ask --secret <source> --as <user>`): the value goes to a file of that user's, and is theirs to give or the operator's. Absent on any other secret ask. A client needs nothing new for it: the field, the call and `line` are the same |
 | `asks[].secret.login` | string, may be absent | the waiting login the value goes to (`yardr bead ask --secret-login <login>`): the reference the login's leader printed in its input need, handed the value and kept nowhere; with `as`, the login is that user's own and theirs to give. Absent on any other secret ask. A client needs nothing new for it: the field, the call and `line` are the same |
 | `asks[].secret.harness` | string, may be absent | the harness kind whose API key is asked for; absent on any other secret ask |
@@ -6381,7 +6444,7 @@ POST /call/TakeBead
   "result": {
     "by": "jo",
     "at": "2026-10-08T09:30:00Z",
-    "card": 76,
+    "card": 78,
     "branch": "yard/yd-footer",
     "base": "b8511cd6cf399a9f27b1a36f54e15464cf5f4bdb",
     "remote": "forge.example/acme/web"
@@ -6398,7 +6461,7 @@ POST /call/TakeBead
     "by": "jo",
     "via": "laptop",
     "at": "2026-10-08T09:30:00Z",
-    "card": 77,
+    "card": 79,
     "earlier": true,
     "repeat": true,
     "branch": "yard/yd-header",
@@ -6895,6 +6958,20 @@ POST /call/OwnBeads
       "created_by": "jo",
       "created_at": "2026-10-08T09:30:00Z",
       "updated_at": "2026-10-08T09:30:00Z"
+    },
+    {
+      "id": "yd-page-src",
+      "title": "Weekly summary source",
+      "type": "task",
+      "stage": "new",
+      "status": "closed",
+      "depot": "yard",
+      "labels": [],
+      "created_by": "yardmaster",
+      "created_at": "2026-10-08T09:30:00Z",
+      "updated_at": "2026-10-08T09:30:00Z",
+      "closed_at": "2026-10-08T09:30:00Z",
+      "close_reason": "done"
     }
   ]
 }
@@ -7389,13 +7466,14 @@ POST /call/MailExchange
         ]
       },
       {
-        "seq": 265,
+        "seq": 273,
         "at": "2026-10-08T09:30:00Z",
         "from": "jo",
         "to": "yardmaster",
         "text": "Land it.",
         "read": false,
-        "answered": 14
+        "answered": 14,
+        "answered_preview": "The shed is painted. Shall I land it?"
       }
     ],
     "truncated": false
@@ -7419,7 +7497,8 @@ POST /call/MailExchange
 | `letters[].files[].type` | string | what the bytes say: `image/png` or `image/jpeg` for an image, `text/html; charset=utf-8` for a page |
 | `letters[].files[].name` | string, may be absent | the file's base name as the sender gave it; absent on a paste and on a letter from before names |
 | `letters[].files[].bytes` | number | how many bytes it is |
-| `letters[].answered` | number, may be absent | the number of the letter this answers; absent on one that answers none |
+| `letters[].answered` | number, may be absent | the seq of the mail this answers; absent on mail that starts a conversation |
+| `letters[].answered_preview` | string, may be absent | the answered mail's first-line preview, at most 60 runes plus `…` when cut; absent on old replies and replies written without one |
 | `truncated` | bool | `true` when an ancestor was pruned from the log, so earlier mail of the thread is no longer in the yard |
 
 Over the network `user` and `actor` are the device's user: left out they are filled in, and one naming anyone else is refused with no call made; on the socket `actor` is the caller's word, as for [`UserInbox`](#userinbox). A letter from a name a linked yard trusts as the user, or one written through a device, carries `as` and `via`, and `on` where its client said what its window showed, as a letter of [`Conversation`](#conversation) does.
@@ -7455,6 +7534,45 @@ POST /call/ActCard
 | `turn` | number | the card's turn read after the write |
 
 The write's own answer rides beside, where it has one: `approved` (`ApproveAsk`'s), `keyed` (`GiveSecret`'s), `moved` ([`MoveBead`](#movebead)'s) and `preview`, the preview's row. A retry is safe: the request names the guard its card was read at, the ask's `turn`, the parked bead's `revision` or the preview's `revision`, and once the write is made the card stands at another, so the same request again is refused with `conflict` and writes nothing, a moved bead's included. When the call ends without a reply, read the card again to learn whether the write ran.
+
+### `Pages`
+
+Published pages the viewer holds a boundary leg to, newest publication first: pages whose originator is the viewer (empty originator reads as the yard's operator), any page for an operator, or pages shared with `page:shared` for any named user of the yard. An empty viewer gets no rows.
+
+| argument | type | |
+|---|---|---|
+| `viewer` | string | who reads the list; over the network this is filled in with the device's own user and naming anyone else is refused |
+
+```
+POST /call/Pages
+{"viewer":"jo"}
+
+{
+  "result": [
+    {
+      "id": "yd-report",
+      "title": "Weekly summary",
+      "originator": "jo",
+      "version": 1,
+      "published_at": "2026-10-08T09:30:00Z",
+      "author": "yardmaster",
+      "shared": true
+    }
+  ]
+}
+```
+
+| field of the result | type | |
+|---|---|---|
+| `[].id` | string | the page bead's handle |
+| `[].title` | string | the page's title |
+| `[].originator` | string, may be absent | who the page is for; absent when empty (reads as the yard's operator) |
+| `[].version` | number | the current version number, derived from file-carrying notes |
+| `[].published_at` | time | when the current version was published (or when the page was created if it has no version yet) |
+| `[].author` | string, may be absent | who published the current version |
+| `[].shared` | bool, may be absent | `true` when the page carries `page:shared`; absent when private |
+
+Published pages are stored as beads of type `kept-page` in stage `page` (a `created` event logged before schema 38 keeps the old `page` type word as written). Over the network, `Pages` is served for the device's own user (naming another user is refused as for `UserAsks`). Over the edge link or through the hosted router, a device is served as on the yard's own machine: `Pages`, `Bead`, the blob routes and `/user/events` answer by the same reading leg. Page scripts never run on a device. Open one row through [`Bead`](#bead) and read its files through `/user/blobs/<hash>` or `/user/blobs/note/<seq>/<n>`.
 
 <!-- /calls -->
 
@@ -7594,8 +7712,8 @@ yard's line for it and what this card does. A routine card has none.
 | `credential` | gives a credential or an address to the yard | every secret ask; `user key`; `connector setup`, which takes an account |
 | `as-user` | lets calls or words count as a person's | `source grant ... --as <user>`; a secret ask with `secret.as`; `user identity`; a mapping ask, whose picks write a user's identity |
 | `outside` | lets the yard change something outside it | `source grant` of an update call, or of a preset holding one; `source set` of `calls_per_hour` or `updates_per_hour` that raises the updates a caller can make in an hour, the lower of the two; `source set` of `base` or `host`; `connector setup` whose preset grants an update call; `line apply --depot` whose mappings grant an update call or let a crew member open threads |
-| `code` | brings a program the yard will run | a `source add` that replaces a source, whatever it changes; `source add` and `line apply` whose command files are new or differ from the copies that stand; `connector setup`, whose connector's command files it brings whatever stands, or whose preset grants a call that sends a file; a depot line's first install whose plan makes files, groups or crew; `line apply --depot` with a `--bind`, or whose mappings grant a call that sends a file; `crew add`, which starts a new agent on the role its card shows whole; `group add`, which starts sessions of the command or the agent its card shows; a general run card (`--run-word`, `G:`), which runs any command no card fits as typed and so always weighs `code` |
-| `trust` | widens who the yard listens to | `user add`; `peer allow` adding a kind, raising the mail limit, or exposing, trusting or sending on (`--expose`, `--trust`, `--reach`); `peer add`; `peer set`; `crew set peers=` adding a peer; `hook add`; `line apply --depot` with `--members` |
+| `code` | brings a program the yard will run | a `source add` that replaces a source, whatever it changes; `source add` and `line apply` whose command files are new or differ from the copies that stand; `connector setup`, whose connector's command files it brings whatever stands, or whose preset grants a call that sends a file; a depot line's first install whose plan makes files, groups or crew; `line apply --depot` with a `--bind`, or whose mappings grant a call that sends a file; `crew add`, which starts a new agent on the role its card shows whole; `group add`, which starts sessions of the command or the agent its card shows; a general run card (`--run-word`, `G:`), which runs any command no card fits as typed and so always weighs `code`; a shell card (`--run-shell` and `--run-dir`, or `X:` and `D:`), which runs one `/bin/sh` line as typed and always weighs `code` |
+| `trust` | widens who the yard listens to | `user add`; `peer allow` adding a kind, raising the mail limit, or exposing, trusting or sending on (`--expose`, `--trust`, `--reach`); `peer add`; `peer set`; `crew set peers=` adding a peer; `hook add`; `crew identity`; `line apply --depot` with `--members` |
 | `reads` | widens what a standing grant of read reaches | `source add`, `line apply` or `connector setup` that replaces a declaration with a new or changed read call while someone holds a grant of `read` of it |
 
 A card that narrows (a revoke, a lower limit, a kind taken off a link) is
@@ -7737,7 +7855,7 @@ Refused with `This code is gone: the login it was for has ended.` for a card ans
 
 ### `GiveSecret`
 
-Answers a secret ask (an ask of `Bead` with `secret`): the values go into the file the source's credential is read from, and the answer on the bead holds the names and never a value. A value is kept in that file and nowhere else: not in the store, an event, a note or the log, and no call reads one back. It is what `yardr bead answer --secret` does. It is the operator's to give: on the socket it is refused for anyone else and for a call that comes from the pane of an agent, whatever `actor` says, and on the listener it is there for a device of the operator and for no other caller. An ask with `secret.user` asks for that user's own address in the source instead: the value goes into the user's `env_file`, or with none set into `users/<user>.env` in the yard's home, which is then set; it is that user's to give or the operator's, on the socket and from a device of either, and it does not set the user's `notify`. An ask with `secret.crew` asks for that crew member's own credential in the source instead: the value goes into the crew member's `env_file`, or with none set into `crew/<name>.env` in the yard's home, which is then set; it is the operator's to give, on the socket and from a device of the operator, restarts nothing, and takes effect when the crew member next starts. An ask with `secret.harness` asks for that harness kind's API key instead: the names come from the kind's `login_env`; the values go into the operator's key file of the kind, `harness/<kind>/<operator>.env` in the yard's home, which every session of the kind on the operator's login reads as it starts (the crew, groups without `login_for`, the operator's conversations), and no crew member's `env_file` is set. It is the operator's to give, on the socket and from a device of the operator; it is kept in that file and not in the store, an event, a note or the log. Giving it restarts the sessions of that kind on the operator's login waiting at the login screen, and new sessions use the key. An ask with `secret.as` asks for that user's own credential in the source instead: the value goes into the user's `env_file`, or with none set into `users/<user>.env` in the yard's home, which is then set; it is that user's to give or the operator's, on the socket and from a device of either, and the source needs no `notify` key. An ask with `secret.login` asks for the input of the harness login that waits under that reference instead: the value is handed to the waiting login and kept nowhere — not in a file, the store, an event, a note or the log — and the answer holds the names as any giving does; it is the operator's to give, on the socket and from a device of the operator, and is refused when no login waits under the reference. With `secret.as` beside it the login is that user's own (the sign-in `yardr user add --login` leads for them): the code its sign-in page shows is theirs to give, or the operator's for them, on the socket and from a device of either. A wait is the login of one user, recorded when its leader registers it (the user whose login the group it is led for carries, the operator's for a login led with no group), so a giving is refused, and the login left waiting, when the ask is for another user's login: `secret.as`, else the user it is asked of. Refused too: an ask that is declined or taken back, names that are not exactly `asks[].secret.env`, an empty value, and one with a line break or white space at either end; a refusal never repeats a value. Giving again replaces what was given. Every secret ask is weighty ([weighty cards](#weighty-cards)): the call is refused unless it says `weighed`, before anything is written, and the ask stays open. The answer is then a `noted` event in the stream.
+Answers a secret ask (an ask of `Bead` with `secret`): the values go into the file the source's credential is read from, and the answer on the bead holds the names and never a value. A value is kept in that file and nowhere else: not in the store, an event, a note or the log, and no call reads one back. It is what `yardr bead answer --secret` does. It is the operator's to give: on the socket it is refused for anyone else and for a call that comes from the pane of an agent, whatever `actor` says, and on the listener it is there for a device of the operator and for no other caller. An ask with `secret.user` asks for that user's own address in the source instead: the value goes into the user's `env_file`, or with none set into `users/<user>.env` in the yard's home, which is then set; it is that user's to give or the operator's, on the socket and from a device of either, and it does not set the user's `notify`. An ask with `secret.crew` asks for that crew member's own credential in the source instead: the value goes into the crew member's `env_file`, or with none set into `crew/<name>.env` in the yard's home, which is then set; it is the operator's to give, on the socket and from a device of the operator, restarts nothing, and takes effect when the crew member next starts. An ask with `secret.harness` asks for that harness kind's API key instead: the names come from the kind's `login_env`; the values go into the operator's key file of the kind, `harness/<kind>/<operator>.env` in the yard's home, which every session of the kind on the operator's login reads as it starts (the crew, groups without `login_for`, the operator's conversations), and no crew member's `env_file` is set. It is the operator's to give, on the socket and from a device of the operator; it is kept in that file and not in the store, an event, a note or the log. Giving it restarts the sessions of that kind on the operator's login whose harness is not logged in (at its login screen, or answering a nudge that it is not), and new sessions use the key. An ask with `secret.as` asks for that user's own credential in the source instead: the value goes into the user's `env_file`, or with none set into `users/<user>.env` in the yard's home, which is then set; it is that user's to give or the operator's, on the socket and from a device of either, and the source needs no `notify` key. An ask with `secret.login` asks for the input of the harness login that waits under that reference instead: the value is handed to the waiting login and kept nowhere — not in a file, the store, an event, a note or the log — and the answer holds the names as any giving does; it is the operator's to give, on the socket and from a device of the operator, and is refused when no login waits under the reference. With `secret.as` beside it the login is that user's own (the sign-in `yardr user add --login` leads for them): the code its sign-in page shows is theirs to give, or the operator's for them, on the socket and from a device of either. A wait is the login of one user, recorded when its leader registers it (the user whose login the group it is led for carries, the operator's for a login led with no group), so a giving is refused, and the login left waiting, when the ask is for another user's login: `secret.as`, else the user it is asked of. Refused too: an ask that is declined or taken back, names that are not exactly `asks[].secret.env`, an empty value, and one with a line break or white space at either end; a refusal never repeats a value. Giving again replaces what was given. Every secret ask is weighty ([weighty cards](#weighty-cards)): the call is refused unless it says `weighed`, before anything is written, and the ask stays open. The answer is then a `noted` event in the stream.
 
 | argument | type | |
 |---|---|---|
@@ -8444,11 +8562,11 @@ POST /call/ProviderStatus
 | `paused[].paused_limit` | number, may be absent | the limit `provider off` paused the group from, which `provider on` gives it back; absent where nothing is remembered, and on gives 1 ([groups.md](groups.md#a-provider-turned-off-and-on)) |
 | `signed_out` | array | each harness kind whose sign-in was lost, by kind |
 | `signed_out[].kind` | string | the harness kind |
-| `signed_out[].at` | time | when its harness last stopped at its login screen |
+| `signed_out[].at` | time | when a session of it last stopped because its harness is not logged in |
 | `signed_out[].crew` | string | the crew member whose session it was; empty for a bead's session |
 | `signed_out[].group` | string | the group whose session it was; empty for a crew member's |
 
-`limits` is what the daemon told, not what it reads now. The daemon asks a provider for its windows when a harness has stopped on a usage limit, at the reset it waited for and for a route that gates on them, and keeps each answer for a minute or five. It tells the store, as a `limits_read` event, only when what it read differs from what it last told: the first answer after it starts, the plan, which windows there are, a window used up or no longer, a window's reset, a window's used share moving into another step of five points (41% after 42% tells nothing, 46% does), and a failure beginning, ending or changing its words. A failed read has no plan and no windows, and its `unknown` says why. The latest 500 `limits_read` events are read, so a provider none of them names is not in `limits`. A login the daemon did not carry when it last started is left out unless it was told after that start, since one it no longer reads is told no more: the daemon says at each start which logins it carries, `ambient` and the login of each group of agents whose env file sets one, and a daemon from before it said so leaves every login in. What a source says of itself, the machine's load among it, is told by the same rule as a `source_read` event instead, in steps of ten points and not five, so that a load moving every few minutes does not push providers out of those 500: it has no row in `limits`, and [`Routes`](#routes) reads it.
+`limits` is what the daemon told, not what it reads now. The daemon asks a provider for its windows when it starts and when a source comes to answer for other kinds (for every group of agents and crew member), when a harness has stopped on a usage limit, at the reset it waited for and for a route that gates on them, and keeps each answer for a minute or five. It tells the store, as a `limits_read` event, only when what it read differs from what it last told: the first answer after it starts, the plan, which windows there are, a window used up or no longer, a window's reset moving by more than 10 seconds, a window's used share moving into another step of five points (41% after 42% tells nothing, 46% does), and a failure beginning, ending or changing its words. A failed read has no plan and no windows, and its `unknown` says why. The latest 500 `limits_read` events are read, so a provider none of them names is not in `limits`. A login the daemon did not carry when it last started is left out unless it was told after that start, since one it no longer reads is told no more: the daemon says at each start which logins it carries, `ambient` and the login of each group of agents whose env file sets one, and a daemon from before it said so leaves every login in. What a source says of itself, the machine's load among it, is told by the same rule as a `source_read` event instead, in steps of ten points and not five, so that a load moving every few minutes does not push providers out of those 500: it has no row in `limits`, and [`Routes`](#routes) reads it.
 
 `kinds` says which source and provider answer for a kind by what the yard's sources declare, as the daemon resolves one, and asks nothing: the row of `limits` with that `source` and `provider` under the login `ambient` is the kind's answer. A group whose own `provider` setting or env file reads another login is not mapped here. A kind no source declares has no source and no provider, and `unknown` says so.
 
@@ -8542,7 +8660,7 @@ POST /call/SourceStatus
 
 ### `ProviderStep`
 
-Takes one step of one harness kind. `install` and `sign_in` file the yard's next card on the provider journal `yard-providers` and answer the journal bead handle and open ask seq; `off`, `on` and `remove` are the operator's own writes, done at once with no card, and answer what they did. It is the operator's device call. On the socket it takes `actor` as UninviteTeammate does, and on the listener the authenticated device user is the recipient and an `actor` in the body is ignored; a member's device and a credential with no device are answered as for a method the yard does not have. The yard is the asker of a card, never the calling operator. `requested_by` records the calling user and the filing carries the device as its audit. For `install` and a `sign_in` that files a card, the same open kind-and-step card is returned on replay and for another operator; only the first operator receives it. For those steps, dedupe precedes refusals about their current state; `off`, `on` and `remove` read no journal. `install` files a weighty card to install the harness pinned for this machine. Approval downloads the pinned file over https, checks its size and sha256, extracts its named archive member when specified, and runs any pinned installer arguments directly without a shell; the resulting executable must answer `--version`. It runs on the yard's machine, whichever operator device approved it, and is refused when the harness is already installed or has no pin for this system and architecture. `sign_in` files the yard's own ask `How should <label> sign in?`, one option per way of the kind (its login recipe's methods, then `API key` where it names a `login_env`), marks it on the journal's metadata as `harness_login_ask:<kind>`, and logs `login_led` `asked` there; the daemon takes the mark up and leads the login on the journal as it leads a crew member's ([crew.md](crew.md#the-yard-leads-a-harnesss-login)): the page and code asks or the `secret.harness` key ask, then the check. While a login of the kind is led, from Providers or for a crew session at its login screen, `sign_in` answers that lead's ask (on the crew member's journal for a seat's) and files nothing. `off` pauses every herdr group whose own kind, or the yard's default kind, is the kind, each remembering the limit it had (`paused_limit`), and sets each limit to 0. `on` gives each paused group of the kind its remembered limit back and clears it, and 1 to a group with nothing remembered. Neither takes `weighed`: each changes only group limits, as a save of a group's limit alone does ([`PutGroupSettings`](#putgroupsettings)), and each is the undo of the other, which the yard keeps no record of. `remove` deletes the operator's API key file of the kind and runs the harness's own logout (`logout` in its harness file) where it is installed; its groups stay paused and the harness stays installed. It cannot be undone, so it is refused without `weighed`, before it reads or deletes anything of the kind, in the words of a weighty card of the class outside. `off` and `on` are written as the operator, as a save of a group is, and each `group_set` they write says the device it came by (`via`). A call from the pane of a crew member or of a bead's agent on the socket is made as that member or session, whatever `actor` names: `off` and `on` are written as them, as a group's limit set there is, and `remove` is refused, as it is to anyone but the operator. A card the yard filed for one of them before it did them at once stays open and is approved as before, and a terminal files one with `yardr ask --run provider off <kind>` and `yardr ask --run harness logout <kind>`. The operator's device token goes with the request. A plain call down the link may expose it to the edge; if the edge says it came in plain HTTP, the listener refuses and warns that the token may have crossed in the clear, so remove and pair the device again. The listener otherwise takes the call only over https or from the yard's own machine, and down the edge link from a paired operator device.
+Takes one step of one harness kind. `install` and `sign_in` file the yard's next card on the provider journal `yard-providers` and answer the journal bead handle and open ask seq; `off`, `on` and `remove` are the operator's own writes, done at once with no card, and answer what they did. It is the operator's device call. On the socket it takes `actor` as UninviteTeammate does, and on the listener the authenticated device user is the recipient and an `actor` in the body is ignored; a member's device and a credential with no device are answered as for a method the yard does not have. The yard is the asker of a card, never the calling operator. `requested_by` records the calling user and the filing carries the device as its audit. For `install` and a `sign_in` that files a card, the same open kind-and-step card is returned on replay and for another operator; only the first operator receives it. For those steps, dedupe precedes refusals about their current state; `off`, `on` and `remove` read no journal. `install` files a weighty card to install the harness pinned for this machine. Approval downloads the pinned file over https, checks its size and sha256, extracts its named archive member when specified, and runs any pinned installer arguments directly without a shell; the resulting executable must answer `--version`. It runs on the yard's machine, whichever operator device approved it, and is refused when the harness is already installed or has no pin for this system and architecture. `sign_in` files the yard's own ask `How should <label> sign in?`, one option per way of the kind (its login recipe's methods, then `API key` where it names a `login_env`), marks it on the journal's metadata as `harness_login_ask:<kind>`, and logs `login_led` `asked` there; the daemon takes the mark up and leads the login on the journal as it leads a crew member's ([crew.md](crew.md#the-yard-leads-a-harnesss-login)): the page and code asks or the `secret.harness` key ask, then the check. While a login of the kind is led, from Providers or for a crew session whose harness is not logged in, `sign_in` answers that lead's ask (on the crew member's journal for a seat's) and files nothing. `off` pauses every herdr group whose own kind, or the yard's default kind, is the kind, each remembering the limit it had (`paused_limit`), and sets each limit to 0. `on` gives each paused group of the kind its remembered limit back and clears it, and 1 to a group with nothing remembered. Neither takes `weighed`: each changes only group limits, as a save of a group's limit alone does ([`PutGroupSettings`](#putgroupsettings)), and each is the undo of the other, which the yard keeps no record of. `remove` deletes the operator's API key file of the kind and runs the harness's own logout (`logout` in its harness file) where it is installed; its groups stay paused and the harness stays installed. It cannot be undone, so it is refused without `weighed`, before it reads or deletes anything of the kind, in the words of a weighty card of the class outside. `off` and `on` are written as the operator, as a save of a group is, and each `group_set` they write says the device it came by (`via`). A call from the pane of a crew member or of a bead's agent on the socket is made as that member or session, whatever `actor` names: `off` and `on` are written as them, as a group's limit set there is, and `remove` is refused, as it is to anyone but the operator. A card the yard filed for one of them before it did them at once stays open and is approved as before, and a terminal files one with `yardr ask --run provider off <kind>` and `yardr ask --run harness logout <kind>`. The operator's device token goes with the request. A plain call down the link may expose it to the edge; if the edge says it came in plain HTTP, the listener refuses and warns that the token may have crossed in the clear, so remove and pair the device again. The listener otherwise takes the call only over https or from the yard's own machine, and down the edge link from a paired operator device.
 
 | argument | type | |
 |---|---|---|
@@ -9382,7 +9500,7 @@ POST /call/Prime
 
 ### `Teammates`
 
-The yard's teammates: one row per address of the standing `web_jwt_users` mapping, each with its yard user name, role, email, who invited them and when, and their devices with last use. A row with devices is paired; a row without is waiting. Whether anyone signed in over the edge's web door is not told: nothing at the yard records it. It is the operator's to read: on the socket it is an operator-class call, refused from a bead agent's or crew member's pane, and on the listener it is there for a device of the operator and for no other caller, since the mapping is theirs. It changes nothing, but the operator's device token goes with the request, so the listener takes it only over https or from the yard's own machine, like the other calls of this list, and down the link from the edge from a paired device of the operator, as an approval ([edge.md](edge.md#footplate-through-the-link)).
+The yard's teammates: one row per address of the standing `web_jwt_users` mapping, each with its yard user name, role, email, who invited them and when, their devices with last use, and where they stand. A row with devices is `paired`; a row without is `invited` or `accepted` as the edge says, which is the only record of an accept, or `unknown` where the edge gives no word. The yard asks the edge at most once a minute, whoever reads, and keeps its answer or its failure for the minute; an edge that is down, from before the read, or that holds no row for the address leaves the row `unknown`, and the call answers all the same. It is the operator's to read: on the socket it is an operator-class call, refused from a bead agent's or crew member's pane, and on the listener it is there for a device of the operator and for no other caller, since the mapping is theirs. It changes nothing, but the operator's device token goes with the request, so the listener takes it only over https or from the yard's own machine, like the other calls of this list, and down the link from the edge from a paired device of the operator, as an approval ([edge.md](edge.md#footplate-through-the-link)).
 
 ```
 POST /call/Teammates
@@ -9396,7 +9514,10 @@ POST /call/Teammates
       "email": "hal@example.net",
       "invited_by": "jo",
       "invited_at": "2026-10-08T09:30:00Z",
-      "devices": []
+      "devices": [],
+      "state": "invited",
+      "mailed": "2026-10-08T09:30:00Z",
+      "says": "invited"
     },
     {
       "name": "sam",
@@ -9409,7 +9530,9 @@ POST /call/Teammates
           "name": "tablet",
           "last_used": "2026-10-08T09:30:00Z"
         }
-      ]
+      ],
+      "state": "paired",
+      "says": "paired"
     }
   ]
 }
@@ -9425,6 +9548,9 @@ POST /call/Teammates
 | `[].devices` | array | their devices, by name; empty while none is paired |
 | `[].devices[].name` | string | the device's name |
 | `[].devices[].last_used` | time, may be absent | when it last made a call, sealed or plain; absent on a device never used |
+| `[].state` | string | where they stand, decided by the yard alone: `paired` where a device of theirs stands, else `invited` or `accepted` as the edge says (its `active` reads `accepted`), else `unknown`; a client works nothing out from the devices or the edge |
+| `[].mailed` | time, may be absent | when the edge last mailed them; absent where the edge says it has not, or says nothing of the address |
+| `[].says` | string | where they stand in the words every client shows, decided by the yard from `state` and `mailed` |
 
 A mapped address with no user record stands in no row.
 
@@ -9444,7 +9570,7 @@ POST /call/UninviteTeammate
 {
   "result": {
     "bead": "yd-uninvite",
-    "ask": 99
+    "ask": 101
   }
 }
 ```
@@ -9455,6 +9581,50 @@ POST /call/UninviteTeammate
 | `ask` | number | the ask's seq on its bead |
 
 The bead and the ask are one write: the removal is filed on a new bead, or neither. When the call ends without a reply (the server went away), a client cannot know which: say "the yard did not answer; read the queue again", never "filed", and read `UserAsks` again.
+
+### `InviteTeammate`
+
+Files the invite of a teammate: the run ask `user invite <name> --email <email> --role <role>`, with `--crew-talk yes` where `crew_talk` is true, on a new bead addressed to the yard's operator, in the card's one stored form, as `UninviteTeammate` files a removal. It files the ask and no more: approval is the card's, `ApproveAsk` or `ActCard` `approve`, and the server carries the approved invite out as it carries any. With `preview` it files nothing and answers the card's sentences, which the card will show, or the card's refusal: a name a user or crew member holds, an address the mapping maps already, a yard connected to no edge. The card is read again at filing and at approval, so a stale preview admits no one. A name, an address or a role that is not one word, or that starts with `-`, is refused. On the socket it files as its actor, as `AskNew` does: a crew member proposes it, as `bead ask` does, and a bead's agent is refused. On the listener it is there for a device of the operator and for no other caller, and the actor is the device's user or left out. The operator's device token goes with the request and the card admits a person, so the listener takes it as it takes an approval: over https or from the yard's own machine, never from the router's peer, and down the link from the edge from a paired device of the operator ([edge.md](edge.md#footplate-through-the-link)).
+
+| argument | type | |
+|---|---|---|
+| `name` | string | the user the invite makes |
+| `email` | string | the address they sign in with at the edge; stored in lower case |
+| `role` | string | `member` or `operator`; left out, `member` |
+| `crew_talk` | bool | whether a member may write to the crew on the operator's subscription; left out, no for a member, and an operator always may |
+| `preview` | bool | true files nothing and answers the card's sentences |
+| `actor` | string | who files: a user's or crew member's name on the socket; a device calls as its user |
+
+```
+POST /call/InviteTeammate
+{"name":"eve","email":"eve@example.net","preview":true,"actor":"jo"}
+
+{
+  "result": {
+    "does": ["adds the user eve with the role member, and maps eve@example.net to eve in web_jwt_users: signed in at the edge as eve@example.net, they act as eve.", "reports the invite to the edge for the yard jo/edgeyard (member add): until the report lands the card reads as not yet at the edge, and nobody is admitted meanwhile.", "the edge mails this email a link to set a password unless an account there holds it already, and the result says which; they then sign in, and nothing the operator holds admits them.", "eve can write to no crew member on the operator's subscription. They are marked own-login-only; each crew member serves them only where its for= allows them and their env with it stands.", "eve's beads build on the operator's accounts on the routes that take them.", "eve gets no web view: the edge refuses a member, and they come in by a paired device."]
+  }
+}
+```
+
+```
+POST /call/InviteTeammate
+{"name":"eve","email":"eve@example.net","actor":"jo"}
+
+{
+  "result": {
+    "bead": "yd-invite",
+    "ask": 102
+  }
+}
+```
+
+| field of the result | type | |
+|---|---|---|
+| `bead` | string, may be absent | the new bead the ask stands on; absent from a preview |
+| `ask` | number, may be absent | the ask's seq on its bead; absent from a preview |
+| `does` | array, may be absent | a preview's: the card's sentences, as the card will show them; absent from a filing |
+
+A filing's bead and ask are one write, as `UninviteTeammate`'s are, and its reply has `bead` and `ask` alone. When the call ends without a reply, a client cannot know whether it filed: read `UserAsks` again before filing again.
 
 ### `DevicePairOpen`
 
@@ -9689,6 +9859,49 @@ POST /call/TelemetrySet
 | `endpoint` | string | where the daemon posts the daily batch |
 
 Deleting `<home>/telemetry.json` forgets the install id, a separate deliberate act; the next on mints a new one. To have the yard's data deleted, the operator sends the project the install id.
+
+### `SetSwitch`
+
+Turns a switch of the yard on or off, as `yardr settings set` does on the yard's machine; the one switch is `shell_cards`, whether the yardmaster may file a shell card, and any other key is refused. On lets a line the card shows run as typed on the yard's machine, so it is weighty code ([weighty cards](#weighty-cards)): without `weighed` it is refused before anything is written. Off takes no `weighed`. It is the operator's to change: on the socket its Operator class refuses agent and crew panes, and the store's ActChangeSetting gate refuses anyone but the operator, whatever `actor` says; on the listener it is there for a device of the operator and for no other caller, and taken as `PutStageFile` is ([TLS is yours](#tls-is-yours-and-the-clients-rule)). It is recorded as `setting_changed`, with `via` when a device made it, and that event tells the switch to a device of the operator alone, as `Settings` does.
+
+| argument | type | |
+|---|---|---|
+| `key` | string | the switch: `shell_cards` |
+| `on` | bool | `true` turns on, `false` turns off; left out reads as `false`, so only an explicit `true` turns on |
+| `actor` | string | who changes: the operator's name; a device calls as its user, and the field may be left out |
+| `weighed` | bool | `true` once the person has seen that turning it on is weighty and has passed the client's gate; left out, `false`, and on is refused before anything is written |
+
+```
+POST /call/SetSwitch
+{"key":"shell_cards","on":true,"actor":"jo","weighed":true}
+
+{
+  "result": {
+    "key": "shell_cards",
+    "was": false,
+    "is": true
+  }
+}
+```
+
+```
+POST /call/SetSwitch
+{"key":"shell_cards","on":false,"actor":"jo"}
+
+{
+  "result": {
+    "key": "shell_cards",
+    "was": true,
+    "is": false
+  }
+}
+```
+
+| field of the result | type | |
+|---|---|---|
+| `key` | string | the switch |
+| `was` | bool | whether it was on before the call |
+| `is` | bool | whether it is on now |
 
 ### `PutStageFile`
 
@@ -10097,7 +10310,7 @@ Reads the messages a mapping card holds: the bodies of the deliveries of a sende
 
 ```
 POST /call/IdentityHeldPayloads
-{"bead":"yd-held","ask":100,"actor":"jo"}
+{"bead":"yd-held","ask":103,"actor":"jo"}
 
 {
   "result": ["{\"channel\":\"C1\",\"sender\":\"U222\",\"text\":\"Is the shed still free on Monday?\"}"]
@@ -10118,7 +10331,7 @@ Reads the stored body of a hook event, as `yardr hook show <seq>` does: the deli
 
 ```
 POST /call/HookPayload
-{"seq":190}
+{"seq":192}
 
 {
   "result": "eyJjaGFubmVsIjoiQzEiLCJzZW5kZXIiOiJVMTExIiwidGV4dCI6IkNhbiB0aGUgc2hlZCBsYW5kIG9uIE1vbmRheT8ifQ=="
@@ -10614,7 +10827,7 @@ POST /call/Limits
       }
     ],
     "unmapped": ["grok", "codex"],
-    "head": 354
+    "head": 366
   }
 }
 ```
@@ -10662,7 +10875,7 @@ POST /call/Limits
     ],
     "sources": [],
     "unmapped": [],
-    "head": 354
+    "head": 366
   }
 }
 ```
@@ -10705,7 +10918,7 @@ POST /call/Limits
       }
     ],
     "unmapped": [],
-    "head": 354
+    "head": 366
   }
 }
 ```

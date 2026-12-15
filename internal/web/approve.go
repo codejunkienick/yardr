@@ -79,6 +79,45 @@ type freshChallenge struct {
 	// shown is how many of the card's follow-ons its form showed, which
 	// the approval or the pick names on the return.
 	shown int
+	// pairing marks a challenge the pairing pages raised (pairing.go): only
+	// their return spends it, and the bead's return spends none of theirs.
+	pairing bool
+}
+
+// approvalDoor is the page a weighty card's approval was asked from, which
+// its sign-in returns to: the bead's own page, or the pairing pages, which
+// read no bead to the viewer and link to none (pairingDoor). The approval is
+// the same through either.
+type approvalDoor struct {
+	// again redraws the door's page with why the approval did not go on.
+	again func(w http.ResponseWriter, r *http.Request, why string)
+	// back is the path the sign-in returns to, the one-use state after it.
+	back string
+	// bead is the bead the pairing's answer names, "" on the pairing pages.
+	bead string
+	// landing is where an approval that opened no pairing lands.
+	landing string
+	pairing bool
+}
+
+// beadDoor is the bead page's door for its ask.
+func (s *Server) beadDoor(id string, ask uint64) approvalDoor {
+	return approvalDoor{
+		again:   func(w http.ResponseWriter, r *http.Request, why string) { s.beadAgain(w, r, id, why) },
+		back:    "/beads/" + url.PathEscape(id) + "/fresh/" + strconv.FormatUint(ask, 10) + "/",
+		bead:    id,
+		landing: "/beads/" + url.PathEscape(id),
+	}
+}
+
+// approved answers an approval through door: with the pairing's answer
+// where it opened one (pairingApproved), else at the door's landing.
+func (s *Server) approved(w http.ResponseWriter, r *http.Request, door approvalDoor, done *store.AskApproved) {
+	if done != nil && done.Pairing != nil {
+		s.pairingApproved(w, r, door.bead, done.Pairing)
+		return
+	}
+	redirect(w, r, door.landing)
 }
 
 // freshAuth is what a consumed challenge returned: the authentication time
@@ -159,14 +198,10 @@ func (s *Server) beadApprove(w http.ResponseWriter, r *http.Request, b *store.Be
 			s.beadAgain(w, r, b.ID, err.Error())
 			return
 		}
-		if done != nil && done.Pairing != nil {
-			s.pairingApproved(w, r, b.ID, done.Pairing)
-			return
-		}
-		redirect(w, r, "/beads/"+url.PathEscape(b.ID))
+		s.approved(w, r, s.beadDoor(b.ID, ask.Ask), done)
 		return
 	}
-	s.approveStrong(w, r, b, ask, values)
+	s.approveStrong(w, r, b.ID, ask, values, s.beadDoor(b.ID, ask.Ask))
 }
 
 // pairingOwn reports whether ask is a device pair card asked of user
@@ -237,14 +272,16 @@ func (s *Server) approveParams(w http.ResponseWriter, r *http.Request, b *store.
 // navigates whole. A non-operator's click on a card that is not their own
 // pairing or user key is refused here, after the gateless refusals and
 // before any sign-in round trip: an operator's sign-in is what the page
-// takes for a weighty card that is not the clicker's own.
-func (s *Server) approveStrong(w http.ResponseWriter, r *http.Request, b *store.Bead, ask store.BeadAsk, values map[string]string) {
+// takes for a weighty card that is not the clicker's own. door says which
+// page a refusal redraws and where the sign-in returns; the bead is the
+// card's, never a request's.
+func (s *Server) approveStrong(w http.ResponseWriter, r *http.Request, bead string, ask store.BeadAsk, values map[string]string, door approvalDoor) {
 	ctx := r.Context()
 	user := s.acting(ctx)
 	terminal := fmt.Sprintf("ask %d is %s: a weighty card is not approved in this window. Approve it in footplate, or at a terminal on the yard's machine: yardr bead answer %s %d --approve",
-		ask.Ask, store.WeightyWords(ask.Weight), b.ID, ask.Ask)
+		ask.Ask, store.WeightyWords(ask.Weight), bead, ask.Ask)
 	if s.jwt == nil {
-		s.beadAgain(w, r, b.ID, terminal)
+		door.again(w, r, terminal)
 		return
 	}
 	settings, err := s.st.Settings(ctx)
@@ -253,31 +290,27 @@ func (s *Server) approveStrong(w http.ResponseWriter, r *http.Request, b *store.
 		return
 	}
 	if settings[store.HostedSetting] != "true" {
-		s.beadAgain(w, r, b.ID, terminal)
+		door.again(w, r, terminal)
 		return
 	}
 	if !s.isOperator(ctx) && !ownCard(ask, user) {
-		s.beadAgain(w, r, b.ID, fmt.Sprintf("ask %d is %s: an operator's sign-in is what this page takes for a weighty card that is not your own. Approve it in footplate, or at a terminal on the yard's machine: yardr bead answer %s %d --approve",
-			ask.Ask, store.WeightyWords(ask.Weight), b.ID, ask.Ask))
+		door.again(w, r, fmt.Sprintf("ask %d is %s: an operator's sign-in is what this page takes for a weighty card that is not your own. Approve it in footplate, or at a terminal on the yard's machine: yardr bead answer %s %d --approve",
+			ask.Ask, store.WeightyWords(ask.Weight), bead, ask.Ask))
 		return
 	}
 	if auth, since, ok := s.strongAuth(ctx, user); ok && s.freshFor(ctx, ask, user, since) {
 		fw := store.FreshWitness{User: user, AuthTime: auth}
-		done, err := s.approveNow(ctx, b.ID, ask, values, formShown(r), user, fw, true)
+		done, err := s.approveNow(ctx, bead, ask, values, formShown(r), user, fw, true)
 		if err != nil {
-			s.beadAgain(w, r, b.ID, err.Error())
+			door.again(w, r, err.Error())
 			return
 		}
-		if done != nil && done.Pairing != nil {
-			s.pairingApproved(w, r, b.ID, done.Pairing)
-			return
-		}
-		redirect(w, r, "/beads/"+url.PathEscape(b.ID))
+		s.approved(w, r, door, done)
 		return
 	}
 	state := freshState()
-	s.putFresh(state, freshChallenge{bead: b.ID, ask: ask.Ask, user: user, at: time.Now(), values: values, shown: formShown(r)})
-	to := "/beads/" + url.PathEscape(b.ID) + "/fresh/" + strconv.FormatUint(ask.Ask, 10) + "/" + state
+	s.putFresh(state, freshChallenge{bead: bead, ask: ask.Ask, user: user, at: time.Now(), values: values, shown: formShown(r), pairing: door.pairing})
+	to := door.back + state
 	// htmx follows a 303 as an XHR, and the sign-in page it reaches has no
 	// #bead for the form's hx-select to take: the bead's contents are
 	// swapped for nothing, the card and its form vanish, and the person
@@ -325,7 +358,7 @@ func (s *Server) handleFresh(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	user := s.acting(ctx)
-	if ch.bead != id || ch.ask != n || ch.user != user {
+	if ch.bead != id || ch.ask != n || ch.user != user || ch.pairing {
 		s.beadAgain(w, r, id, "that sign-in was raised for another card: approve this one again")
 		return
 	}
@@ -355,26 +388,30 @@ func (s *Server) handleFresh(w http.ResponseWriter, r *http.Request) {
 		s.pickFresh(w, r, state, ch, *ask, user)
 		return
 	}
-	if !s.freshFor(ctx, *ask, user, ch.at) {
-		s.beadAgain(w, r, id, "that sign-in is not fresh: the gateway authenticated before the card's challenge, or outside its window. Approve the card again")
+	s.approveFresh(w, r, state, ch, *ask, user, s.beadDoor(id, ch.ask))
+}
+
+// approveFresh approves ask on a sign-in's return, through door: under the
+// return's fresh sign-in alone, spending the one-use state first, on the
+// bead the challenge stored.
+func (s *Server) approveFresh(w http.ResponseWriter, r *http.Request, state string, ch freshChallenge, ask store.BeadAsk, user string, door approvalDoor) {
+	ctx := r.Context()
+	if !s.freshFor(ctx, ask, user, ch.at) {
+		door.again(w, r, "that sign-in is not fresh: the gateway authenticated before the card's challenge, or outside its window. Approve the card again")
 		return
 	}
 	auth := jwtIdentityOf(ctx).authTime
 	if !s.consumeFresh(state, ch, user, auth) {
-		s.beadAgain(w, r, id, "that sign-in was used already, expired, or never started: approve the card again")
+		door.again(w, r, "that sign-in was used already, expired, or never started: approve the card again")
 		return
 	}
 	fw := store.FreshWitness{User: user, AuthTime: auth}
-	done, err := s.approveNow(ctx, id, *ask, ch.values, ch.shown, user, fw, true)
+	done, err := s.approveNow(ctx, ch.bead, ask, ch.values, ch.shown, user, fw, true)
 	if err != nil {
-		s.beadAgain(w, r, id, err.Error())
+		door.again(w, r, err.Error())
 		return
 	}
-	if done != nil && done.Pairing != nil {
-		s.pairingApproved(w, r, id, done.Pairing)
-		return
-	}
-	redirect(w, r, "/beads/"+url.PathEscape(id))
+	s.approved(w, r, door, done)
 }
 
 // giveFreshSecret is handleFresh for a secret challenge: it gives the

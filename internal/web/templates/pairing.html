@@ -1,16 +1,37 @@
 {{define "content"}}
 <div id="pairing">
-  {{- /* No pairing is opened or shown here: this page reaches its
-        visitor through the edge, which could read or rewrite a code
-        or QR it showed, so a device paired from it would pin a key
-        the edge chose. The page says where a sealed pairing is
-        opened instead: a QR the yard's operator opens on the yard's
-        own screen. */}}
+  {{- /* The viewer's own pairing, and nothing else of the yard: a form that
+        files their own card for a device they name, where the page files
+        one, and their open pairing cards, each drawn from its ask's words
+        with no bead named and no link to one. A card's approval posts to
+        the pairing pages, never to its bead's page, and its sign-in returns
+        here with the pairing's QR code. */}}
+  {{- with .Data.Error}}
+  <p class="item error">{{.}}</p>
+  {{- end}}
+  {{- range .Data.Cards}}
+  {{template "ask" .}}
+  {{- if .Approve}}
+  <form class="wv-ask__form" method="post" action="{{at "/pairing/"}}{{.Ask}}">{{template "csrf"}}
+    <div class="wv-ask__row">
+      <button class="wv-btn wv-btn--primary" type="submit">Approve in {{.Yard}}</button>
+    </div>
+  </form>
+  {{- end}}
+  {{- end}}
   <section class="item">
-    <p>{{.Data.Notice}}</p>
-    <p class="faint">This page reaches you through the edge, and the edge can read or rewrite a code or a QR code shown here, so no code or QR code for pairing is shown here. A pairing opened by the yard's operator on the yard's own screen carries the yard's channel key in its QR code, from a place the edge cannot rewrite, and the app that scans it is answered inside a sealed channel.</p>
-    {{- if .Data.Error}}
-    <p class="item error">{{.Data.Error}}</p>
+    {{- with .Data.Refused}}
+    <p>{{.}}</p>
+    {{- else}}
+    {{- if not .Data.Cards}}
+    <p>Pair your first device with this yard. Name it, and a card asks you to approve its pairing here. Approving it signs you in again and answers with the pairing's QR code, for the device to scan.</p>
+    {{- end}}
+    <form method="post" action="{{at "/pairing"}}">{{template "csrf"}}
+      <div class="wv-ask__row">
+        <input class="wv-field" type="text" name="device" placeholder="phone" aria-label="Device" required>
+        <button class="wv-btn{{if not .Data.Cards}} wv-btn--primary{{end}}" type="submit">Ask to pair it</button>
+      </div>
+    </form>
     {{- end}}
   </section>
 </div>

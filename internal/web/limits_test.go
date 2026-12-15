@@ -130,7 +130,7 @@ func TestLimits(t *testing.T) {
 	if len(empty.Limits) != 0 || len(empty.Sources) != 1 || len(empty.Unmapped) != 0 || empty.Head != head {
 		t.Errorf("an empty yard: %+v, want the built-in machine alone and head %d", empty, head)
 	} else if s := empty.Sources[0]; s.Source != "machine" || s.Limits == nil || s.Limits.Provider != "machine" ||
-		len(s.Limits.Windows) != 4 || s.Unknown != "" {
+		len(s.Limits.Windows) < 4 || s.Unknown != "" {
 		t.Errorf("an empty yard's source: %+v, want the built-in machine answered", s)
 	}
 	if strings.Contains(r.body, "null") {

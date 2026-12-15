@@ -101,7 +101,7 @@ func CardWeight(r ResolvedAsk, asks []ResolvedAsk) []AskWeight {
 func (w *wtx) askedFollowing(ctx context.Context, run AskRun, row *beadRow, to, actor string) (*AskRun, error) {
 	follows := run.Follows
 	run.Follows = nil
-	if follows != nil {
+	if follows != nil && !(run.Shell && run.General != nil) {
 		notes, err := beadNotes(w.Tx, row.UUID)
 		if err != nil {
 			return nil, err
@@ -111,7 +111,7 @@ func (w *wtx) askedFollowing(ctx context.Context, run AskRun, row *beadRow, to, 
 		}
 	}
 	out, err := w.askedRun(ctx, run, to, actor)
-	if err != nil || follows == nil {
+	if err != nil || follows == nil || out.Shell { // a shell card follows nothing: one approval is one line
 		return out, err
 	}
 	// A pairing's approval answers its code once, to the approver, and no

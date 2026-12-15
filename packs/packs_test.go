@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"reflect"
 	"regexp"
 	"slices"
@@ -21,10 +22,28 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+var commandProgramPatterns = []struct {
+	program string
+	pattern *regexp.Regexp
+}{
+	// The jq and curl patterns match a word at the start of a line or after
+	// a shell separator or opening parenthesis, and before a whitespace or
+	// the line's end.
+	{"jq", regexp.MustCompile("(?m)(?:^|[|;&(\x60\t ])jq(?:[ \t]|$)")},
+	{"curl", regexp.MustCompile("(?m)(?:^|[|;&(\x60\t ])curl(?:[ \t]|$)")},
+	// file needs a flag: prose that names a file, including comments, is not
+	// evidence that the command runs the program.
+	{"file", regexp.MustCompile(`(?m)(?:^|[|;&( \t])file -`)},
+}
+
+var commentLine = regexp.MustCompile(`^\s*#`)
+
 // Every embedded pack is a valid pack under the name of its directory, which
-// is the name it is found by, and they are the nineteen yardr carries. A file the
+// is the name it is found by, and they are the ones yardr carries. A file the
 // embed left out (a role, a script, a stage file, a command file) fails here:
-// the pack names it and Load looks for it.
+// the pack names it and Load looks for it. A declaration whose command files
+// run jq, curl or file with a flag names it among its needs, so that doctor
+// and the setup card say it is missing before a call fails.
 func TestEmbeddedPacksAreValid(t *testing.T) {
 	entries, err := fs.ReadDir(packs.FS, ".")
 	if err != nil {
@@ -53,11 +72,50 @@ func TestEmbeddedPacksAreValid(t *testing.T) {
 				t.Errorf("pack %s: group %s sets env %v: only the starter's assembly does", e.Name(), g.Name, g.Env)
 			}
 		}
+		for _, d := range p.Declared {
+			if d.Declaration == nil {
+				continue
+			}
+			reported := make(map[string]bool)
+			for _, c := range d.Declaration.Commands() {
+				// A command with an absolute program is the operator's own: no
+				// file of the pack.
+				if !c.Relative() {
+					continue
+				}
+				text, err := p.ReadFile(path.Join(path.Dir(d.File), c.Argv[0]))
+				if err != nil {
+					t.Errorf("pack %s: %s names the command file %s: %v", e.Name(), d.File, c.Argv[0], err)
+					continue
+				}
+				var callLines []string
+				for _, line := range strings.Split(string(text), "\n") {
+					if !commentLine.MatchString(line) {
+						callLines = append(callLines, line)
+					}
+				}
+				callText := strings.Join(callLines, "\n")
+				for _, program := range commandProgramPatterns {
+					if slices.ContainsFunc(d.Declaration.Needs, func(n source.Need) bool {
+						return n.Program == program.program
+					}) {
+						continue
+					}
+					if program.pattern.MatchString(callText) {
+						key := program.program + "\x00" + c.Argv[0]
+						if !reported[key] {
+							t.Errorf("pack %s: %s runs %s in %s and declares no need of it", e.Name(), d.File, program.program, c.Argv[0])
+							reported[key] = true
+						}
+					}
+				}
+			}
+		}
 	}
 	// No consts name the notify packs: no Go outside a test names
 	// either service, so here they are words.
-	if !slices.Equal(names, []string{packs.CiRed, packs.Cloudflare, packs.Contributors, packs.Design, packs.Dir, packs.GitHub, "google-calendar", "google-docs", "google-drive", "google-mail", "google-sheets", packs.Linear, packs.PageFrame, "posthog", "pushover", "routine", "slack", packs.Starter, "telegram", "webhook", packs.Website}) {
-		t.Errorf("embedded packs = %v, want ci-red, cloudflare, contributors, design, dir, github, google-calendar, google-docs, google-drive, google-mail, google-sheets, linear, pageframe, posthog, pushover, routine, slack, starter, telegram, webhook and website", names)
+	if !slices.Equal(names, []string{packs.CiRed, packs.Cloudflare, packs.Contributors, packs.Design, packs.Dir, packs.GitHub, "google-calendar", "google-chat", "google-docs", "google-drive", "google-drive-shared", "google-mail", "google-sheets", packs.Linear, packs.PageFrame, "posthog", "pushover", "routine", "slack", packs.Starter, "telegram", "webhook", packs.Website}) {
+		t.Errorf("embedded packs = %v, want ci-red, cloudflare, contributors, design, dir, github, google-calendar, google-chat, google-docs, google-drive, google-drive-shared, google-mail, google-sheets, linear, pageframe, posthog, pushover, routine, slack, starter, telegram, webhook and website", names)
 	}
 }
 
@@ -125,7 +183,7 @@ func TestTemplatesAreGeneric(t *testing.T) {
 	// contributors pack's four, the design pack's two, the website pack's
 	// four) and the stage files of the seven flows: an import installs them
 	// in any yard. The contributors pack's pr flow has three more than it
-	// had: review-post's, fix's and push's. Its issue and pr flows have a
+	// had: review-post's, fix's, push's and merging's. Its issue and pr flows have a
 	// decide file each, and its issue flow a file for each of its two
 	// reviews.
 	var roles, stages int
@@ -136,8 +194,8 @@ func TestTemplatesAreGeneric(t *testing.T) {
 			stages++
 		}
 	}
-	if roles != 16 || stages != 42 {
-		t.Fatalf("embedded: %d roles and %d stage files, want 16 and 42", roles, stages)
+	if roles != 16 || stages != 43 {
+		t.Fatalf("embedded: %d roles and %d stage files, want 16 and 43", roles, stages)
 	}
 	for name, body := range files {
 		for i, line := range strings.Split(body, "\n") {
@@ -621,6 +679,52 @@ func TestStageFilesSayWhereARoundPastTheLimitGoes(t *testing.T) {
 	// gains one raises this number with its sentence.
 	if limited != 11 {
 		t.Errorf("%d limited outcomes in the packs, want the starter's 4, the design pack's 2, the website pack's 4 and the contributors pack's 1", limited)
+	}
+}
+
+// The store refuses done-safe for a branch whose diff against its base
+// touches a security path, whatever a merger or a builder changed in
+// rebasing it, so a re-review reads the resolution and picks its outcome by
+// the whole branch: a rule that picked by the resolution would send the
+// reviewer to a refusal. The depot's own review stage files and the two
+// packs' say so, wherever they carry a re-review rule.
+func TestReReviewsPickTheOutcomeByTheWholeBranch(t *testing.T) {
+	files := packFiles(t)
+	for _, name := range []string{".yardr/flows/default/review.md", ".yardr/flows/yardr.public/review.md"} {
+		own, err := os.ReadFile("../" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = string(own)
+	}
+	rebased := []string{".yardr/flows/default/review.md", "starter/flows/default/review.md", "website/flows/default/review.md"}
+	for kind, names := range map[string][]string{
+		"merge re-review":  append(slices.Clone(rebased), ".yardr/flows/yardr.public/review.md"),
+		"rebase re-review": rebased,
+	} {
+		for _, name := range names {
+			// The rule is the one paragraph that says which note starts it,
+			// with its line breaks folded: its neighbour has the same words
+			// for the other kind.
+			var rule string
+			for _, p := range strings.Split(files[name], "\n\n") {
+				if p = strings.Join(strings.Fields(p), " "); strings.Contains(p, "starts with `"+kind+":`") {
+					rule = p
+				}
+			}
+			if rule == "" {
+				t.Errorf("%s has no %s rule", name, kind)
+				continue
+			}
+			for _, want := range []string{
+				"`done-safe` only when the whole branch (`git diff <base>...HEAD`), not just the resolution, touches nothing on the list above.",
+				"When the branch touches any of it, the outcome is `done`, and the bead goes on to `review-security` for a full security review.",
+			} {
+				if !strings.Contains(rule, want) {
+					t.Errorf("%s: its %s rule lacks %q", name, kind, want)
+				}
+			}
+		}
 	}
 }
 
@@ -1618,7 +1722,7 @@ func TestContributorsPack(t *testing.T) {
 	}
 	if want := map[string][]string{
 		"issue": {"triage", "backlog", "new", "review", "review-security", "approved", "decide", "merged", "closed"},
-		"pr":    {"triage", "review", "review-post", "ciwait", "contributor", "fix", "push", "approved", "decide", "merged", "closed"},
+		"pr":    {"triage", "review", "review-post", "ciwait", "contributor", "fix", "push", "approved", "merging", "decide", "merged", "closed"},
 	}; !reflect.DeepEqual(flows, want) {
 		t.Errorf("flows = %v, want %v", flows, want)
 	}
@@ -1629,7 +1733,7 @@ func TestContributorsPack(t *testing.T) {
 		"issue:triage": "maintainers", "pr:triage": "maintainers", "pr:review": "pr-reviewers",
 		"issue:review": "reviewers", "issue:review-security": "security-reviewers",
 		"pr:review-post": "post", "pr:ciwait": "pr-ci", "pr:contributor": "outside", "pr:fix": "builders",
-		"pr:push": "push-fix", "pr:approved": "maintainers",
+		"pr:push": "push-fix", "pr:approved": "maintainers", "pr:merging": "merging",
 	} {
 		if groups[stage] != want {
 			t.Errorf("stage %s is worked by %q, want %q", stage, groups[stage], want)
@@ -1671,6 +1775,10 @@ func TestContributorsPack(t *testing.T) {
 			{"fix", "done", "push"}, {"fix", "question", "decide"}, {"fix", "merged", "merged"}, {"fix", "dropped", "closed"},
 			{"push", "done", "triage"}, {"push", "merged", "merged"}, {"push", "dropped", "closed"},
 			{"approved", "merged", "merged"}, {"approved", "dropped", "closed"},
+			// A maintainer's yes on the card goes to merging, where the yard's
+			// merge group takes it; a push takes it back to be accepted again.
+			{"approved", "merge", "merging"}, {"approved", "unaccepted", "triage"},
+			{"merging", "merged", "merged"}, {"merging", "dropped", "closed"}, {"merging", "unaccepted", "triage"},
 			{"decide", "merged", "merged"}, {"decide", "dropped", "closed"},
 		} {
 			if to, err := sf.Resolve(e.stage, e.outcome); err != nil || to != e.to {
@@ -1930,7 +2038,7 @@ func TestContributorsPack(t *testing.T) {
 	for _, want := range []string{
 		"action=labeled event=issues label=accepted type=issue -> accepted",
 		"action=labeled event=pull_request label=accepted sender=user type=pr -> accepted",
-		"action=synchronize event=pull_request label=accepted stage=approved stage=ciwait stage=contributor stage=review stage=review-post type=pr -> unaccepted: new commits since a maintainer accepted the PR",
+		"action=synchronize event=pull_request label=accepted stage=approved stage=ciwait stage=contributor stage=merging stage=review stage=review-post type=pr -> unaccepted: new commits since a maintainer accepted the PR",
 		"action=synchronize event=pull_request stage=contributor type=pr -> pushed: new commits on the PR",
 		"action=synchronize event=pull_request sender=bot stage=ciwait stage=review stage=review-post type=pr -> pushed: a bot pushed to the PR",
 		"action=synchronize event=pull_request stage=review type=pr -> outdated: the PR changed under review",
@@ -1991,8 +2099,9 @@ func TestContributorsPack(t *testing.T) {
 	// exception is a pull request a maintainer accepted, which bears the label
 	// accepted among its labels: any push to it, a bot's too, is a head nobody
 	// accepted, and takes the bead back to triage from the read, the posting,
-	// the wait, the contributor and approved, ahead of every line above; a
-	// push to one nobody accepted still says nothing in approved.
+	// the wait, the contributor, approved and merging, ahead of every line
+	// above; a push to one nobody accepted still says nothing in approved or
+	// merging.
 	for _, c := range []struct{ sender, labels, stage, outcome, to string }{
 		{"bot", "", "review", "pushed", "review"},
 		{"bot", "", "review-post", "pushed", "review"},
@@ -2015,6 +2124,9 @@ func TestContributorsPack(t *testing.T) {
 		{"user", "bug,accepted", "review", "unaccepted", "triage"},
 		{"bot", "accepted", "approved", "unaccepted", "triage"},
 		{"user", "accepted", "approved", "unaccepted", "triage"},
+		// So does one while the yard is to merge it: the yes was of another head.
+		{"user", "accepted", "merging", "unaccepted", "triage"},
+		{"bot", "", "merging", "", ""},
 		// A push while the bead waits in triage, whoever pushed and whatever
 		// the pull request bears, makes the stay again: the card there is of
 		// the head it was put for, so a new head is a new card.
@@ -2433,7 +2545,8 @@ func TestTemplateAndDocsTypeNoSecret(t *testing.T) {
 // declared source with the notify key that tells a user, and one command,
 // the notify key's image, which sends a picture. The source is named
 // pushover. Its declaration is the file the yardr source and push tests
-// send through, to the byte, with the line that names that command.
+// send through, to the byte, with the line that names that command and the
+// needs of jq, curl and file, which it runs.
 func TestPushoverPack(t *testing.T) {
 	sub, err := fs.Sub(packs.FS, "pushover")
 	if err != nil {
@@ -2684,7 +2797,7 @@ func TestSlackPack(t *testing.T) {
 		commands = append(commands, c.Key+" "+strings.Join(c.Argv, " "))
 	}
 	if want := []string{"thread.reply slack/thread reply", "thread.posted slack/thread posted",
-		"thread.read slack/thread read", "hook.normalize slack/normalize"}; !slices.Equal(commands, want) {
+		"thread.read slack/thread read", "thread.file slack/thread file", "hook.normalize slack/normalize"}; !slices.Equal(commands, want) {
 		t.Fatalf("commands = %q, want %q", commands, want)
 	}
 	if c := d.Credential; c == nil || c.Env != "SLACK_BOT_TOKEN" || c.Header != "Authorization: Bearer {credential}" {
@@ -2708,14 +2821,16 @@ func TestSlackPack(t *testing.T) {
 	if h := d.Hear; h == nil || h.Field != "sender" || h.By != source.HearByIdentity {
 		t.Fatalf("hear = %+v, want field sender by identity", d.Hear)
 	}
-	// The manifest names the bot user and only the six bot scopes, and
+	// The manifest names the bot user and only the seven bot scopes, and
 	// carries no events: no event_subscriptions and no Request URL
 	// anywhere in the document, so the app is created from it before its
 	// hook address exists. mpim:history is among the scopes as a reading
 	// scope; that nothing is heard by it is the setup's step 6 below,
-	// which never subscribes message.mpim. The messages tab is on, and
-	// writable: a one-to-one direct message is heard as message.im only
-	// when people can write in the bot's messages tab.
+	// which never subscribes message.mpim. files:read is the one that
+	// fetches the files of a heard message, and its comment says seven.
+	// The messages tab is on, and writable: a one-to-one direct message is
+	// heard as message.im only when people can write in the bot's messages
+	// tab.
 	manifest, err := fs.ReadFile(packs.FS, "slack/app-manifest.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -2779,8 +2894,11 @@ func TestSlackPack(t *testing.T) {
 			botScopes = append(botScopes, name)
 		}
 	}
-	if want := []string{"app_mentions:read", "channels:history", "groups:history", "im:history", "mpim:history", "chat:write"}; !slices.Equal(botScopes, want) {
+	if want := []string{"app_mentions:read", "channels:history", "groups:history", "im:history", "mpim:history", "chat:write", "files:read"}; !slices.Equal(botScopes, want) {
 		t.Errorf("the manifest's bot scopes = %q, want %q", botScopes, want)
+	}
+	if !strings.Contains(string(manifest), "only these seven") {
+		t.Errorf("the manifest's comment does not say it names seven scopes")
 	}
 	var forbidden []string
 	var walk func(v any)
@@ -2836,7 +2954,7 @@ func TestSlackPack(t *testing.T) {
 		"networking outside\n   yardr, the operator's",
 		`--secret-hook slack --source slack`,
 		"R: hook add slack --source slack --unknown unknown",
-		"G: crew\n   G: identity\n   G: yardmaster\n   G: --source\n   G: slack\n   G: --id\n   G: <user_id>\n   G: --key\n   G: <bot_id>",
+		"R: crew identity yardmaster --source slack --id <user_id> --key <bot_id>",
 		"may\n   carry only `bot_id`",
 		"yardr bead ask <bead> - --secret slack --for-crew yardmaster <<'ASK'",
 		"yardr crew restart yardmaster",
@@ -2857,6 +2975,12 @@ func TestSlackPack(t *testing.T) {
 		"group direct messages stay untested until the",
 		"are the operator's in Slack's pages",
 		"browser is the operator's",
+		"**Files and photos.**",
+		"fetches the file into its blob store with the bot token (`files.info`,",
+		"Slack's file host alone",
+		"**Existing installs.**",
+		"still lands as\n`[file]` with the file's ref and no bytes",
+		"Reinstall to Workspace",
 	} {
 		if !strings.Contains(p.SetupText, want) {
 			t.Errorf("setup notes lack %q", want)
@@ -2886,6 +3010,9 @@ func TestSlackPack(t *testing.T) {
 	}
 	step1 := p.SetupText[one:two]
 	for _, want := range []string{
+		"`chat:write`,\n   `files:read` — the four histories",
+		"`files:read`\n   is what the files and photos of a heard message are fetched with, by\n   `files.info` and then the download",
+		"an app without it still hears the\n   message, as `[file]` with the file's ref, and fetches nothing",
 		"turns the bot's App Home messages tab on",
 		"sending\n   messages to this app has been turned off",
 		"Messages Tab on",
@@ -3446,8 +3573,8 @@ func TestEmbeddedHooksButTheWebhookAreUntimed(t *testing.T) {
 			}
 		}
 	}
-	// The test compares something: the six hooks it judges.
-	if want := []string{"github", "linear", "posthog", "slack", "telegram", "webhook"}; !slices.Equal(hooked, want) {
+	// The test compares something: the hooks it judges.
+	if want := []string{"github", "google-chat", "linear", "posthog", "slack", "telegram", "webhook"}; !slices.Equal(hooked, want) {
 		t.Errorf("hooked packs = %v, want %v", hooked, want)
 	}
 }
@@ -3631,13 +3758,19 @@ func TestContributorsTextsSayWhatIsNotRun(t *testing.T) {
 			"The yard posted the reviewer's review on the pull request in `review-post`",
 			"Running it beyond that is here, and a person's",
 			"`ci_head`",
-			"`yardr bead advance <id> --to ciwait` has the yard run\nthem again",
-			"The yard tests only a head a reviewer read",
-			"is merged by the yard, as its GitHub App and in no person's\nname",
+			"`yardr bead advance <id> --to\nciwait` has the yard run them again",
+			"The yard\ntests only a head a reviewer read",
 			"yardr bead update <id> --add-label merge-ok --meta merge_head=<sha>",
-			"That is how a yes reaches the bead, whoever types it. A bead's agent may not:\n`merge_head` is refused to it on any bead, its own included.",
-			"a head that\nmoved since is held, not merged",
+			"A bead's agent cannot answer the card, and may not write `merge_head` on any\nbead, its own included.",
 			"Nothing here pushes to a pull request:\nthe yard's only push onto one is a fix round's",
+			"accepts: merge\nrecords: merge_head\nlabels: merge-ok\n",
+		},
+		"contributors/flows/pr/merging.md": {
+			"is merged by the yard, as its GitHub App and in no person's\nname",
+			"A bead's agent may not write\n`merge_head` on any bead, its own included",
+			"a head that moved since is held, not merged",
+			"`ci_head` is it",
+			"`yardr bead advance <id>\n--to ciwait` has the yard run them again",
 		},
 	} {
 		for _, want := range wants {

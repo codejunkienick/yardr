@@ -16,7 +16,7 @@ import (
 func (y *peerYard) yardmaster(t *testing.T, peer string) *crewRunner {
 	t.Helper()
 	ctx := context.Background()
-	f := &crewRunner{status: map[string]string{}}
+	f := &crewRunner{status: map[string]string{}, yard: y.api}
 	y.d.Runners["fake"] = f
 	_, err := y.api.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "fake", Config: map[string]any{store.MailPeers: peer}}, "jo")
 	must(t, err)

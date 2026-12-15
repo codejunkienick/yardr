@@ -3,6 +3,7 @@ package limits
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -16,7 +17,8 @@ import (
 )
 
 // MachineSource is the yard's own machine as a limits source: every yard
-// answers machine.load, machine.swap, machine.disk and machine.mem from
+// answers machine.load, machine.swap, machine.disk, machine.mem and
+// machine.pressure from
 // install, with no declared source. The machine is the yard's own body,
 // not an outside service, so it is answered in process and not by a
 // command of the operator's. A declared source of its name wins over it.
@@ -24,7 +26,7 @@ const MachineSource = "machine"
 
 // MachineAbout is what the built-in source says of itself, where a
 // declaration has its about.
-const MachineAbout = "Load, swap, disk and memory of this machine, as limits windows."
+const MachineAbout = "Load, swap, disk, memory and memory pressure of this machine, as limits windows."
 
 // MachineAnswerer is the yard's own machine as a source that answers for
 // itself. home is the yard's home, whose volume the disk window reads.
@@ -40,7 +42,7 @@ func MachineDeclaration() *source.Declaration {
 }
 
 // MachineReport is what the yard's own machine carries: load, swap, disk
-// and mem in order, each how far it is used as a percent, with no target
+// mem and pressure in order, each how far it is used as a percent, with no target
 // and no reset: the thresholds live in the route conditions that name
 // them. home is the yard's home, whose volume the disk window reads.
 //
@@ -151,11 +153,20 @@ func darwinMachine(ctx context.Context, io machineIO, home string) (*Report, err
 	if swapTotal > 0 {
 		swap = swapUsed * 100 / swapTotal
 	}
+	pressureOut, err := sysctl("kern.memorystatus_vm_pressure_level")
+	if err != nil {
+		return nil, err
+	}
+	pressure, err := darwinPressure(pressureOut)
+	if err != nil {
+		return nil, err
+	}
 	return machineReport(
 		avg*100/float64(cores),
 		swap,
 		disk,
 		float64(memTotal-memAvail)*100/float64(memTotal),
+		&pressure,
 	), nil
 }
 
@@ -194,11 +205,24 @@ func linuxMachine(ctx context.Context, io machineIO, home string) (*Report, erro
 	if swapTotal > 0 {
 		swap = float64(swapTotal-swapFree) * 100 / float64(swapTotal)
 	}
+	var pressure *float64
+	pressureOut, err := io.readFile("/proc/pressure/memory")
+	if err == nil {
+		p, perr := psiPressure(string(pressureOut))
+		if perr != nil {
+			return nil, perr
+		}
+		pressure = &p
+	} else if !os.IsNotExist(err) && !errors.Is(err, errors.ErrUnsupported) {
+		// Some kernels keep the file with PSI off and refuse the read.
+		return nil, fmt.Errorf("/proc/pressure/memory: %w", err)
+	}
 	return machineReport(
 		avg*100/float64(cores),
 		swap,
 		disk,
 		float64(memTotal-memAvail)*100/float64(memTotal),
+		pressure,
 	), nil
 }
 
@@ -226,20 +250,59 @@ func diskUsed(ctx context.Context, io machineIO, home string) (float64, error) {
 	return dfUsed(string(out))
 }
 
-// machineReport is the four windows as the yard keeps them: load, swap,
-// disk and mem in order, each a used share to a point, with no target and
+// machineReport is the five windows as the yard keeps them: load, swap,
+// disk, mem and pressure in order, each a used share to a point, with no target and
 // no reset. load may read past 100, as the script's does. The answer holds
 // for one pass: the machine is read in process, cheaply, and load moves
 // faster than any window a provider reports, so a spiked reading must not
 // hold a route's gate shut for the whole of the dispatcher's memory.
-func machineReport(load, swap, disk, mem float64) *Report {
+func machineReport(load, swap, disk, mem float64, pressure *float64) *Report {
 	used := func(p float64) *float64 { p = math.Round(p*10) / 10; return &p }
-	return &Report{Provider: MachineSource, HoldsFor: 30 * time.Second, Windows: []Window{
+	windows := []Window{
 		{Label: "load", UsedPercent: used(load)},
 		{Label: "swap", UsedPercent: used(swap)},
 		{Label: "disk", UsedPercent: used(disk)},
 		{Label: "mem", UsedPercent: used(mem)},
-	}}
+	}
+	if pressure != nil {
+		windows = append(windows, Window{Label: "pressure", UsedPercent: used(*pressure)})
+	}
+	return &Report{Provider: MachineSource, HoldsFor: 30 * time.Second, Windows: windows}
+}
+
+// darwinPressure maps the macOS memory pressure level to a used share:
+// normal is 0, warn is 50 and critical is 100.
+func darwinPressure(out string) (float64, error) {
+	switch strings.TrimSpace(out) {
+	case "1":
+		return 0, nil
+	case "2":
+		return 50, nil
+	case "4":
+		return 100, nil
+	default:
+		return 0, fmt.Errorf("no memory pressure level")
+	}
+}
+
+// psiPressure reads the some line's avg10 value from /proc/pressure/memory:
+// the percent of the last 10 seconds that some task stalled on memory.
+func psiPressure(out string) (float64, error) {
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "some" {
+			continue
+		}
+		for _, field := range fields[1:] {
+			if value, ok := strings.CutPrefix(field, "avg10="); ok {
+				p, err := strconv.ParseFloat(value, 64)
+				if err == nil && !math.IsNaN(p) && !math.IsInf(p, 0) && p >= 0 {
+					return p, nil
+				}
+			}
+		}
+	}
+	return 0, fmt.Errorf("no memory pressure some avg10")
 }
 
 // darwinLoadavg is the 1-minute load average of sysctl's vm.loadavg:

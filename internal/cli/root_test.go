@@ -15,6 +15,7 @@ import (
 
 	"yardr.dev/yardr/docs"
 	"yardr.dev/yardr/internal/chat"
+	"yardr.dev/yardr/internal/storetest"
 )
 
 // Every command with subcommands answers one it has not with an error on
@@ -218,5 +219,60 @@ func TestYardLeadsLoginNoticeNamesACommandTheBinaryHas(t *testing.T) {
 	}
 	if !strings.Contains(crewPage, "`"+command+"`") || strings.Contains(crewPage, "`yardr asks`") {
 		t.Errorf("the crew page does not name `%s` where the login's asks stand, or still names `yardr asks`", command)
+	}
+}
+
+// A top-level nil slice printed under --json encodes as [] instead of null,
+// while nested slice fields and untyped nil keep their existing encoding.
+func TestOutNilSlicePrintsEmptyArray(t *testing.T) {
+	t.Parallel()
+	type item struct {
+		Name string `json:"name"`
+	}
+	type holder struct {
+		Items []string `json:"items"`
+	}
+	var nilStrings []string
+	var nilItems []item
+	cases := []struct {
+		name string
+		val  any
+		want string
+	}{
+		{"nil []string", nilStrings, "[]\n"},
+		{"nil []struct", nilItems, "[]\n"},
+		{"nested nil slice", holder{}, "{\n  \"items\": null\n}\n"},
+		{"untyped nil", nil, "null\n"},
+	}
+	aj := &app{json: true}
+	for _, tc := range cases {
+		var buf bytes.Buffer
+		if err := aj.out(&buf, tc.val, nil); err != nil {
+			t.Fatalf("%s: out: %v", tc.name, err)
+		}
+		if buf.String() != tc.want {
+			t.Errorf("%s: out = %q, want %q", tc.name, buf.String(), tc.want)
+		}
+	}
+
+	// End-to-end empty list commands that build nil slices before out.
+	st := storetest.New(t)
+	a := &app{st: st, actor: "me", json: true}
+	for _, tc := range []struct {
+		name string
+		cmd  *cobra.Command
+		args []string
+	}{
+		{"events", a.eventsCmd(), nil},
+		{"events --kind no-such-kind", a.eventsCmd(), []string{"--kind", "no-such-kind"}},
+		{"flow list", a.flowCmd(), []string{"list"}},
+	} {
+		got, err := run(t, tc.cmd, tc.args...)
+		if err != nil {
+			t.Fatalf("%s --json: %v", tc.name, err)
+		}
+		if got != "[]\n" {
+			t.Errorf("%s --json = %q, want %q", tc.name, got, "[]\n")
+		}
 	}
 }

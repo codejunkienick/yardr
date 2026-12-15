@@ -327,6 +327,16 @@ func TestReadyRespectsBlocksHoldAndClose(t *testing.T) {
 	if got := ids(ready); !slices.Equal(got, []string{a.ID, c.ID}) {
 		t.Fatalf("ready = %v", got)
 	}
+	// The listing carries what holds each bead, in the same read.
+	listed, err := s.ListBeads(ctx, store.BeadFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range listed {
+		if want := map[string][]string{b.ID: {a.ID}}[l.ID]; !slices.Equal(l.WaitsOn, want) {
+			t.Errorf("%s waits on %v, want %v", l.ID, l.WaitsOn, want)
+		}
+	}
 	if _, err := s.SetHold(ctx, c.ID, true, store.Expect{}, "me"); err != nil {
 		t.Fatal(err)
 	}

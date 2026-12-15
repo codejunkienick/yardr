@@ -88,13 +88,13 @@ func fileBound(tx *bolt.Tx) (limit int64, refused string) {
 	return 0, fmt.Sprintf("the yard's %s is %s, not a positive number of bytes: a file call is refused before anything is downloaded (yardr settings set %s <bytes>)", BlobMaxSetting, strconv.Quote(raw), BlobMaxSetting)
 }
 
-// fetchFileCall makes the file call call of d through the download path,
-// under limit counted on the stream, into a server file below the yard's
-// tmp, and answers its result and its bytes where it succeeded. The
-// server is told no caller path: it stages below its own home, keeps the
-// bytes as a blob (CallSource), and removes the staging either way. A
-// refusal the service answered (a Result that is no success) comes back
-// as the result, with no bytes.
+// fetchFileCall makes the file call call of d through the download path (a
+// command's, where it names run), under limit counted on the stream, into a
+// server file below the yard's tmp, and answers its result and its bytes
+// where it succeeded. The server is told no caller path: it stages below its
+// own home, keeps the bytes as a blob (CallSource), and removes the staging
+// either way. A refusal the service answered (a Result that is no success)
+// comes back as the result, with no bytes.
 func (s *Store) fetchFileCall(ctx context.Context, d *source.Declaration, call *source.Call, params map[string]string, credential string, inputs map[string][]byte, limit int64) (*source.Result, []byte, error) {
 	root := filepath.Join(s.home, "tmp")
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -108,6 +108,8 @@ func (s *Store) fetchFileCall(ctx context.Context, d *source.Declaration, call *
 	dest := filepath.Join(dir, "file")
 	var res *source.Result
 	switch {
+	case len(call.Run) > 0:
+		res, err = source.RunFile(ctx, d, call.Name, params, credential, s.home, dest, limit, ReadSecretFile)
 	case len(call.Build) > 0:
 		body, berr := source.BuildBody(ctx, d, call.Name, params, credential, s.home, ReadSecretFile)
 		if berr != nil {
@@ -210,6 +212,9 @@ func fileExt(data []byte) string {
 	case "application/json":
 		return ".json"
 	case "application/zip":
+		if e := source.ContainerExt(data); e != "" {
+			return e
+		}
 		return ".zip"
 	}
 	return ".bin"

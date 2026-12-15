@@ -8,20 +8,54 @@ set -eu
 
 fail() { echo "install-gws: $*" >&2; exit 1; }
 
-command -v gws >/dev/null 2>&1 && exit 0
+# gws is here where it is on PATH or in ~/.local/bin: npm_install puts it
+# there, google-mint looks there, and a service's PATH need not hold that
+# directory.
+have_gws() { command -v gws >/dev/null 2>&1 || [ -x "${HOME:-}/.local/bin/gws" ]; }
+
+# npm_install is npm install -g, and under ~/.local where npm cannot write
+# its global directory: on a hosted yard that is the system's, root's, and
+# installing there ends in EACCES. The home is the user's own, and a hosted
+# yard keeps it across a restart and an upgrade of its image. npm's refusal
+# is what says so, and no directory is tested beforehand, because npm gives
+# no path to test: it prints a UUID-shaped part of a path as ***, whichever
+# command prints it, and will not say its prefix. A failure of any other
+# kind is npm's, as it always was.
+npm_install() {
+  status=0
+  out=$(npm install -g @googleworkspace/cli 2>&1) || status=$?
+  case $status:$out in
+  0:*)
+    [ -z "$out" ] || printf '%s\n' "$out"
+    ;;
+  *:*EACCES* | *:*EPERM* | *:*EROFS*)
+    if [ -z "${HOME:-}" ]; then
+      printf '%s\n' "$out" >&2
+      fail "npm cannot write its global directory, and HOME is not set to install under ~/.local instead"
+    fi
+    npm install -g --prefix "$HOME/.local" @googleworkspace/cli
+    ;;
+  *)
+    printf '%s\n' "$out" >&2
+    exit "$status"
+    ;;
+  esac
+}
+
+have_gws && exit 0
 case $(uname -s) in
 Darwin)
   if command -v brew >/dev/null 2>&1; then
     brew install googleworkspace-cli
   elif command -v npm >/dev/null 2>&1; then
-    npm install -g @googleworkspace/cli
+    npm_install
   else
     fail "needs Homebrew or npm to install gws (or install a release binary from github.com/googleworkspace/cli)"
   fi
   ;;
 *)
   command -v npm >/dev/null 2>&1 || fail "needs npm to install @googleworkspace/cli (or install a release binary from github.com/googleworkspace/cli)"
-  npm install -g @googleworkspace/cli
+  npm_install
   ;;
 esac
-command -v gws >/dev/null 2>&1 || fail "gws is still not on PATH after the install"
+have_gws || fail "gws is still not on PATH or in ~/.local/bin after the install"

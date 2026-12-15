@@ -73,15 +73,17 @@ func (l *listCut) say(w io.Writer, n int, what string) {
 	}
 }
 
-// beadRows is the beads as a listing's TSV rows show them (bead list,
-// ready). The title is its writer's words, one line, as letters only,
-// so it cannot start a row of its own.
+// beadRows is the beads as bead list's and ready's TSV rows show them. The
+// title is its writer's words, one line of letters, so it starts no row.
 func beadRows(bs []store.Bead) [][]string {
 	rows := make([][]string, len(bs))
 	for i, b := range bs {
 		flags := b.Status
 		if b.Hold {
 			flags += ",hold"
+		}
+		if len(b.WaitsOn) > 0 {
+			flags += ",waits:" + strings.Join(b.WaitsOn, "+")
 		}
 		rows[i] = []string{b.ID, b.Train, "P" + strconv.Itoa(b.Priority), b.Type, b.Stage, flags,
 			deref(b.Group), deref(b.Depot), store.OneLine(b.Title)}
@@ -671,9 +673,8 @@ func (a *app) readyCmd() *cobra.Command {
 					}
 					for i := range bs {
 						b := &bs[i]
-						// The stored routing is read only for a
-						// bead that waits for its group: the
-						// quota it may say holds it too.
+						// The stored routing is read only for a bead that waits
+						// for its group: the quota it may say holds it too.
 						if y.waitFor(b, nil) == nil {
 							continue
 						}
@@ -1009,9 +1010,8 @@ func (a *app) primeCmd() *cobra.Command {
 				}
 				if len(notes) > 0 || templateErr != "" {
 					fmt.Fprintln(w, "\nNotes:")
-					// An answer from another yard says whose word it is,
-					// as mail does; with no grants when the trusts cannot
-					// be read.
+					// An answer from another yard says whose word it is, as mail
+					// does; with no grants when the trusts cannot be read.
 					as := trustMarks(c.ErrOrStderr(), c.Context(), st)
 					if as == nil {
 						as = map[string]string{}

@@ -163,6 +163,44 @@ func TestAddAsk(t *testing.T) {
 	if got.Recommend != 1 || got.Why == "" || got.To != "mckean" || len(got.Context) != 2 {
 		t.Fatalf("ask = %+v", got)
 	}
+	if text := notes[0].Text; strings.Contains(text, `"uses"`) || strings.Contains(text, `"until"`) {
+		t.Errorf("an ask with no limit holds one: %s", text)
+	}
+
+	// A limit is the option's: the yard writes it into the consequence and
+	// keeps it on the option, and an option without one stays as written.
+	until := time.Now().Add(48 * time.Hour)
+	bound := linksAsk()
+	bound.Options = append(bound.Options, AskOption{Label: "Once a day", Consequence: "move a few each day", Until: until},
+		AskOption{Label: "Not today", Consequence: "nothing moves"})
+	bound.Options[0].Uses = 1
+	bound.Options[1].Uses, bound.Options[1].Until = 3, until
+	bseq := y.ask(t, bound, "yardmaster")
+	for _, r := range y.resolved(t) {
+		if r.Note.Seq != bseq {
+			continue
+		}
+		day := until.Local().Format("Mon 2 Jan 15:04")
+		var said []string
+		for _, o := range r.Ask.Options {
+			said = append(said, o.Consequence)
+		}
+		if want := []string{
+			"all 64 links point at the new source tonight (good once)",
+			"keep the old source until the release is out (good for 3 uses until " + day + ")",
+			"move a few each day (good until " + day + ")",
+			"nothing moves",
+			"leave it to yardmaster",
+		}; !slices.Equal(said, want) {
+			t.Errorf("the limited options say\n%q\nwant\n%q", said, want)
+		}
+		if o := r.Ask.Options[1]; o.Uses != 3 || !o.Until.Equal(until) || r.Ask.Options[3].limited() {
+			t.Errorf("the limited options hold %+v", r.Ask.Options)
+		}
+	}
+	if bound.Options[0].Consequence != "all 64 links point at the new source tonight" {
+		t.Errorf("AddAsk changed what its caller sent: %+v", bound.Options[0])
+	}
 
 	// An ask that takes several picks keeps its recommended options in card
 	// order, whatever order they were written in, with Recommend the first
@@ -230,6 +268,12 @@ func TestAddAsk(t *testing.T) {
 	}
 
 	files := []BlobRef{{Hash: png.Hash, Name: "x.png"}}
+	limit := func(set func(a *Ask)) Ask {
+		a := linksAsk()
+		a.Options[0].Uses = 1
+		set(&a)
+		return a
+	}
 	bad := []struct {
 		name string
 		ask  Ask
@@ -276,13 +320,23 @@ func TestAddAsk(t *testing.T) {
 		{"a name no letter carries", func() Ask { a := linksAsk(); a.Files = []BlobRef{{Hash: png.Hash, Name: "../a.png"}}; return a }(), "a file's name holds no / or \\"},
 		{"a file the yard does not hold", func() Ask { a := linksAsk(); a.Options[1].File = &BlobRef{Hash: strings.Repeat("0", 64)}; return a }(), "option 2's file: file " + strings.Repeat("0", 64)},
 		{"a context file the yard does not hold", func() Ask { a := linksAsk(); a.Files = []BlobRef{{Hash: "not a hash"}}; return a }(), "--file 1: file"},
+		// Limits: refused where the ask cannot keep them, each saying why.
+		{"a count under one", limit(func(a *Ask) { a.Options[0].Uses = -1 }), "a count of at least 1, not -1"},
+		{"a time that has passed", limit(func(a *Ask) { a.Options[1].Until = time.Now().Add(-time.Minute) }), "option 2: --until "},
+		{"a time too far ahead", limit(func(a *Ask) { a.Options[0].Until = time.Now().Add(31 * 24 * time.Hour) }), "is more than 30d ahead"},
+		{"a limit with several", func() Ask { a := severalAsk(); a.Options[0].Uses = 1; return a }(), "take no --several"},
+		{"a limit with a move", limit(func(a *Ask) { a.Move = []string{"done", "done"} }), "no --move"},
+		{"a default on a limited option", limit(func(a *Ask) {
+			by := time.Now().Add(2 * time.Hour)
+			a.Default, a.By = []int{1}, &by
+		}), "never gives a limited yes by itself"},
 	}
 	for _, c := range bad {
 		if _, err := y.AddAsk(y.ctx, y.bead, c.ask, "yardmaster"); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
 		}
 	}
-	if notes, _ := y.Notes(y.ctx, y.bead); len(notes) != 4 {
+	if notes, _ := y.Notes(y.ctx, y.bead); len(notes) != 5 {
 		t.Fatalf("a refused ask left notes: %+v", notes)
 	}
 }
@@ -442,6 +496,35 @@ func TestAnswerPick(t *testing.T) {
 	if got := current(); got.Option != 1 || !slices.Equal(got.Picks, []int{1, 3}) {
 		t.Fatalf("AnswerAsk's picks are stored as %+v", got)
 	}
+
+	// A pick made before its end stands; at the boundary, a newer pick of
+	// that option is refused with why, while an option without an end still
+	// works.
+	at := y.now
+	until := at.Add(time.Hour)
+	bound := linksAsk()
+	bound.Options[0].Until = until
+	ended := y.ask(t, bound, "yardmaster")
+	y.now = until.Add(-time.Second)
+	y.answer(t, Answer{Ask: ended, Option: 1}, "mckean")
+	y.now = until
+	want := fmt.Sprintf("ask %d: option 1 was good until %s and that time has passed, so the pick is not recorded", ended, until.Local().Format("Mon 2 Jan 15:04"))
+	if err := y.AddAnswer(y.ctx, y.bead, Answer{Ask: ended, Option: 1}, "mckean"); err == nil || err.Error() != want {
+		t.Fatalf("a pick of the ended option: err = %v, want %q", err, want)
+	}
+	found := false
+	for _, r := range y.resolved(t) {
+		if r.Note.Seq == ended {
+			found = true
+			if len(r.Answers) != 1 {
+				t.Fatalf("a refused pick left an answer: %+v", r.Answers)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the ask with an ended option is missing")
+	}
+	y.answer(t, Answer{Ask: ended, Option: 2}, "mckean")
 }
 
 // An ask with no options wants words: --words closes it, a pick is

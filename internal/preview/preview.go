@@ -35,6 +35,7 @@ type Store interface {
 	GetPreview(ctx context.Context, app string) (*store.Preview, error)
 	UpdatePreview(ctx context.Context, app string, upd store.PreviewUpdate) (*store.Preview, error)
 	CheckPreviewTree(ctx context.Context, app string) error
+	KeepPageRows(ctx context.Context) error
 	GetBead(ctx context.Context, id string) (*store.Bead, error)
 	LogPreviewEvent(ctx context.Context, app, kind, detail string) error
 	Settings(ctx context.Context) (map[string]string, error)
@@ -87,6 +88,8 @@ type Supervisor struct {
 	// WatchPoll and WatchSettle shape what a watch's stream reads of its
 	// directory (watch.go); zero takes the default beside them.
 	WatchPoll, WatchSettle time.Duration
+	// pages answers a request on a kept page's row (page.go); nil answers 404.
+	pages PageServer
 	// EdgeHTTP makes the calls that report previews to the edge (report.go);
 	// nil is a client with the system's roots, and a test gives the one that
 	// trusts its stand-in edge. ReportRetry is how long a report the edge did
@@ -254,11 +257,12 @@ func (s *Supervisor) reconcile(ctx context.Context, first bool) {
 	now := time.Now()
 	if first && !s.rebooted {
 		s.rebooted = true
-		// A box reboot, or a server restart, leaves every preview
-		// stopped for its person to start. A watch runs no code to
-		// resurrect, so it stands: an upgrade restarts the server.
+		s.keepPageRows(ctx)
+		// A box reboot, or a server restart, leaves every app stopped for
+		// its person to start. A watch and a page run no code to
+		// resurrect, so they stand: an upgrade restarts the server.
 		for _, p := range all {
-			if p.State == store.PreviewRunning && p.Kind != store.PreviewKindWatch {
+			if p.State == store.PreviewRunning && p.Kind == "" {
 				detail := "reboot"
 				pid := -1
 				if _, err := s.Store.UpdatePreview(ctx, p.App, store.PreviewUpdate{
@@ -283,7 +287,7 @@ func (s *Supervisor) reconcile(ctx context.Context, first bool) {
 			pr := s.running[p.App]
 			s.mu.Unlock()
 			if pr == nil {
-				continue // the start path or a restart owns it
+				continue // a page's row, or one the start path or a restart owns
 			}
 			// Idle time counts from the later of the process's start and the last
 			// request. A start writes no request, so the row of a preview that was
@@ -319,7 +323,6 @@ func (s *Supervisor) reconcile(ctx context.Context, first bool) {
 	}
 	// The registry is as the processes are now, and the edge is told of it.
 	s.wakeReport()
-	_ = first
 }
 
 // Start starts the approved preview app. A row with no approval record
@@ -642,7 +645,7 @@ func (s *Supervisor) watchBind(ctx context.Context, app string, port int, pr *pr
 	for {
 		now := time.Now()
 		if nextWideCheck.IsZero() || !now.Before(nextWideCheck) {
-			if wide := nonLoopbackBind(port); wide != "" {
+			if wide := nonLoopbackBind(port, bound); wide != "" {
 				s.refuseBind(ctx, app, wide)
 				return
 			}
@@ -741,52 +744,93 @@ func listeningAddress(port int) string {
 	if host := loopbackHost(port); host != "" {
 		return net.JoinHostPort(host, strconv.Itoa(port))
 	}
-	return nonLoopbackBind(port)
+	return nonLoopbackBind(port, true)
 }
 
 // nonLoopbackBind returns an address other than 127.0.0.1 or ::1 that
 // answers on the preview port. Dialling the machine's interface addresses
 // catches wildcard and interface-specific binds, including link-local IPv6.
-func nonLoopbackBind(port int) string {
+// A tunnel's addresses are bound instead (scanTargets), only with tunnels set:
+// the bind holds the port for an instant, so it waits for the app's own.
+func nonLoopbackBind(port int, tunnels bool) string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""
 	}
-	var targets []string
+	var dials, binds []string
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 {
-			continue
-		}
 		addrs, err := iface.Addrs()
 		if err != nil {
 			continue
 		}
-		for _, a := range addrs {
-			var ip net.IP
-			switch v := a.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			}
-			if ip == nil || ip.IsMulticast() || ip.IsLoopback() {
-				continue
-			}
-			host := ip.String()
-			if ip.To4() == nil && ip.IsLinkLocalUnicast() {
-				host += "%" + iface.Name
-			}
-			targets = append(targets, net.JoinHostPort(host, strconv.Itoa(port)))
-		}
+		d, b := scanTargets(iface, addrs, port)
+		dials, binds = append(dials, d...), append(binds, b...)
 	}
-	return firstAnswering(targets, func(target string) bool {
+	if wide := firstAnswering(dials, func(target string) bool {
 		c, err := net.DialTimeout("tcp", target, 50*time.Millisecond)
 		if err != nil {
 			return false
 		}
 		c.Close()
 		return true
-	})
+	}); wide != "" || !tunnels {
+		return wide
+	}
+	for _, target := range binds {
+		if bindTaken(target) {
+			return target
+		}
+	}
+	return ""
+}
+
+// scanTargets lists the addresses of one interface to look at for the port:
+// those to dial, and those of a point-to-point interface to bind. A VPN or
+// proxy tunnel accepts a connection to any port on its addresses, so a dial
+// there always answers; a bind there fails only where a listener holds the
+// address, by a wildcard bind or its own.
+func scanTargets(iface net.Interface, addrs []net.Addr, port int) (dials, binds []string) {
+	if iface.Flags&net.FlagUp == 0 {
+		return nil, nil
+	}
+	var targets []string
+	for _, a := range addrs {
+		var ip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if ip == nil || ip.IsMulticast() || ip.IsLoopback() {
+			continue
+		}
+		host := ip.String()
+		if ip.To4() == nil && ip.IsLinkLocalUnicast() {
+			host += "%" + iface.Name
+		}
+		targets = append(targets, net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	if iface.Flags&net.FlagPointToPoint != 0 {
+		return nil, targets
+	}
+	return targets, nil
+}
+
+// bindTaken reports whether binding addr fails because a listener holds it.
+// SO_REUSEADDR is cleared first: with it, macOS lets a specific address be
+// bound beside a wildcard listener on the same port.
+func bindTaken(addr string) bool {
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		err := c.Control(func(fd uintptr) { serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0) })
+		return errors.Join(err, serr)
+	}}
+	l, err := lc.Listen(context.Background(), "tcp", addr)
+	if err == nil {
+		l.Close()
+	}
+	return errors.Is(err, syscall.EADDRINUSE)
 }
 
 // firstAnswering dials every target at once and returns the first of them, in
@@ -876,51 +920,6 @@ func (s *Supervisor) stopAll() {
 	s.mu.Unlock()
 	for _, app := range apps {
 		s.kill(app)
-	}
-}
-
-// checkMemory stops a preview whose process-group RSS has stood over
-// the cap for the full hold: a watcher, not a hard limit.
-func (s *Supervisor) checkMemory(ctx context.Context) {
-	limit := s.MemLimit
-	if limit <= 0 {
-		limit = store.PreviewMemoryLimit
-	}
-	hold := s.MemoryHold
-	if hold <= 0 {
-		hold = defaultMemoryHold
-	}
-	s.mu.Lock()
-	type target struct {
-		app  string
-		pgid int
-	}
-	var targets []target
-	for app, pr := range s.running {
-		targets = append(targets, target{app, pr.pgid})
-	}
-	s.mu.Unlock()
-	now := time.Now()
-	for _, t := range targets {
-		rss, err := processGroupRSS(t.pgid)
-		if err != nil || rss <= limit {
-			s.mu.Lock()
-			delete(s.over, t.app)
-			s.mu.Unlock()
-			continue
-		}
-		s.mu.Lock()
-		since, seen := s.over[t.app]
-		if !seen {
-			s.over[t.app] = now
-		}
-		s.mu.Unlock()
-		if seen && now.Sub(since) >= hold {
-			s.mu.Lock()
-			delete(s.over, t.app)
-			s.mu.Unlock()
-			s.stop(ctx, t.app, "memory")
-		}
 	}
 }
 

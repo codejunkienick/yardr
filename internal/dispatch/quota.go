@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,7 +51,7 @@ const routeLimitsMemory = 5 * time.Minute
 // limits_wait ends that wait.
 // When no group's condition holds, or a window of each group's provider is
 // used up, the bead waits, and says so in one quota_wait event until it
-// starts. A comparison that cannot be shown (a failed or unanswered
+// starts (quotaCause says when there is a second). A comparison that cannot be shown (a failed or unanswered
 // source, a window without its number or its target) fails its group the
 // same way, so the quota_wait names the unknown source; an answered
 // report with no such window holds instead, as a provider that knows of
@@ -142,11 +143,11 @@ func (d *Dispatcher) chooseGroup(ctx context.Context, b store.Bead, r *store.Rou
 	if ctx.Err() != nil {
 		return c, false // the daemon is stopping: the provider was not heard out
 	}
-	// Once for a route, not for each percentage a window passes through.
-	if d.notedWait(ctx, b, "quota_wait", r.ID) {
+	cause, tell := d.quotaCause(ctx, b, r.ID, c.Passed)
+	if !tell {
 		return c, false
 	}
-	data := map[string]any{"stage": b.Stage, "route": r.ID, "passed": c.Passed, "reason": c.Why()}
+	data := map[string]any{"stage": b.Stage, "route": r.ID, "passed": c.Passed, "reason": c.Why(), "cause": cause}
 	hint := "the bead waits until a group's condition holds"
 	if at := c.Resets(); at != nil {
 		data["resets_at"] = at.UTC().Format(time.RFC3339)
@@ -156,6 +157,63 @@ func (d *Dispatcher) chooseGroup(ctx context.Context, b store.Bead, r *store.Rou
 	d.Log.Warn("quota_wait", "bead", b.ID, "route", r.ID, "reason", c.Why())
 	_ = d.Store.LogDispatch(ctx, b.ID, "quota_wait", actor, data)
 	return c, false
+}
+
+// quotaCauseSlot is the slot of Dispatcher.reported that holds the cause of the
+// last quota_wait told, beside the stage and route under "quota_wait". It
+// means nothing where that slot is new.
+const quotaCauseSlot = "quota_cause"
+
+// machineHeldAfter is how long a wait for the machine alone lasts before it is
+// told again: a load passes by itself, and one that does not wants a look.
+const machineHeldAfter = 15 * time.Minute
+
+// quotaCause is the cause of the quota_wait to log for a bead that no group of
+// route takes, and whether one is to be logged at all. It is once for a route,
+// not for each percentage a window passes through: "quota" for a provider's
+// limit, "machine" where every group passed over failed on the machine's
+// windows alone. A machine wait is followed by one "machine_held" if it lasts,
+// or by one "quota" if a provider's limit comes to hold the bead, so that a
+// subscriber that leaves out "machine" still hears of both.
+func (d *Dispatcher) quotaCause(ctx context.Context, b store.Bead, route string, passed []store.PassedGroup) (string, bool) {
+	cause := "quota"
+	if len(passed) > 0 && !slices.ContainsFunc(passed, func(p store.PassedGroup) bool { return !p.Machine }) {
+		cause = "machine"
+	}
+	told := d.notedWait(ctx, b, "quota_wait", route)
+	if told {
+		switch was := d.reported[b.ID][quotaCauseSlot]; {
+		case was == "machine" && cause == "quota", was == "machine_held" && cause == "quota":
+		case was == "machine" && d.machineWaitHeld(ctx, b, route):
+			cause = "machine_held"
+		default:
+			return "", false
+		}
+	}
+	d.reported[b.ID][quotaCauseSlot] = cause
+	return cause, true
+}
+
+// machineWaitHeld is whether the machine wait told for the bead's stay in its
+// stage on route is machineHeldAfter old. The log says when it was told, so a
+// daemon that replaced the one that told it counts from the same moment, and
+// the stay ends where seedWaits ends it: a wait before it is not this one.
+func (d *Dispatcher) machineWaitHeld(ctx context.Context, b store.Bead, route string) bool {
+	evs, err := d.Store.Events(ctx, b.ID, waitLookback)
+	if err != nil {
+		d.Log.Warn("reading a bead's machine wait", "bead", b.ID, "err", err)
+		return false
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		e := evs[i]
+		if e.Kind == "claimed" || e.Kind == "advanced" {
+			break
+		}
+		if e.Kind == "quota_wait" && e.Data["stage"] == b.Stage && e.Data["route"] == route && e.Data["cause"] == "machine" {
+			return d.now().Sub(e.At) >= machineHeldAfter
+		}
+	}
+	return false
 }
 
 // reportLimitsWait logs one limits_wait event for a bead held for an answer

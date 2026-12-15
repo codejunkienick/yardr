@@ -75,7 +75,8 @@ type tally struct {
 	pending int       // refused since, not yet in an event
 	last    time.Time // the last of them
 	status  int
-	stray   bool // the name is no hook's (counts towards MaxRejectNames)
+	stray   bool   // the name is no hook's (counts towards MaxRejectNames)
+	detail  string // the last one's words, where its refusal had any
 }
 
 // Receiver serves POST /hooks/<name> and nothing else. It is meant for its
@@ -147,11 +148,26 @@ func (rc *Receiver) serve(w http.ResponseWriter, r *http.Request) {
 		rc.reject(w, h, name, "secret", http.StatusInternalServerError, errors.New("secret file is empty"))
 		return
 	}
+	// A token's audience may be the hook's own public address, which is a
+	// setting the adapter does not read.
+	if dec, ok := ad.(Declared); ok && dec.D.Hook.Verify.Scheme == source.HookJWT {
+		settings, err := rc.st.Settings(r.Context())
+		if err != nil {
+			rc.reject(w, h, name, "store", http.StatusInternalServerError, err)
+			return
+		}
+		if base := strings.TrimSpace(settings[store.HookPublicURLSetting]); base != "" {
+			dec.HookURL = strings.TrimRight(base, "/") + "/" + name
+		}
+		ad = dec
+	}
 	delivery, err := ad.Verify(r, body, secret, rc.now())
 	if err != nil {
 		code, reason := http.StatusUnauthorized, "unauthorized"
 		if errors.Is(err, ErrBadRequest) {
 			code, reason = http.StatusBadRequest, "bad_request"
+		} else if errors.Is(err, ErrUnavailable) {
+			code, reason = http.StatusServiceUnavailable, "unavailable"
 		}
 		rc.reject(w, h, name, reason, code, err)
 		return
@@ -206,7 +222,7 @@ func (rc *Receiver) serve(w http.ResponseWriter, r *http.Request) {
 				// word, and never a mapping card. The echo of a reply
 				// is not a stranger, so it is refused as the yard's
 				// own.
-				rc.refuse(h, name, "self", http.StatusOK)
+				rc.refuse(h, name, "self", http.StatusOK, "")
 				writeJSON(w, http.StatusOK, map[string]any{"dropped": true})
 				return
 			case mapped:
@@ -216,13 +232,13 @@ func (rc *Receiver) serve(w http.ResponseWriter, r *http.Request) {
 				// word: the operator has answered for them in
 				// particular, so unknown offers nothing further and
 				// allow hears nothing of them.
-				rc.refuse(h, name, "stranger", http.StatusOK)
+				rc.refuse(h, name, "stranger", http.StatusOK, "")
 				writeJSON(w, http.StatusOK, map[string]any{"dropped": true})
 				return
 			case h.UnknownPolicy() == store.HookUnknownAllow:
 				stampSpeaker(env, store.SpeakerOutside)
 			default:
-				rc.refuse(h, name, "stranger", http.StatusOK)
+				rc.refuse(h, name, "stranger", http.StatusOK, "")
 				if h.UnknownPolicy() == store.HookUnknownUnknown {
 					// Hold the delivery on the operator's mapping
 					// card for the sender it arrived from: who this
@@ -258,7 +274,7 @@ func (rc *Receiver) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else if !rc.hears(r.Context(), dec.D, env) {
-			rc.refuse(h, name, "stranger", http.StatusOK)
+			rc.refuse(h, name, "stranger", http.StatusOK, "")
 			// Offer the operator a claim for the address it arrived from:
 			// the person wrote to the service, and confirming the card is
 			// how the yard learns their address. A claim that cannot be
@@ -541,15 +557,20 @@ func (rc *Receiver) block(ctx context.Context, h *store.Hook, reason string) {
 // could not be read.
 func (rc *Receiver) reject(w http.ResponseWriter, h *store.Hook, name, reason string, code int, err error) {
 	rc.log.Warn("hook delivery rejected", "hook", name, "reason", reason, "status", code, "err", err)
-	rc.refuse(h, name, reason, code)
+	var d detailed
+	errors.As(err, &d)
+	rc.refuse(h, name, reason, code, d.detail)
 	http.Error(w, http.StatusText(code), code)
 }
 
 // refuse counts a refusal and logs the hook_rejected event when its name
 // and reason have had none within RejectWindow; otherwise the next event
 // says it, by its count. The event carries the name, the reason and the
-// status, never anything else of the request.
-func (rc *Receiver) refuse(h *store.Hook, name, reason string, code int) {
+// status, never anything else of the request, but for the words of a
+// refusal that has them (detailed): the event's reason is then the word
+// and the last refusal's words. They are counted by the word alone, so no
+// sender can grow the log by varying them.
+func (rc *Receiver) refuse(h *store.Hook, name, reason string, code int, detail string) {
 	now := rc.now()
 	rc.mu.Lock()
 	key := refusal{rejectName(name), reason}
@@ -567,6 +588,7 @@ func (rc *Receiver) refuse(h *store.Hook, name, reason string, code int) {
 	}
 	t.pending++
 	t.last, t.status = now, code
+	t.detail = detail
 	var due []rejection
 	if first || now.Sub(t.logged) >= RejectWindow {
 		due = append(due, rc.take(key, t, now))
@@ -595,11 +617,12 @@ type rejection struct {
 	refusal
 	status, count int
 	last          time.Time
+	detail        string
 }
 
 // take empties t into the event that says it. Called with rc.mu held.
 func (rc *Receiver) take(key refusal, t *tally, now time.Time) rejection {
-	r := rejection{key, t.status, t.pending, t.last}
+	r := rejection{key, t.status, t.pending, t.last, t.detail}
 	t.logged, t.pending = now, 0
 	return r
 }
@@ -610,7 +633,11 @@ func (rc *Receiver) take(key refusal, t *tally, now time.Time) rejection {
 func (rc *Receiver) logRejections(due []rejection) {
 	for _, r := range due {
 		// Not the request's context: the sender going away does not unsay it.
-		err := rc.st.RejectHook(context.Background(), r.hook, r.reason, r.status, r.count, r.last)
+		reason := r.reason
+		if r.detail != "" {
+			reason += ": " + r.detail
+		}
+		err := rc.st.RejectHook(context.Background(), r.hook, reason, r.status, r.count, r.last)
 		if err == nil {
 			continue
 		}
@@ -667,16 +694,22 @@ func (rc *Receiver) Run(ctx context.Context) {
 // cut to maxRejectName characters and with nothing a terminal would act on,
 // since whoever sends the request chooses it.
 func rejectName(name string) string {
-	name = strings.Map(func(r rune) rune {
+	return printable(name, maxRejectName)
+}
+
+// printable is s cut to max characters, with nothing a terminal would act
+// on: what a sender chose, in a record the operator reads.
+func printable(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
 		if r == unicode.ReplacementChar || !unicode.IsPrint(r) {
 			return '?'
 		}
 		return r
-	}, strings.ToValidUTF8(name, "?"))
-	if rs := []rune(name); len(rs) > maxRejectName {
-		name = string(rs[:maxRejectName])
+	}, strings.ToValidUTF8(s, "?"))
+	if rs := []rune(s); len(rs) > max {
+		s = string(rs[:max])
 	}
-	return name
+	return s
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

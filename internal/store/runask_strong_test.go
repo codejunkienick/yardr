@@ -343,6 +343,48 @@ func TestRunAskGroupSetCardsACommandEffortAndModel(t *testing.T) {
 	if err != nil || sets["cmd"] != "true" {
 		t.Errorf("taking the command back reads cmd as %v, %v; want the string true", sets["cmd"], err)
 	}
+	// A cmd of more than one word rides beside the command (--run-cmd): the
+	// card shows it whole, its command pastes it as one word, and the
+	// approval sets exactly it. It goes alone or beside the other settings.
+	const multi = "VAR_A=1 VAR_B=2 /srv/bin/run"
+	carried := func(cmd string, argv ...string) Ask {
+		a := listAsk("mckean", append([]string{"group", "set", "builders"}, argv...)...)
+		a.Run.Cmd = cmd
+		return a
+	}
+	seq = y.ask(t, carried(multi), "yardmaster")
+	r = y.asked(t, seq)
+	strongHas(t, r.Ask.Run.Does, `Each session runs sh -c with "true" now.`, `Each session will run sh -c with "VAR_A=1 VAR_B=2 /srv/bin/run"`)
+	if want := "yardr group set builders 'cmd=VAR_A=1 VAR_B=2 /srv/bin/run'"; r.Ask.Run.Command() != want {
+		t.Errorf("command = %q, want %q", r.Ask.Run.Command(), want)
+	}
+	if files := runFiles(*r.Ask.Run); !slices.Contains(files, RunFile{Name: "cmd", Text: multi}) {
+		t.Errorf("files = %+v, want the cmd whole", files)
+	}
+	if len(r.Ask.Weight) != 1 || !strings.Contains(r.Ask.Weight[0].Line, "its command of the group builders") {
+		t.Errorf("weight = %+v", r.Ask.Weight)
+	}
+	if _, err := y.ApproveAsk(y.ctx, y.bead, seq, "mckean", true, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := y.GetGroup(y.ctx, "builders"); g.Config["cmd"] != multi {
+		t.Errorf("group = %+v, want the cmd carried", g)
+	}
+	for _, c := range []struct {
+		ask  Ask
+		want string
+	}{
+		{carried(""), "it sets nothing"},
+		{carried("a b", "cmd=./x.sh"), "gives cmd twice"},
+		{carried("a\tb"), "one line of at most 4096 bytes with no control character"},
+		{carried(strings.Repeat("x ", MaxRunDepotTest)), "one line of at most 4096 bytes"},
+		{carried("[1, 2]"), "reads as JSON"},
+		{carried(multi), "is set so already"},
+	} {
+		if _, err := y.AddAsk(y.ctx, y.bead, c.ask, "yardmaster"); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("cmd %q = %v, want %q", c.ask.Run.Cmd, err, c.want)
+		}
+	}
 
 	// Effort is the operator's, as the args it was a flag of are, so the
 	// yardmaster proposes it and the operator approves it. Its flags are on

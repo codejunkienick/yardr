@@ -269,15 +269,23 @@ func TestIdleSessionWithBackgroundWorkIsNotIdle(t *testing.T) {
 }
 
 // What a pane says of background work counts for the kind that declares
-// it, in what its harness draws around its input: a kind with no such lines
-// is told of at the limit whatever its pane shows, and so is an agent
-// further up whose pane the words stand, in what it wrote.
+// it, in what its harness draws under its input: a kind with no such lines
+// is told of at the limit whatever its pane shows, and so is an agent whose
+// pane has the words in what it wrote, above its input, near or far, and one
+// whose turn line alone still says a shell runs: Claude Code leaves it after
+// the shell ends.
 func TestBackgroundWorkIsItsKindsToDeclare(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ kind, pane string }{
 		"a kind that declares none": {"codex", shellRuns},
 		"no background work":        {"claude", shellGone},
-		"the agent's own words": {"claude", "⏺ Earlier: done 12:44 AM · 1 shell still running\n" +
+		"a turn line left after its shell ended": {"claude", "✻ Brewed for 48s · done 12:44 AM · 1 shell still running\n" +
+			"────────────────────────────────────────\n❯ \n────────────────────────────────────────\n" +
+			"  ⏵⏵ auto mode on · ← 1 agent · ↓ to manage"},
+		"the agent's own words just above its input": {"claude", "⏺ The status line said: auto mode on · 1 shell · ↓ to manage\n" +
+			"────────────────────────────────────────\n❯ \n────────────────────────────────────────\n" +
+			"  ⏵⏵ auto mode on · ← 1 agent · ↓ to manage"},
+		"the agent's own words": {"claude", "⏺ Earlier: auto mode on · 1 shell · ↓ to manage\n" +
 			"⏺ one\n⏺ two\n⏺ three\n⏺ four\n⏺ five\n⏺ six\n❯ "},
 	} {
 		t.Run(name, func(t *testing.T) {

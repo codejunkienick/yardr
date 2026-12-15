@@ -157,7 +157,7 @@ func (w *wtx) sourceCheckCard(argv []string, asking bool) (AskRun, error) {
 	return AskRun{
 		Argv: argv,
 		Does: []string{
-			fmt.Sprintf("it sends one real test message to %s through the source %s (%s).", user, srcName, sourceHost(d)),
+			fmt.Sprintf("it sends one real test message to %s through the source %s (%s).", user, srcName, hostSays(sourceHost(d))),
 			fmt.Sprintf("the message is titled %q and reads %q.", title, text),
 			fmt.Sprintf("it goes to the %s of %s's env file (%s); the address itself stands in no card, note, event or answer.", env, user, path),
 		},

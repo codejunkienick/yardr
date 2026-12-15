@@ -53,6 +53,12 @@
   {{- range .Asks}}
   {{template "ask" ($p.Card .)}}
   {{- end}}
+  {{- /* An ask the person put aside is still theirs to answer before it comes
+         back: its card says when, and keeps its options and buttons. It is no
+         wait, so it stands after the open ones. */}}
+  {{- range .Aside}}
+  {{template "ask" ($p.Card .)}}
+  {{- end}}
   {{- /* An ask the yard took by default stands as a card too, under the open
          ones: it says what was taken and when, and offers Change while the
          bead is open. */}}
@@ -144,7 +150,7 @@
         {{- if index $p.Missing $f.Hash}}
         <p class="wv-faint">{{$kind}} {{slice $f.Hash 0 8}}: the yard no longer has it</p>
         {{- else if eq $kind "page"}}
-        <p class="wv-note__file"><a href="{{at (blobNoteURL $seq (inc $i))}}" hx-boost="false">page {{slice $f.Hash 0 8}}</a> <a href="{{$p.RunBase}}{{blobNoteURL $seq (inc $i)}}" hx-boost="false">run</a></p>
+        <p class="wv-note__file"><a href="{{at (blobNoteURL $seq (inc $i))}}" hx-boost="false">page {{slice $f.Hash 0 8}}</a>{{if and (not $p.IsKeptPage) $p.RunBase}} <a href="{{$p.RunBase}}{{blobNoteURL $seq (inc $i)}}" hx-boost="false">run</a>{{end}}</p>
         {{- else if eq $kind "image"}}
         <img src="{{at (blobURL $f.Hash $f.Name)}}" alt="{{$words}}">
         {{- else if $f.Name}}

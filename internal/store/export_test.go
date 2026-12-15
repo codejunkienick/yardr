@@ -71,6 +71,20 @@ func (s *Store) PutSession(sess Session) error {
 	return s.db.Update(func(tx *bolt.Tx) error { return putSession(tx, &sess) })
 }
 
+// Redeclare writes text as the declaration the source name stands with, with
+// none of what PutSource checks, so a test can have a source that PutSource
+// refuses now and a store from before that check holds.
+func (s *Store) Redeclare(name, text string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		src := new(Source)
+		if ok, err := get(tx, bSources, name, src); err != nil || !ok {
+			return fmt.Errorf("redeclare %s: found %v: %w", name, ok, err)
+		}
+		src.Text = text
+		return put(tx, bSources, name, src)
+	})
+}
+
 // DropSessionIndex removes the live session index, as a store from before
 // it lacks it.
 func (s *Store) DropSessionIndex() error {

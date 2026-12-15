@@ -3,8 +3,10 @@ package limits
 import (
 	"context"
 	"errors"
+	"os"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -68,12 +70,17 @@ const capturedLinuxDf = `Filesystem     1K-blocks    Used Available Use% Mounted
 /dev/sda1      100000000 40000000  60000000  40% /
 `
 
+const capturedLinuxPressure = `some avg10=12.50 avg60=8.25 avg300=4.10 total=123456
+full avg10=1.25 avg60=0.75 avg300=0.50 total=65432
+`
+
 // machineScript is a machineIO that answers reads from runs and files: the
 // stdout a program prints, by its name and arguments, and the text a file
 // holds, by its path. A read it names nothing for fails.
 type machineScript struct {
 	runs  map[string]string
 	files map[string]string
+	errs  map[string]error
 }
 
 func (s machineScript) run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
@@ -87,8 +94,14 @@ func (s machineScript) run(ctx context.Context, dir, name string, args ...string
 }
 
 func (s machineScript) readFile(path string) ([]byte, error) {
+	if err := s.errs[path]; err != nil {
+		return nil, err
+	}
 	out, ok := s.files[path]
 	if !ok {
+		if path == "/proc/pressure/memory" {
+			return nil, os.ErrNotExist
+		}
 		return nil, errors.New(path + ": no such file")
 	}
 	return []byte(out), nil
@@ -102,12 +115,13 @@ func (s machineScript) io() machineIO {
 // cores, 25769803776 bytes of RAM.
 func darwinScript() machineScript {
 	return machineScript{runs: map[string]string{
-		"sysctl -n vm.loadavg":   capturedDarwinLoadavg,
-		"sysctl -n hw.ncpu":      "10\n",
-		"sysctl -n vm.swapusage": capturedDarwinSwap,
-		"sysctl -n hw.memsize":   "25769803776\n",
-		"vm_stat":                capturedDarwinVmstat,
-		"df .":                   capturedDarwinDf,
+		"sysctl -n vm.loadavg":                          capturedDarwinLoadavg,
+		"sysctl -n hw.ncpu":                             "10\n",
+		"sysctl -n vm.swapusage":                        capturedDarwinSwap,
+		"sysctl -n hw.memsize":                          "25769803776\n",
+		"sysctl -n kern.memorystatus_vm_pressure_level": "1\n",
+		"vm_stat": capturedDarwinVmstat,
+		"df .":    capturedDarwinDf,
 	}}
 }
 
@@ -116,14 +130,15 @@ func linuxScript() machineScript {
 	return machineScript{
 		runs: map[string]string{"nproc": "8\n", "df .": capturedLinuxDf},
 		files: map[string]string{
-			"/proc/loadavg": capturedLinuxLoadavg,
-			"/proc/meminfo": capturedLinuxMeminfo,
-			"/proc/cpuinfo": capturedLinuxCpuinfo,
+			"/proc/loadavg":         capturedLinuxLoadavg,
+			"/proc/meminfo":         capturedLinuxMeminfo,
+			"/proc/cpuinfo":         capturedLinuxCpuinfo,
+			"/proc/pressure/memory": capturedLinuxPressure,
 		},
 	}
 }
 
-// The built-in answers the four windows as the script measured them: load
+// The built-in answers the machine windows as the script measured them: load
 // is the 1-minute average over the core count and may read past 100, swap
 // is used over total, disk the volume's used share, mem used RAM over
 // total. None carries a target or a reset.
@@ -132,7 +147,7 @@ func TestMachineReadsDarwin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Provider != "machine" || len(r.Windows) != 4 {
+	if r.Provider != "machine" || len(r.Windows) != 5 {
 		t.Fatalf("report = %+v", r)
 	}
 	for i, tc := range []struct {
@@ -143,11 +158,22 @@ func TestMachineReadsDarwin(t *testing.T) {
 		{"swap", 0}, // no swap on the machine the text was captured on
 		{"disk", 89},
 		{"mem", 50.6},
+		{"pressure", 0},
 	} {
 		w := r.Windows[i]
 		if w.Label != tc.label || w.UsedPercent == nil || *w.UsedPercent != tc.used ||
 			w.TargetPercent != nil || w.ResetsAt != nil {
 			t.Fatalf("window %d = %+v, want %s at %v with no target and no reset", i, w, tc.label, tc.used)
+		}
+	}
+
+	// Normal is the reading above; warn and critical are the other two.
+	for level, used := range map[string]float64{"2\n": 50, "4\n": 100} {
+		s := darwinScript()
+		s.runs["sysctl -n kern.memorystatus_vm_pressure_level"] = level
+		r, err := machineFor(context.Background(), "darwin", s.io(), "/tmp")
+		if err != nil || *r.Windows[4].UsedPercent != used {
+			t.Fatalf("pressure level %q = %+v, %v, want %v", level, r, err, used)
 		}
 	}
 }
@@ -157,7 +183,7 @@ func TestMachineReadsLinux(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Provider != "machine" || len(r.Windows) != 4 {
+	if r.Provider != "machine" || len(r.Windows) != 5 {
 		t.Fatalf("report = %+v", r)
 	}
 	for i, tc := range []struct {
@@ -168,6 +194,7 @@ func TestMachineReadsLinux(t *testing.T) {
 		{"swap", 50},
 		{"disk", 40},
 		{"mem", 46.5},
+		{"pressure", 12.5},
 	} {
 		w := r.Windows[i]
 		if w.Label != tc.label || w.UsedPercent == nil || *w.UsedPercent != tc.used ||
@@ -185,6 +212,21 @@ func TestMachineReadsLinux(t *testing.T) {
 	}
 	if *r.Windows[0].UsedPercent != 26 {
 		t.Fatalf("load without nproc = %v, want 26", *r.Windows[0].UsedPercent)
+	}
+
+	s = linuxScript()
+	delete(s.files, "/proc/pressure/memory")
+	r, err = machineFor(context.Background(), "linux", s.io(), "/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Windows) != 4 {
+		t.Fatalf("report without PSI = %+v", r)
+	}
+
+	s.errs = map[string]error{"/proc/pressure/memory": syscall.EOPNOTSUPP}
+	if r, err = machineFor(context.Background(), "linux", s.io(), "/tmp"); err != nil || len(r.Windows) != 4 {
+		t.Fatalf("report with PSI off = %+v, %v", r, err)
 	}
 }
 
@@ -240,6 +282,9 @@ func TestMachineRefusals(t *testing.T) {
 		{"no available memory on macOS", "darwin", func(s *machineScript) {
 			s.runs["vm_stat"] = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 1.\n"
 		}, "no available memory"},
+		{"unknown memory pressure level on macOS", "darwin", func(s *machineScript) {
+			s.runs["sysctl -n kern.memorystatus_vm_pressure_level"] = "3\n"
+		}, "no memory pressure level"},
 		{"no volume share on macOS", "darwin", func(s *machineScript) {
 			s.runs["df ."] = "Filesystem 512-blocks Used Available Capacity Mounted on\n"
 		}, "no used share for this directory's volume"},
@@ -262,6 +307,9 @@ func TestMachineRefusals(t *testing.T) {
 		{"no available memory on Linux", "linux", func(s *machineScript) {
 			s.files["/proc/meminfo"] = "MemTotal: 16384000 kB\nSwapTotal: 2097148 kB\nSwapFree: 1048574 kB\n"
 		}, "no available memory"},
+		{"no PSI some line on Linux", "linux", func(s *machineScript) {
+			s.files["/proc/pressure/memory"] = "full avg10=1.25 avg60=0.75 avg300=0.50 total=65432\n"
+		}, "no memory pressure some avg10"},
 		{"no volume share on Linux", "linux", func(s *machineScript) {
 			s.runs["df ."] = "\n"
 		}, "no used share for this directory's volume"},
@@ -286,7 +334,7 @@ func TestMachineRefusals(t *testing.T) {
 }
 
 // The built-in answers on this machine, as the script's test ran the
-// script here: four windows with used shares from 0 and no targets.
+// script here: five windows with used shares from 0 and no targets.
 func TestMachineReportOnThisMachine(t *testing.T) {
 	r, err := MachineReport(context.Background(), t.TempDir())
 	switch runtime.GOOS {
@@ -300,10 +348,16 @@ func TestMachineReportOnThisMachine(t *testing.T) {
 		}
 		return
 	}
-	if r.Provider != "machine" || len(r.Windows) != 4 {
+	want := []string{"load", "swap", "disk", "mem"}
+	if runtime.GOOS == "darwin" {
+		want = append(want, "pressure")
+	} else if len(r.Windows) == 5 {
+		want = append(want, "pressure")
+	}
+	if r.Provider != "machine" || len(r.Windows) != len(want) {
 		t.Fatalf("report = %+v", r)
 	}
-	for i, label := range []string{"load", "swap", "disk", "mem"} {
+	for i, label := range want {
 		w := r.Windows[i]
 		if w.Label != label || w.UsedPercent == nil || *w.UsedPercent < 0 ||
 			w.TargetPercent != nil || w.ResetsAt != nil {
@@ -336,7 +390,7 @@ func TestBuiltinMachineResolvesAndYields(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.Source != "machine" || r.Provider != "machine" || len(r.Windows) != 4 || r.HoldsFor != 30*time.Second ||
+		if r.Source != "machine" || r.Provider != "machine" || len(r.Windows) < 4 || r.HoldsFor != 30*time.Second ||
 			r.AskedAt.Before(before) || r.AskedAt.After(time.Now()) {
 			t.Fatalf("report = %+v", r)
 		}

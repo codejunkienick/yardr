@@ -17,7 +17,7 @@ import (
 // as its asker typed it, and not as the yard wrote it up from its own records:
 // what the command changes and takes back, the files it carries, the plan of a
 // pack, and what it printed when approved, which name the files and the
-// settings it is about (withoutRunWords). Where the typed words themselves
+// settings it is about (WithoutRunWords). Where the typed words themselves
 // carry a value or a path, argv and command are told to the operator alone,
 // and the ask reads as its question and the command's help line. The socket,
 // the terminal and the
@@ -39,8 +39,14 @@ type userBeadView struct {
 }
 
 func (u *UserServer) bead(ctx context.Context, id, viewer string) (*userBeadView, error) {
+	if err := u.checkBeadPage(ctx, id); err != nil {
+		return nil, err
+	}
 	v, err := u.st.Bead(ctx, id, viewer)
 	if err != nil {
+		return nil, err
+	}
+	if v.Notes, err = u.filterBeadNotes(ctx, v.Notes); err != nil {
 		return nil, err
 	}
 	view := &userBeadView{BeadView: v}
@@ -72,18 +78,23 @@ func (u *UserServer) bead(ctx context.Context, id, viewer string) (*userBeadView
 		}
 	}
 	for i := range v.Asks {
-		a := &v.Asks[i]
-		a.Weight = withoutWeightWords(a.Run, a.Weight)
-		a.Run, a.Ran = withoutRunWords(a.Run, a.Ran)
-		a.DepotPush, a.Ran = withoutDepotPush(a.DepotPush, a.Ran)
-		if held, ok := store.HeldYardWords(a.By, a.Words); ok {
-			a.Words = held
-		}
+		MemberAsk(&v.Asks[i])
 	}
 	return view, nil
 }
 
-// withoutRunWords cuts a run ask's card, and what its approval printed, to what
+// MemberAsk cuts an ask to what a reader who is no operator is told: its
+// weight without held words, its run card and result, no depot-push card and held yard words.
+func MemberAsk(a *store.BeadAsk) {
+	a.Weight = withoutWeightWords(a.Run, a.Weight)
+	a.Run, a.Ran = WithoutRunWords(a.Run, a.Ran)
+	a.DepotPush, a.Ran = withoutDepotPush(a.DepotPush, a.Ran)
+	if held, ok := store.HeldYardWords(a.By, a.Words); ok {
+		a.Words = held
+	}
+}
+
+// WithoutRunWords cuts a run ask's card, and what its approval printed, to what
 // a device that is no operator's is told: the command its asker typed
 // (argv, command and the help line of the command) and none of what the yard
 // wrote about it from its own records. Those sentences say what the command
@@ -100,7 +111,7 @@ func (u *UserServer) bead(ctx context.Context, id, viewer string) (*userBeadView
 // is cut too: an apply's argv names it, and a setup's label names the
 // directory the connector was applied from. The card and the
 // result are copied, not changed, and an ask with no run comes back as it is.
-func withoutRunWords(run *store.RunAsked, ran *store.AskRan) (*store.RunAsked, *store.AskRan) {
+func WithoutRunWords(run *store.RunAsked, ran *store.AskRan) (*store.RunAsked, *store.AskRan) {
 	if run == nil {
 		return run, ran
 	}
@@ -152,7 +163,7 @@ func heldPackDirectory(argv []string, pack *store.AskPack) bool {
 // withoutWeightWords cuts a run ask's weight along with its words: where
 // argv is held (store.RunArgvHeld) the weight keeps its classes, for a client
 // to draw the card as weighty, and loses the lines that quote those words. It
-// reads the card as the store has it, so it goes before withoutRunWords.
+// reads the card as the store has it, so it goes before WithoutRunWords.
 func withoutWeightWords(run *store.RunAsked, weight []store.AskWeight) []store.AskWeight {
 	if run == nil || !store.RunHeld(store.AskRun{Argv: run.Argv, General: run.General}) {
 		return weight

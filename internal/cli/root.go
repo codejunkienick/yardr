@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"yardr.dev/yardr/internal/config"
+	"yardr.dev/yardr/internal/diskkeep"
 	"yardr.dev/yardr/internal/rpc"
 	"yardr.dev/yardr/internal/runner/herdr"
 	"yardr.dev/yardr/internal/server"
@@ -105,7 +107,12 @@ type app struct {
 }
 
 // Execute runs the CLI and returns the process exit code.
-func Execute() int { return execute(&app{env: environMap(os.Environ())}, os.Args[1:]) }
+func Execute() int {
+	// Only the program keeps the disk from its daemon. A test that runs a
+	// dispatcher must not: a keeping acts on the GOCACHE of the machine.
+	diskkeep.DaemonKeeping = diskkeep.Keep
+	return execute(&app{env: environMap(os.Environ())}, os.Args[1:])
+}
 
 // execute runs args on a and returns the exit code.
 func execute(a *app, args []string) int {
@@ -402,6 +409,12 @@ func (a *app) store(ctx context.Context) (store.API, error) {
 // out prints v as JSON to w, or calls text for humans with the same w.
 func (a *app) out(w io.Writer, v any, text func(w io.Writer)) error {
 	if a.json {
+		// A nil slice at the top level encodes as [] instead of null so
+		// list commands with no matches stay a JSON array; nested slice
+		// fields keep their own struct tags and encoding.
+		if rv := reflect.ValueOf(v); rv.Kind() == reflect.Slice && rv.IsNil() {
+			v = reflect.MakeSlice(rv.Type(), 0, 0).Interface()
+		}
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(v)

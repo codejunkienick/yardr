@@ -227,7 +227,7 @@ func TestProvidersSignsInByAPIKey(t *testing.T) {
 func TestProvidersSignInJoinsTheSeatsLead(t *testing.T) {
 	s, d, _, step := signInYard(t)
 	ctx := context.Background()
-	f := &crewRunner{status: map[string]string{}, login: "Select login method:", input: "1. Claude account with subscription"}
+	f := &crewRunner{yard: s, status: map[string]string{}, login: "Select login method:", input: "1. Claude account with subscription"}
 	d.Runners["fake"] = f
 	_, err := s.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "fake", Config: map[string]any{"kind": "claude"}}, "op")
 	must(t, err)

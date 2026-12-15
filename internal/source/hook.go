@@ -56,7 +56,7 @@ const (
 
 // hookSchemes are the values hook.verify.scheme takes, in the order the
 // reader names them.
-var hookSchemes = []string{HookScheme, HookSecret}
+var hookSchemes = []string{HookScheme, HookSecret, HookJWT}
 
 // hookAlgorithms are the values hook.verify.algorithm takes, in the order
 // the reader names them. internal/hooks holds the hash of each.
@@ -175,8 +175,9 @@ type HookChallenge struct {
 // the request's headers and the raw body, using the hook's secret. The
 // signing secret reaches no command, and an unverified body reaches none.
 type HookVerify struct {
-	// Scheme is how a delivery is verified: hmac-sha256, or secret, the
-	// header or the body holding the hook's secret itself. Signed is what the
+	// Scheme is how a delivery is verified: hmac-sha256, secret, the header
+	// or the body holding the hook's secret itself, or jwt, a signed token
+	// (JWT says what is checked of it). Signed is what the
 	// signature covers, for hmac-sha256 alone: the word body for the raw
 	// body alone, or a template over {timestamp} and {body}, each named
 	// once, and {delivery}, named at most once, with the literal text
@@ -210,6 +211,8 @@ type HookVerify struct {
 	// service that sends none, whose deliveries cannot be told from a replay
 	// by age.
 	Timestamp *HookTimestamp `json:"timestamp,omitempty"`
+	// JWT is what scheme jwt checks, nil for the other schemes.
+	JWT *HookJWTVerify `json:"jwt,omitempty"`
 }
 
 // Hash is the name of the hash the HMAC is made with: Algorithm, or
@@ -368,9 +371,9 @@ func (r *reader) hook(e entry) *Hook {
 	}
 	// A body that may come again is told from its retry by the service's
 	// id alone. With hmac-sha256 a delivery is always named, so this is
-	// for scheme secret, whose delivery is optional; a delivery that is
+	// for schemes secret and jwt, whose delivery is optional; a delivery that is
 	// named but wrong is its own error, not this one.
-	if bodies != nil && h.Bodies == BodiesRepeat && h.Verify.Scheme == HookSecret && !deliveryNamed {
+	if bodies != nil && h.Bodies == BodiesRepeat && h.Verify.Scheme != HookScheme && !deliveryNamed {
 		r.errf(bodies.v, bodies.path, "repeat: needs verify.delivery: without the service's id of the delivery a retry is a new delivery")
 	}
 	if register != nil && h.Register != nil && h.Verify.Scheme == HookSecret && h.Register.Secret == "" {
@@ -484,7 +487,8 @@ func (r *reader) hookExisting(e entry) *HookExisting {
 func (r *reader) hookVerify(e entry) (HookVerify, bool) {
 	v := HookVerify{}
 	var scheme, signed, signature, algorithm, key, delivery, timestamp *entry
-	for _, f := range r.entries(e.v, e.path, "scheme", "signed", "signature", "algorithm", "key", "delivery", "timestamp") {
+	var jwt []entry
+	for _, f := range r.entries(e.v, e.path, append([]string{"scheme", "signed", "signature", "algorithm", "key", "delivery", "timestamp"}, hookJWTKeys...)...) {
 		switch f.key {
 		case "scheme":
 			scheme = &f
@@ -506,10 +510,23 @@ func (r *reader) hookVerify(e entry) (HookVerify, bool) {
 		case "timestamp":
 			timestamp = &f
 			v.Timestamp = r.hookTimestamp(f)
+		default:
+			jwt = append(jwt, f)
 		}
 	}
 	if e.v.Kind != yaml.MappingNode {
 		return v, delivery != nil
+	}
+	if v.Scheme == HookJWT {
+		v.JWT, v.Timestamp = r.hookJWT(e, jwt, []*entry{signed, signature, algorithm, key, timestamp}), nil
+		if delivery != nil {
+			v.Delivery = r.hookDelivery(*delivery)
+			r.jwtDelivery(*delivery, v)
+		}
+		return v, delivery != nil
+	}
+	for _, f := range jwt {
+		r.errf(f.v, f.path, "is for scheme %s: with %s or %s the hook's secret verifies a delivery", HookJWT, HookScheme, HookSecret)
 	}
 	// Signed, signature, key and delivery are read after the scheme is
 	// known, since what they may say depends on it.

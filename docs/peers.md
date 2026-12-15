@@ -1145,15 +1145,17 @@ stale: nothing is written and the card stays open. A crew member the peer does
 not expose to this yard is not on the card, and the command in a terminal still
 maps it.
 
-**One id, one speaker.** An id in a source names a user of this yard or a crew
-member of a linked yard, never both. `peer identity` refuses an id a user has
-in the source, by id or by key (a key matches in any case), and an id another
-crew member or link has. `yardr user identity` refuses an id a link's crew
-member has. If a store holds an id for two speakers anyway, hearing treats the
-sender as unmapped, as it does for an id two users hold, and the hook's
-`--unknown` word decides what happens. An id that a crew member of this yard has
-in the source is this yard's own post coming back. The receiver drops it as
-that before it reads any mapping.
+**One id, one speaker.** An id in a source names one speaker of the yard: a
+user, a crew member of this yard, or a crew member of a linked yard. `peer
+identity` refuses an id a user or a crew member of this yard has in the source,
+by id or by key (a key matches in any case), and an id another crew member or
+link has. Where the source hears by identity, `yardr user identity` and `yardr
+crew identity` refuse an id or key another speaker has there, comparing keys in
+any case. If a store holds an id for two speakers already, it keeps the
+existing handling until one mapping is removed: without a local crew identity,
+the sender stays unmapped and the hook's `--unknown` word decides what happens;
+with one, the receiver drops it as the yard's own post before reading any
+mapping.
 
 **Who may.** Only the operator sets an id or takes it back, and a crew
 member's session is refused both. Taking one back (`--rm`) is typed in a
@@ -1176,7 +1178,8 @@ with none. Renaming the link keeps them and changes the speaker's name to match
 (`mayor@new-name`); a subscription that filters on the old address, a crew
 member's, a user's or a group's, is given the new one in the same write, so
 it keeps matching the sender. When `yardr line apply` or `yardr connector apply` folds a source's
-`<name>-declared` records into `<name>`, the identities move with them.
+`<name>-declared` records into `<name>`, the identities move with them, unless one
+sender in `<name>` would then name two speakers: the fold is refused, naming both.
 
 ## Kinds
 
@@ -1737,6 +1740,7 @@ send back an answer given to it.
 | `ask_declined` | the ask was declined: it takes no further answer |
 | `ask_taken_back` | the ask was taken back by whoever asked it: it takes no further answer |
 | `ask_answered` | the ask was answered with words, or has a pick and this is no newer pick |
+| `option_ended` | the option picked has an end time (`--until`) that had passed when the answer arrived; the ask stays open for another pick. A yard on a build from before this code says `it does not say why in words this yard knows` |
 | `not_ask` | no answer, more than one of a pick, words, Put aside and Decline, an option the ask has not, words alone on an ask with options, or more than one pick on an ask that takes one (a pick named twice and `You decide` beside another are refused on an ask that takes several) |
 | `too_large` | words over mail's 16 KB |
 

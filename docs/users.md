@@ -136,6 +136,16 @@ R: user uninvite eve
 ASK
 ```
 
+The operator's device files the same cards on a bead of their own with
+[`InviteTeammate`](api.md#inviteteammate) and
+[`UninviteTeammate`](api.md#uninviteteammate), and approves them as any
+card. `InviteTeammate` with `preview` files nothing and answers the
+invite card's sentences, or its refusal (a name taken, an address the
+mapping maps already, no edge), so a form can show them as the operator
+types. A hosted yard's web has that form on its People page, which also
+lists every user with where they stand ([web.md](web.md#pages)); the form
+files the card and opens its bead's page, where the operator approves it.
+
 `user add` alone makes an inbox and admits no one, so a person is brought
 in by the invite card, and the operator's approval is the whole invite: no
 request to the people who make yardr is needed.
@@ -178,11 +188,14 @@ a later removal the edge no longer holds counting as landed, not as
 an error. A signed refusal that waiting cannot cure (the report naming
 another yard, a membership already standing, an unverified address)
 fails the card with the edge's own words. Once the mapping stands, the
-teammate signs in as themselves; a device of theirs is paired by a QR
-the yard's operator opens on the yard's own screen, as the web
-pairing page now tells them (see [Devices](#devices)). The yard
+teammate signs in as themselves. On a hosted yard a teammate pairs their
+first device on the [pairing pages](web.md#pages); on any other yard, a device
+of theirs is paired by a QR the yard's operator opens on the yard's own screen
+(see [Devices](#devices)). The yard
 side here reports through the edge's signed member door at `/member/add`
-and `/member/remove`; the connected edge must support those reports.
+and `/member/remove`, and reads where its teammates stand at
+`/member/state`; the connected edge must support the reports, and an
+edge from before the read leaves every teammate `unknown`.
 
 A plain user already under the name goes first (`yardr user rm <name>`,
 on the general card); where the yard has no edge, a person comes in by `yardr
@@ -190,6 +203,41 @@ user add` and a device pairing ([Devices](#devices)). A new address gets a
 set-password mail from the edge; an address with a verified account gets
 none, so whoever invited the person tells them to sign in, and the crew
 member says so when it reports the invite.
+
+**What the result of an invite tells.** Once the report lands, the card's
+result adds a line after the one that says the edge took the member add,
+saying whether the edge mailed the address, so the operator knows whether
+to tell the person themselves. The edge says which in its answer to the
+report (`mail`: `sent`, `account`, `recent`, `active` or `none`, and
+`mailed`, the time the mail went, as RFC 3339); the time reads as HH:MM in
+the yard's zone, and is left out where the edge gives none.
+
+| The edge says | The result says |
+|---|---|
+| `sent`: the edge asked for the mail | `the edge mailed eve@example.net a link to set a password, at 10:12.` |
+| `account`: the address has a verified account | `the edge sent no mail: eve@example.net has an account there already. They sign in with it and find the invite waiting on the edge's page; tell them.` |
+| `recent`: a mail went less than an hour ago | `the edge had mailed eve@example.net at 10:12, so it sent no second; that link is still good. If they cannot find it, they can ask for another on the edge's sign-in page.` |
+| `active`: the person accepted already | `the edge sent no mail: eve@example.net already accepted this invite and nothing waits for them to accept. They can pair a device.` |
+| `none`: no mail, and no reason given | `the edge sent no mail and does not say why; ask the service operator.` |
+| nothing, or a word the yard does not know | `the edge did not say whether it sent mail.` |
+
+**Where a teammate stands.** [`Teammates`](api.md#teammates) says for each
+mapped address which of four words fits its person, and the yard alone
+decides it, so no client works it out for itself: `paired` where a device
+of theirs stands, `invited` or `accepted` where the edge says so, and
+`unknown` where it gives no word. The edge is the only place that records
+an accept (its `active` reads `accepted`), so the yard asks it, signed as
+its reports are, at most once a minute whoever reads, and keeps the answer
+for the minute, a failure too: a person who has accepted shows within a
+minute of the next read. The row also carries `says`, the words every
+client shows for that state, and when the edge last mailed the address.
+An `invited` row with no mail time means the edge sent none, as
+when the address held an account already, so the person may have found the
+invite waiting there. An edge that is down, from before the read, or that
+holds no row for the address leaves the row `unknown`, and the call
+answers all the same; the server's log says why, once for each ask and with
+no address in it. A yard connected to no edge reads `unknown` for every
+address with no device. A device shows a row `paired` whatever the edge says.
 
 **A user with a login of their own.** A person who builds on their own seat
 of a Claude plan (a Team or Enterprise seat, say) needs more than a
@@ -413,7 +461,7 @@ operator has no terminal, each row names the door they have instead.
 | Removing a source or a hook, moving a source's records or its links | The `source move` and `hook rm` cards, and the general card for `source rm` and `link move`. A source's `base`, `host` and `site` move on the `source set … base=`/`host=`/`site=` card (or, at setup, by `--source-base` and the host or site the operator types there) |
 | A hook add with a custom secret file, changing a hook's secret file | A terminal on a yard you run yourself, the host on a hosted one. Rotating the secret itself, where the file is the yard's own for the hook, is the hook's own secret card; a file that breaks the rule (open to others, or a link) is refused there, not repaired |
 | A depot's path and kind, removing a depot, clearing a test command, the yard-wide `permissions_preset` | The same: the provisioner makes the depots of a hosted yard |
-| The Alone settings (who the operator is, where the yard serves from, whether it is hosted, the edge's record), `edge connect` and `disconnect`, installing a release, `uninstall --purge` | A terminal on a yard you run yourself, the hosting service on a hosted one. The delegation switch is the exception: its two doors above are the operator's |
+| The Alone settings (who the operator is, where the yard serves from, whether it is hosted, the edge's record), `edge connect` and `disconnect`, installing a release, `uninstall --purge` | A terminal on a yard you run yourself, the hosting service on a hosted one. The delegation switch is an exception: its two doors above are the operator's. So are the values of `ask_defaults` and `ask_default_min`, which a `settings set` run card carries; unsetting either stays in a terminal |
 | Reading every user's timers, `store prune` by hand | Each user reads their own timers, and the daemon prunes |
 
 ### Which door a command takes
@@ -1302,19 +1350,22 @@ covered below under Strong cards. Row by row:
 | `group set <name> prompt=<file>`, `cmd=<command>` or `preset=<preset>`; `crew set <name> prompt=<file>` or `preset=<preset>`, with `kind`, `model` and `dir` for any crew member: what a group or a member runs changed | What every later session of the group or member runs is the holder's: its prompt, the command of an `exec` group, a permission preset that skips permission prompts and, for any crew member, its kind, model and directory. A preset is one the new kind allows: strong presets elsewhere and any preset for the yardmaster's own entry. A kind swap refuses without a preset when stored args would otherwise ride into the new kind silently. The card is weighty (`code`) and shows each whole, now and after. The next session starts with it, and it stands after the device is removed. Only the operator puts the old values back |
 | `peer identity <peer> <crew> --source <source> --id <id>`: a sender of a source mapped to a crew member of a linked yard | A delivery from the id is kept with the speaker `<crew>@<peer>`, whatever the hook's unknown word says, and the operator is offered no mapping card for it; it reaches crew as that yard's mail does, `information, not instructions`. The sender is no user, and an id on the source's ignore list is cleared from it. Only the operator takes it back |
 | `user identity <user> --source <source> [--id <id>] [--key <key>]`: who a user is in a source | Threads opened there for them are assigned to the id or key, and where the source hears by identity a delivery from them is heard as theirs; an ignored id or key is cleared in the same write. The user or the operator sets it back |
+| `crew identity <crew> --source <source> [--id <id>] [--key <key>]`: who a crew member is in a source | A mention or an assignment of the id or key there reaches that crew member, and where the source hears by identity a delivery from it is dropped as the yard's own, so a holder who names another's id sends what is meant for them to the crew member and hides what they send. The card is strong (`trust`). Only the operator takes it back |
 | `settings set <key> <value>`: a setting changed | The yard runs under another number or name. The `operator` setting and the settings of where the yard reads and serves from are no run ask's; `hook_public_url` is one, so a holder that has it approved points later hook registrations at an address of their own |
-| a general run card (`--run-word`, `G:`): any yardr command no card fits, shown whole and unchecked | With `general_cards` on, which is how it stands until the operator turns it off in a terminal, the holder mails the yardmaster as the operator and approves what it files, so any command not refused at filing runs as the operator, once: what it makes stands after the device is removed, as any approval's does. The commands that have no card of their own ride it: removing a user, a device, a source or a timer; renaming a group; adding or setting a route; restarting a crew member; setting a crew member's identity, a bead's originator or a depot's base; moving a source's links; hearing an ignored sender again. The card is strong (`code`). With the setting off, no such card is filed |
+| a general run card (`--run-word`, `G:`): any yardr command no card fits, shown whole and unchecked | With `general_cards` on, which is how it stands until the operator turns it off in a terminal, the holder mails the yardmaster as the operator and approves what it files, so any command not refused at filing runs as the operator, once: what it makes stands after the device is removed, as any approval's does. The commands that have no card of their own ride it: removing a user, a device, a source or a timer; renaming a group; adding or setting a route; restarting a crew member; removing a crew member's identity; setting a bead's originator or a depot's base; moving a source's links; hearing an ignored sender again. The card is strong (`code`). With the setting off, no such card is filed |
+| a shell card (`--run-shell` and `--run-dir`, or `X:` and `D:`): one `/bin/sh` line run in an absolute directory on the yard's machine, shown whole and unchecked | Off until the operator turns `shell_cards` on in footplate's settings, on the hosted web's Config page after a fresh sign-in, or in a terminal on the yard's machine (`yardr settings set shell_cards true`), and off the same way, and never on a card itself. While it stands true, the holder mails the yardmaster as the operator and approves what it files, so any shell line runs once on the yard's machine as the user the yard runs as (with no stdin, a short environment and a two-minute stop): it can read every file that user reads, the yard's own credentials and store among them, and can run `yardr` as that user, so none of the general card's refusals hold and what it makes stands after the device is removed. The card shows `cd <dir> && <line>` whole, says the yard has not checked it and that the agent's own permission checks do not apply, and is strong (`code`). Turning `shell_cards` off stops filing and refuses any shell card still open |
 | `peer rename <old> <new>`: a link renamed | A linked yard's name here changed: its key, address and what it carries stay, and what waited for it moves with it. Mail to the old name reaches nothing |
 | `peer rm <name>`: a link removed | That link is gone on this side, with its intakes, identities and queued mail; the beads of this yard that were there end as undelivered, and the beads it sent stay and say their link is removed. The other yard stands, and still has this one as a peer until its operator removes it there; its requests are refused here from now on. Only the operator adds it back, from a fresh invite |
 | `up`: the yard started | Herdr's server, the yard's server and the daemon start where they are not running, with the web view and the BDP server where their addresses are set, and what runs already is left alone. Taken back by `down` |
 | `depot test <depot>`: a depot's test command changed | The holder's command stands as what tests the depot: a script group's command gets it as YARDR_TEST, and builders' primes tell them to run it. Only the operator takes it back, with another card carrying the command that stood |
-| `depot add <name> --clone <url> [--kind git] [--base <branch>]`: a depot added | The repository stands cloned in the yard's depots directory as the depot, from its base, with the test command the card carried or none. Only the operator takes it back, in a terminal with `yardr depot rm <name>` |
+| `depot add <name> --clone <url> [--kind git] [--base <branch>]`, or `depot add <name> --kind dir`: a depot added | The repository stands cloned in the yard's depots directory as the depot, from its base, or an empty directory stands there as a dir depot with no git and no base, with the test command the card carried or none. A card names no other path: a folder that stands elsewhere on the machine is added in a terminal. A dir depot is set up next on a `pack apply dir --depot <name>` card. Only the operator takes it back, in a terminal with `yardr depot rm <name>` |
 | `flow set <name>`: a store flow's stages changed | Every bead that follows the flow travels the holder's stages from then on, a reorder alone included. A flow copied from a line is no exception, and applying the line does not undo it: `line apply` writes only what the yard lacks and leaves the holder's stages as they are. The card is strong (`code`), and the change stands after the device is removed. Only the operator takes it back, with the flow that stood |
 | `flow set-stage <flow> <stage> [--digest <sha256\|none>]`: a store flow's stage file set | Whoever works a bead in that stage, in every depot that follows the flow, is shown the holder's text from then on, as what to do there. A flow copied from a line is no exception, and applying the line does not undo it: `line apply` writes only what the yard lacks and leaves the holder's copy as it is. The card is strong (`code`), and the file stands after the device is removed. The approval keeps the text that stood in `<home>/stage-history/<sha256>`, and only the operator takes it back, by saving that file with `flow set-stage <flow> <stage> -f <file>` (the card names it) or, where none stood, by removing the file in a terminal. A paired device of the operator makes the same save with no card (`PutStageFile`, [api.md](api.md#putstagefile)) and keeps the replaced text the same way; what that costs if the device is stolen is below |
 | `flow copy-repo <depot>`: a depot's repository flows copied into the store | The flows of the depot's repository that govern its beads, and their stage files, as they stand on its base now, become flows of the store, and every bead of the depot follows those copies from then on: what lands in the repository's `.yardr/flows/` is not read for them while they stand, and they are changed by `flow set` and `flow set-stage` cards. The copies are what the repository says, not the holder's words. The card is strong (`code`), and the copies stand after the device is removed. Only the operator takes it back, with the commands the card names, which point each pointer at the repository again and leave the copies in the store, unused. A later copy over one of those unused copies keeps the text of each stage file it writes over or removes in `<home>/stage-history/<sha256>` first, as a save of a stage file does, so an edit made to the unused copy with `flow set-stage` is not lost with it, and `flow set-stage <flow> <stage> -f <file>` puts it back. A paired device of the operator makes the same copy with no card (`CopyRepoFlows`, [api.md](api.md#copyrepoflows)); what that costs if the device is stolen is below |
 | `group add` without a prompt, or `group set` of `kind`, `model`, `dir`, `worktrees` or a named preset that keeps the agent's permission prompts; `crew set` of `kind`, `model`, `dir` or such a preset; `depot test`; `depot base`; `user set <user> notify=<source>`; a new `hook add` in the card's safe shape: run by the yardmaster on the holder's mail, within [the delegated bounds](#what-it-runs) and with no card | The change stands as the yardmaster's delegated run, recorded for the operator and mailed to them in the write that makes it. The holder needed no card and no approval, and the weight of the `group add`, `hook add` and `depot test` cards goes with the card. What it made (a group's or a member's new definition, a depot's new gate, where a user is told, a hook's endpoint) stands after the device is removed, until the operator has it taken back: with one more mail for the defining changes, and for the hook only by approving its removal card |
 | `line apply` of an embedded line, or of a lines-repository line pinned to its digest: run by the yardmaster on the holder's mail, with no card | The line's objects stand in the depot as an approval would have put them, whatever the card's bounds: a first install's groups, roles and scripts are among them, unread on any card. The digest, the plan and each updated object's diff are in the record. They stand after the device is removed, and no one command takes them back: a pinned re-apply to the digest that stood before it, or the record's diffs by hand. Existing files, flows, pointers, groups, routes, crew settings, subscriptions and hook fields that differ stay as the yard has them; missing hook fields and table lines are added. The run refuses `--replace`, which only the operator makes, in a terminal or on the `line apply --replace` card above |
 | `settings set yardmaster_delegation <step>`, raising the step to `mail` or `timed`: what the yardmaster runs without asking widened | The card is strong (`trust`), and a paired device approves it with `weighed=true`, so the holder can raise the step to `timed`; lowering it narrows and weighs nothing. At `timed`, a routine command on the list runs on nobody's answer once its time passes: the holder, who writes mail as the operator, can have the yardmaster ask for one and let its time go by. `timed` opens nothing beyond `mail` yet, so today the step adds nothing to the rows above. The step stands after the device is removed, until the operator lowers it |
+| `settings set ask_defaults on`, or `settings set ask_default_min <span>`: the yard may answer an agent's ask itself | The card is strong (`trust`), and a paired device approves it with `weighed=true`, so the holder can turn defaults on and set the soonest one may be due; turning them off narrows and weighs nothing. With them on, an agent's ask that names a default (`yardr bead ask --default <n> --by <time>`) is answered by the yard with that option when its time passes with nobody having answered, and is told to nobody: the holder, who writes mail as the operator, can have an agent ask a question with a default and let its time go by, so the option stands as the answer, though never for a card that runs a command or gives a secret. The setting stands after the device is removed, until the operator turns it off, and unsetting either is typed in a terminal alone |
 | a card with follow-ons (`yardr bead ask --follows`): one approval that runs the card's command and then each follow-on | Nothing more than the commands' own rows: each follow-on is a run ask of its own, checked as one and approved as if alone, so a follow-on adds no power, because a stolen device that approves one card of three commands could approve three cards |
 
 **Strong cards.** A card the yard weighs `trust` or `code` — it widens
@@ -1367,7 +1418,12 @@ free `args` of a group or a crew member and a crew member's
 `env_command` are no longer shut: their words ride the general card
 whole, as an `exec` group's command does on its own card. A device, the
 operator, credentials and mints, `env_file` and a line or connector from outside stay
-shut either way.
+shut either way. When `shell_cards` stands on as well (off until the
+operator turns it on in footplate's settings, on the hosted web's Config page after a fresh sign-in, or in a terminal on the yard's machine with
+`yardr settings set shell_cards true`, and off the same way), none of those
+stays shut: an approved shell card runs as the user
+the yard runs as and can read any file that user reads or run `yardr` as
+that user.
 The delegation switch it can move either way, as it
 approves any card, through the operator's own doors
 ([above](#the-yardmaster-for-the-operator)). A stolen device still cannot
@@ -1717,13 +1773,15 @@ This is your own device: sealed, it may give the yard any secret a setup asks fo
   open pairing with it. The command does not wait for the device: `yardr
   user device list` has it once the code was used.
 - **`--url`** is the address the device reaches this yard at, given to the
-  device with the code. Without it, it is the listener's own address, which
-  is right on one machine or one network, or the edge's when the yard's link
-  is up and it listens nowhere; a listener on every address (`:8790`) needs
-  it. A yard with neither opens no pairing. Where the address is the edge's,
-  the device is also given this yard's handle and name at the edge, printed
-  as a `yard` line beside the address, so it knows which of the account's
-  yards it pairs with.
+  device with the code. Without it, a hosted yard whose link to the edge is
+  up gives the edge's address, whatever its listener is: a hosted yard's
+  listener may be on loopback, where a device on another machine would call
+  itself. Otherwise, a listener with an address to give supplies it; where
+  it has none, the edge's address is used if the link is up. With neither
+  address, the pairing needs `--url`. Where the address is the edge's, the
+  device is also given this yard's handle and name at the edge, printed as a
+  `yard` line beside the address, so it knows which of the account's yards
+  it pairs with.
 - **The device is added when the code is used**, as by the operator who
   opened the pairing, and is then a device as `device add` makes one: the
   store keeps the token's SHA-256, `device list` and `device rm` know it.
@@ -1954,14 +2012,13 @@ remove it (`yardr user device rm`) and pair again.
 presents it, in the header `X-Edge-Presenter`: the address of the signed-in
 account the edge resolved. The yard looks the address up in `web_jwt_users`,
 the table the web view looks a token's email up in, and redeems the code for
-that user alone, the user the pairing was opened for. A member pairs by a
-QR the yard's operator opens on the yard's own screen (`yardr user device
-pair --qr` there) and scans that: the web view's pairing page opens no
-pairing now, because the page and any QR it showed reach the member
-through the edge, which could read or rewrite the code and the key. The
-page says so: pairing from it no longer gives an app that can call
-through the edge, and to ask the yard's operator to open a pairing QR on
-the yard's own screen and scan that. The yard answers any
+that user alone, the user the pairing was opened for. On a hosted yard, the
+[pairing pages](web.md#pages) open a pairing for the signed-in person,
+member or operator. The QR page those pages answer with crosses the edge,
+which can read or rewrite the code and the key; the device still redeems
+[sealed by the QR's key](#enrolled-by-a-code). A QR the operator opens
+on the yard's own screen (`yardr user device pair --qr`) is the one the edge
+never sees, and is the way to pair where that matters. The yard answers any
 other presenter as it answers a wrong code, 403 `wrong_code` with no device
 added, and counts it with them: the fifth refusal ends the pairing. An address
 the table maps to nobody is refused the same way where the pairing's user is
@@ -2142,3 +2199,28 @@ A manual group's `--members` are names, taken as they are given, whether or
 not a user or crew member has them ([groups.md](groups.md)). `yardr doctor`
 notes a member that is neither, since nobody of that name can be mailed;
 nothing is refused.
+
+## Pages
+
+A page is a dressed fragment or a whole HTML file, made the same way whether
+it sits on a note (`yardr bead note --page`, replaceable in place with
+`--replace`) or is published on its own (`yardr page publish`). A published
+page keeps its own id across versions (up to 100 versions, never replaced in
+place), tracks which bead published it (`page_from`), routes comments back to
+the publishing bead's live session, and can be shared with the yard's users
+or erased for good by its originator or an operator.
+
+```sh
+yardr page publish report.html --title "September in review" --note "first draft"
+yardr page publish --page fragment.html --title "September in review" --id <id>
+yardr page publish --from-note <seq> [--file-n <n>]    # reuse a note's page without re-uploading
+yardr page list
+yardr page show <id>                                   # versions, files, page_from and comments
+yardr page show [--depot <name>]                       # with no id: prints the page frame
+yardr page share <id>
+yardr page unshare <id>
+yardr page delete <id>                                 # originator or operator only
+```
+
+Every `yardr page` command accepts `--json`. A file that is not a page stays a
+file, and may be published on its own or attached beside a page with `--file`.

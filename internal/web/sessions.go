@@ -130,7 +130,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	rd := s.newReader(nil)
+	rd := s.newReader(nil, s.isOperator(ctx))
 	out := Sessions{Sessions: []SessionRow{}, Manual: []SessionRow{}, Head: head}
 	for _, sess := range live {
 		if row, manual := sessionRow(ctx, rd, sess); manual {

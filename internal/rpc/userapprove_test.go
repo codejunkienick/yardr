@@ -557,6 +557,9 @@ func checkUserPickThatRunsFollowOnsIsTakenWhereAnApprovalIs(t *testing.T) {
 		}
 		return y
 	}
+	// A pick is refused by the approval's rule in words of its own: the
+	// approval's, with its name and its flag swapped.
+	pickWords := strings.NewReplacer("an approval", "a pick that runs commands", "--approve", "<option>")
 	https, http := []string{"X-Forwarded-Proto", "https"}, []string{"X-Forwarded-Proto", "http"}
 	for _, c := range []struct {
 		name, from string
@@ -582,8 +585,16 @@ func checkUserPickThatRunsFollowOnsIsTakenWhereAnApprovalIs(t *testing.T) {
 			for _, method := range []string{"AnswerAsk", "AnswerAskExpected", "ActCard"} {
 				y := yard(t)
 				lead, picks := y.pickCard(t)
-				if _, got := answer(t, y.post(method, c.from, y.jo, strings.NewReader(picks[method]), c.header...)); got != rule {
-					t.Errorf("%s is answered %q, want what the approval is: %q", method, got, rule)
+				_, got := answer(t, y.post(method, c.from, y.jo, strings.NewReader(picks[method]), c.header...))
+				if want := pickWords.Replace(rule); got != want {
+					t.Errorf("%s is answered %q, want what the approval is, in the pick's words: %q", method, got, want)
+				}
+				// Said whole too, for the rewrite above is the code's own and so
+				// cannot tell a wrong one: where the approval names its command, the
+				// pick names its own.
+				if got != "" && (!strings.Contains(got, "a pick that runs commands is taken over https only") || strings.Contains(got, "--approve") ||
+					strings.Contains(rule, "ssh -t <host>") && !strings.Contains(got, "yardr bead answer <bead> <ask> <option>")) {
+					t.Errorf("%s is answered %q, want a pick's own words, with `yardr bead answer <bead> <ask> <option>` where the approval's refusal names its command", method, got)
 				}
 				y.pickRan(t, lead, rule == "", method)
 			}
@@ -600,6 +611,19 @@ func checkUserPickThatRunsFollowOnsIsTakenWhereAnApprovalIs(t *testing.T) {
 			y.nothingRan(t, "ActCard approve")
 		})
 	}
+
+	// Only a pick is reworded: an ActCard approve is an approval, and its refusal
+	// says so, with the flag that approves.
+	t.Run("an ActCard approve is refused as an approval", func(t *testing.T) {
+		y := yard(t)
+		body := fmt.Sprintf(`{"req":{"id":"ask:yd-crm:%d","action":"approve","turn":0}}`, y.run)
+		_, refused := answer(t, y.post("ActCard", elsewhere, y.jo, strings.NewReader(body)))
+		for _, want := range []string{"an approval is taken over https only", "yardr bead answer <bead> <ask> --approve"} {
+			if !strings.Contains(refused, want) {
+				t.Errorf("an ActCard approve from another machine is answered %q, want it to say %q", refused, want)
+			}
+		}
+	})
 
 	// A member's pick of a card whose follow-on is their own command is held to
 	// the rule as the operator's is: the one command a member's device runs.
@@ -618,7 +642,7 @@ func checkUserPickThatRunsFollowOnsIsTakenWhereAnApprovalIs(t *testing.T) {
 		_, refused = answer(t, y.post("AnswerAsk", from, y.sam, strings.NewReader(fmt.Sprintf(`{"bead":"yd-crm","ask":%d,"option":1,"shown":1}`, lead))))
 		return refused, len(eventsOfKind(t, y.st, "subscribed"))
 	}
-	if refused, ran := member(elsewhere); !strings.Contains(refused, "an approval is taken over https only") || ran != 0 {
+	if refused, ran := member(elsewhere); !strings.Contains(refused, "a pick that runs commands is taken over https only") || ran != 0 {
 		t.Errorf("a member's pick from another machine is answered %q and subscribed %d times, want it refused in the clear", refused, ran)
 	}
 	if refused, ran := member(onTheMachine); refused != "" || ran != 1 {

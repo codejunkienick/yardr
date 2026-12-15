@@ -5,6 +5,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"time"
 
 	"yardr.dev/yardr/internal/limits"
 )
@@ -14,12 +15,12 @@ import (
 // server, which holds none of the daemon's memory of them
 // (limits_refresh.go). It is not one event for each run: a run is due every
 // minute for each key and most answer what the one before did. An event is
-// told where a person reading the windows would see a difference: the
-// first answer since the daemon started, the plan, which windows there are,
-// whether one is used up, when one resets, and how far one is used in steps
-// of limitsReadBand points. What the store was told last is kept with the
-// key's answer (limitsAnswer.told), under the lock the cache is, so a key
-// is told again only by the daemon that started after it.
+// told where a person reading the windows would see a difference: the first
+// answer since the daemon started, the plan, which windows there are, whether
+// one is used up, when one resets (give or take limitsReadResetJitter), and
+// how far one is used in steps of limitsReadBand points. What the store was
+// told last is kept with the key's answer (limitsAnswer.told), under the lock
+// the cache is, so a key is told again only by the daemon that started after it.
 //
 // What a source says of itself, the machine's load among it, is told by the
 // same rule as a source_read event, not as limits_read, and in steps of
@@ -31,6 +32,9 @@ import (
 // limitsReadBand is the width, in points of used percent, of one step: a
 // window that moves within one says nothing a person reading it would miss.
 const limitsReadBand = 5
+
+// limitsReadResetJitter covers providers that move a reset by under 2 s a read.
+const limitsReadResetJitter = 10 * time.Second
 
 // sourceReadBand is the step of a source's own reading: a machine's load moves
 // every few seconds, and route conditions name round numbers.
@@ -59,11 +63,9 @@ type limitsRead struct {
 type limitsReadWindow struct {
 	model, label string
 	usedUp       bool
-	// A reset is its exact instant; hasReset distinguishes no reset from the
-	// Unix epoch, and the two parts keep it exact without a time zone.
-	hasReset    bool
-	resetSecond int64
-	resetNano   int
+	// reset is the zero time where hasReset says the window has none.
+	hasReset bool
+	reset    time.Time
 	// band is how far it is used, as a step of limitsReadBand or of
 	// sourceReadBand, or noBand.
 	band int
@@ -87,9 +89,7 @@ func limitsReadOf(r *limits.Report, err error, band float64) limitsRead {
 	for i, w := range r.Windows {
 		fact := limitsReadWindow{model: w.Model, label: w.Label, usedUp: w.UsedUp(), band: noBand}
 		if w.ResetsAt != nil {
-			fact.hasReset = true
-			fact.resetSecond = w.ResetsAt.Unix()
-			fact.resetNano = w.ResetsAt.Nanosecond()
+			fact.hasReset, fact.reset = true, *w.ResetsAt
 		}
 		if p := quota[i].UsedPercent; p != nil {
 			fact.band = int(math.Floor(*p / band))
@@ -104,14 +104,19 @@ func limitsReadOf(r *limits.Report, err error, band float64) limitsRead {
 			return -1
 		}
 		return cmp.Or(cmp.Compare(a.model, b.model), cmp.Compare(a.label, b.label),
-			cmp.Compare(a.resetSecond, b.resetSecond), cmp.Compare(a.resetNano, b.resetNano), cmp.Compare(a.band, b.band))
+			a.reset.Compare(b.reset), cmp.Compare(a.band, b.band))
 	})
 	return read
 }
 
 // same reports whether b says what a does: no event is told for it.
 func (a limitsRead) same(b limitsRead) bool {
-	return a.plan == b.plan && a.provider == b.provider && a.unknown == b.unknown && slices.Equal(a.windows, b.windows)
+	return a.plan == b.plan && a.provider == b.provider && a.unknown == b.unknown &&
+		slices.EqualFunc(a.windows, b.windows, func(x, y limitsReadWindow) bool {
+			near := x.reset.Sub(y.reset).Abs() <= limitsReadResetJitter
+			x.reset = y.reset // so that == compares every other field
+			return near && x == y
+		})
 }
 
 // tellLimitsRead logs an event for the answer a run of w came to (r, or err

@@ -289,12 +289,14 @@ func (h *Herdr) StartCrew(ctx context.Context, r store.CrewMember, user string) 
 			}
 		}
 	}
+	launchEnv := envMap(paneEnv)
+	h.recordAgentHome(handle, kind, r.Name, launchEnv)
 	// Before the agent starts: a home directory's trust never sticks past
 	// the accept, so it is seeded first (see maybeSeedHomeTrust).
 	h.maybeSeedHomeTrust(r.Config, dir, paneEnv)
 	raw, err := h.call(ctx, "workspace.create", map[string]any{
 		"cwd": dir, "label": label, "focus": false,
-		"env": envMap(paneEnv),
+		"env": launchEnv,
 	})
 	if err != nil {
 		return handle, fmt.Errorf("workspace for %s: %w", r.Name, err)

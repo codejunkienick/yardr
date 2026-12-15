@@ -843,13 +843,17 @@ backlog: The bead goes back to be reshaped by the yardmaster.
   where it goes in the flow's words: "The bead moves to X.", "The bead goes
   back to X, with your words as the note." for a stage earlier in the flow,
   "The bead finishes as X and closes." for a terminal one, and for a limited
-  outcome the current round and where the bead goes after the limit. On a
-  card put by a question (below) an option adds what it does to the work of
-  the stage that asked, by the flow's order of stages alone: "It comes
-  through <stage> again." for a stage earlier than it, and "It skips X, Y."
-  for a later one, naming the stages between, but for the stage the bead
-  waits in. The stage must have a way out in the flow, or the section is
-  broken.
+  outcome the current round and where the bead goes after the limit. Where
+  the stage an option goes to has a `summary:` line in its stage file, the
+  option ends with it after a colon, in the place of its full stop ("The bead
+  moves to approved: The assembly tests the bead and lands it on `main`, one
+  bead at a time."); a stage without one adds nothing, and the first sentence
+  that a flow map falls back on is not used. On a card put by a question
+  (below) an option adds what it does to the work of the stage that asked, by
+  the flow's order of stages alone: "It comes through <stage> again." for a
+  stage earlier than it, and "It skips X, Y." for a later one, naming the
+  stages between, but for the stage the bead waits in. The stage must have a
+  way out in the flow, or the section is broken.
 
   A card put because an agent's outcome was `question` says which stage asked.
   Its question reads "<stage> asks a question before the bead goes on", then
@@ -867,6 +871,22 @@ backlog: The bead goes back to be reshaped by the yardmaster.
   are edges, as `decide`'s are, the edge to that stage is this option and is
   not listed again. A bead moved to the stage by hand, and a card that is a
   hand question's own (below), read as before.
+
+  A card put because an agent's outcome was `failed` says which stage failed,
+  as one put by a question says which asked, and so does one put by a limited
+  outcome that has used its rounds and sent the bead to its `then` stage. Its
+  question reads "<stage> failed before the bead went on", then the bead's id
+  and title, in place of the stage file's question, and the line after the one
+  that names the bead reads "Failed at <stage> by <group>.", naming the group
+  that owned the bead when it reported the outcome, and "by <actor>" where none
+  did. The failing session's note is quoted next, as a question's is. The move
+  back to the stage that failed is the first option, worded as trying again:
+  "Try again: the bead goes back to X, which runs its step again." The bead is
+  in X again and its group takes it as on any entry. Nothing is recommended,
+  since the yard cannot tell whether what failed is fixed, and where the
+  stage's moves do not list X no way back is added: the card offers the flow's
+  moves. A stage whose card is a `choice`, a card that is a hand question's own
+  and a bead moved to the stage by hand read as before.
 - `input` asks for words: no options and no recommendation. `move:` names the
   outcome the words fire, default `done`; `move: none` records the words and
   moves nothing, for a stage with no outcomes.
@@ -876,7 +896,11 @@ backlog: The bead goes back to be reshaped by the yardmaster.
 - `accepts: <outcome>`, on a `choice` alone, is for a stage whose beads are
   pull requests: the card shows the head the bead tracks, and picking that
   outcome, which must be one of the options, records the head shown as the
-  bead's `accepted_head` in the write that moves it (below).
+  bead's `accepted_head` in the write that moves it (below). Beside it alone,
+  `records: <field>` names the field the head goes into instead, `accepted_head`
+  or `merge_head` and no other, and `labels: <label>` one label the same write
+  adds, `merge-ok` and no other: the contributors line's `approved` card says
+  `records: merge_head` and `labels: merge-ok`, the yes merge-pr merges on.
 
 A `moves` section, for a `decide` stage whose flow lists no outcomes for it,
 writes the question and nothing of the moves:
@@ -890,7 +914,7 @@ context:
 ```
 
 A line named like a field is that field, so an outcome called `question`,
-`kind`, `context`, `recommend`, `why`, `move`, `accepts` or `options` cannot be
+`kind`, `context`, `recommend`, `why`, `move`, `accepts`, `records`, `labels` or `options` cannot be
 offered as a bare option line: `question: <consequence>` reads as the question a second
 time and is refused, and every stage of the starter flows that has outcomes has
 one named `question`. A line of `options:`, which takes no value, opens the
@@ -954,8 +978,10 @@ before it moves the bead on a delivery that tells a head, so the card a move
 puts names the head that brought the bead there): nothing of the pull request
 is fetched or run to draw it, and a part the delivery did not tell (who, when,
 how large) is left out. A bead with no head recorded gets a line that says so.
-The card freezes the head it showed. Picking the outcome records that head as
-the bead's `accepted_head` in the write that moves the bead, as the pick of a
+The card freezes the head it showed, and the field and label it records.
+Picking the outcome records that head as the bead's `accepted_head` (or the
+field `records:` names, with the label `labels:` names) in the write that
+moves the bead, as the pick of a
 mapping card writes its identity in the answer's write; a pick that arrives
 from a linked yard is held to the same. It is refused whole, with nothing
 recorded and the answer rolled back, when the pull request has another head
@@ -964,8 +990,9 @@ none: the yes is of the commit the person saw. Any other option takes no head,
 and leaving is Put aside or Decline. A card of an old head goes by the rules
 of any stage ask: where a move makes the stay again, as the contributors line's
 `pushed` outcome does for a push in `triage`, the old card is taken back and a
-card of the new head is put. No bead's agent may write `accepted_head`; a
-maintainer's pick is theirs.
+card of the new head is put. No bead's agent may write `accepted_head`,
+`merge_head` or `merge-ok` this way, nor answer the card; a maintainer's pick
+is theirs.
 
 The section is stripped wherever the stage file is shown (the brief, prime, the
 web view), as the `summary:` line already is. A section that is present must
@@ -1024,6 +1051,32 @@ with an ask. A copy sent by [reach](peers.md#reach-a-users-asks-are-also-sent-to
 a trusted name of another yard goes without them and shows each option's label and line alone.
 A stage's own `## Ask` card has none.
 
+A yes may be good for one act, or only for a day. `yardr bead ask --uses <n>=<count>` limits how
+many acts a pick of option `n` is good for and `--until <n>=<time>` until when, or both, each once
+for an option and beside `-` with the labeled lines; the time is read as `--by` reads one, at most
+30 days ahead. The yard writes the limit into the option's consequence, `(good once)`,
+`(good for 3 uses)` or `(good until Sat 12 Dec 23:59)`, so every card and `yardr bead show` say it,
+and an option with none reads as written: a "Not today" carries no yes. A pick of an option whose
+time has passed is refused, saying why. The ask is refused, and nothing is stored, for a count under
+1, a time that has passed or is more than 30 days ahead, an option the ask has not, either flag with
+`--several` or `--move`, and a `--default` naming a limited option, since the yard never gives a
+limited yes by itself. A stage's card of moves leaves an ask with a limit standing, as it does one
+with files.
+
+The asker records each act before doing it: `yardr bead ask --use <bead> <ask> <what it is for, or -
+for stdin>`, the asker's or the operator's alone, by the rule `--take-back` has. It writes nothing
+and exits non-zero when the standing answer is no pick of a limited option (the ask is open, put
+aside, declined or taken back, or the pick is one with no limit), when the option's time has passed
+and when every use of its count is recorded, so a script can hold itself to it: `yardr bead ask
+--use <bead> <ask> - && ./upload.sh`, with what it is for on stdin. Only the uses since the person
+last changed their pick count, so a tap sent twice does not renew a spent yes; a new yes is a new
+ask, and picking an option with no limit takes a yes back. An act that fails is tried again under
+the use already recorded. `yardr bead show` and the bead's page then say what is left on the pick,
+`1 use left`, `good once · used up`, `until Sat 12 Dec 23:59` or `ended`, with a line for each use.
+A use changes nothing else: the ask stays answered with the same pick, nothing reaches the person's
+queue or phone, and no question put aside comes back. The yard refuses only the record, never the
+act itself.
+
 An ask may name what the yard takes if nobody answers it: `yardr bead ask --default <n> --by <time>`,
 both or neither, and a list, `--default 1,3`, on an ask that takes several. At that time the yard
 answers the ask itself with that option, as `yard` and marked as taken by default; the asker is
@@ -1046,23 +1099,26 @@ than to ask again; a question that costs more is a decision, and waits for its a
 cannot tell the two apart from the options an agent wrote, since an ask with plain options can still
 be weighty, so the operator decides whether it takes defaults at all. `ask_defaults` is `off` as the
 yard ships, and with it off both flags are refused, saying so. `yardr settings set ask_defaults on`
-accepts that an agent's ask may be answered by the yard itself, with nobody told of it. Both
-`ask_defaults` and `ask_default_min` are the operator's alone: an agent cannot propose them as a run
-ask. Turning `ask_defaults` off stops the yard taking defaults: the defaults it was to take are
-dropped in that write, and each of those asks stays open for the person, a plain wait from then on.
-The clients read the queue again on the `noted` event by `yard` that tells it, as for a close
-([api.md](api.md#a-note-on-a-bead-noted)).
+accepts that an agent's ask may be answered by the yard itself, with nobody told of it. An agent may
+propose a value for either `ask_defaults` or `ask_default_min` on a `settings set` run card, for an
+operator with no terminal to approve. Turning `ask_defaults` on, and any `ask_default_min`, weighs
+trust, so its approval takes a strong card's gate; turning `ask_defaults` off weighs nothing. Unsetting
+either is the operator's alone, at a terminal, and no general card carries it. Turning `ask_defaults`
+off stops the yard taking defaults: the defaults it was to take are dropped in that write, and each of
+those asks stays open for the person, a plain wait from then on. The clients read the queue again on
+the `noted` event by `yard` that tells it, as for a close ([api.md](api.md#a-note-on-a-bead-noted)).
 
 An ask with a default is told to nobody: it stands in the person's queue and is pushed to no source,
 no phone and no MCP client, and no copy goes to a linked yard by reach. The person finds it where
 they look, and the agent that asked goes on with what it takes. It is refused for an option the ask
-has not, for `You decide`, for more than one option on an ask that takes one, with `--move`, `--run`,
-the secret flags and `--depot-push`, with `--to <person>@<peer>` (the yard that asks keeps the clock),
-and on a closed bead, where no pick would be taken either. A stage's own `## Ask` card has none, and
-an ask another yard sends that names a default is refused as no ask. prime, review, `yardr chat` and
-`yardr bead show` read a line under the options of an ask that waits: `no answer by Tue 9 Dec 15:04:
-takes 2 (label)`, and the socket's `Bead` and `UserAsks` carry the ask's `default`, `default_at`, whether
-the answer that stands is the yard's, `by_default`, and when it took it, `answered_at` ([api.md](api.md)).
+has not, for `You decide` or an option with a limit, for more than one option on an ask that takes
+one, with `--move`, `--run`, the secret flags and `--depot-push`, with `--to <person>@<peer>` (the yard
+that asks keeps the clock), and on a closed bead, where no pick would be taken either. A stage's own
+`## Ask` card has none, and an ask another yard sends that names a default is refused as no ask.
+prime, review, `yardr chat` and `yardr bead show` read a line under the options of an ask that waits:
+`no answer by Tue 9 Dec 15:04: takes 2 (label)`, and the socket's `Bead` and `UserAsks` carry the ask's
+`default`, `default_at`, whether the answer that stands is the yard's, `by_default`, and when it took
+it, `answered_at` ([api.md](api.md)).
 An ask that waits is no wait while the yard will take its default, which is while the ask names one and the
 yard has not dropped it, and every read says so through the same fields: the open row of `UserAsks` and
 `UserOpenAsks`, the ask of `Bead` and the card carry `default` and `default_at` only then, so a client draws

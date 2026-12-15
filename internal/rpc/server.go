@@ -240,6 +240,10 @@ func newAPI(st *store.Store, writeTimeout time.Duration) *api {
 			defer providerStepMu.Unlock()
 			return providerStep(ctx, st, kind, step, actor, weighed)
 		})}
+	// Who the store takes the caller to be, the answer allowed reads before
+	// every call: yardr down asks it, to refuse an agent's pane before it
+	// stops anything, which the calls it goes on to make would not.
+	methods["CallerKind"] = method{"CallerKind", reflect.ValueOf(st.CallerOf)}
 	// A file in parts, which wait on the yard until it is whole
 	// (internal/blobpart). They are the caller's own: the user the listener
 	// resolved, and nobody on the socket.

@@ -444,9 +444,9 @@ func TestLogin(t *testing.T) {
 }
 
 // The lines for a shell an agent left running in the background are the
-// ones a file names: Claude Code's (yardr-zjhw: the line that ends the
-// turn and the status line, as 2.1.288 drew them in two builders' panes)
-// and Muse Code's (yardr-kh12: the status line under its input, read live
+// ones a file names: Claude Code's (yardr-zjhw: the status line, as 2.1.288
+// drew it in two builders' panes; not the line that ends the turn, which
+// stays after the shell ends) and Muse Code's (yardr-kh12: the status line under its input, read live
 // from a builder's pane, 20 Oct 2026, 1.4.9). No other kind names one.
 func TestBackground(t *testing.T) {
 	for _, h := range Harnesses {
@@ -464,8 +464,8 @@ func TestBackground(t *testing.T) {
 	}
 	claude, _ := Lookup("claude")
 	for line, want := range map[string]bool{
-		"✻ Brewed for 48s · done 12:44 AM · 1 shell still running":     true,
-		"✻ Sautéed for 8m 17s · done 1:16 AM · 2 shells still running": true,
+		"✻ Brewed for 48s · done 12:44 AM · 1 shell still running":     false,
+		"✻ Sautéed for 8m 17s · done 1:16 AM · 2 shells still running": false,
 		"⏵⏵ auto mode on · 1 shell · ← 1 agent · ↓ to manage":          true,
 		"1 shell · ↓ to manage":                                        true,
 		"⏵⏵ auto mode on · 3 shells":                                   true,

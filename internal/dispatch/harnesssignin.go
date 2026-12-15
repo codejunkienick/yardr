@@ -12,7 +12,7 @@ import (
 
 // The operator's device starts a sign-in from Providers (ProviderStep's
 // sign_in step) for a kind nothing may run yet, or one whose sessions lost
-// their sign-in: no crew member need sit at its login screen to seat the
+// their sign-in: no crew member need be marked not logged in to seat the
 // lead. The server files the first ask, "How should <label> sign in?", on the
 // providers journal, with one option per way of the kind alone, and marks it
 // on the journal's metadata (store.JournalLoginAskKey) as a crew session's
@@ -20,7 +20,7 @@ import (
 // mark, as adoptLead takes up a seat's after a restart, and leads it as it
 // leads a seat's: the same page, code, input, check and key asks, on the
 // journal, and the same restarts once the login is made, of every session of
-// the kind at its login screen, which may be none.
+// the kind not logged in, which may be none.
 
 // providersJournal is the bead the yard asks the provider steps on.
 const providersJournal = "yard-providers"
@@ -147,7 +147,7 @@ func (d *Dispatcher) markJournalAsk(ctx context.Context, seat loginSeat, mark ma
 // keyRestart says, on the ask for a key, which sessions start again on it.
 func (s loginSeat) keyRestart() string {
 	if s.member == "" {
-		return "The yard starts every session at the login screen on your login again on it at once."
+		return "The yard starts every session not logged in on your login again on it at once."
 	}
-	return "The yard starts " + s.member + ", and every other session at the login screen on your login, again on it at once."
+	return "The yard starts " + s.member + ", and every other session not logged in on your login, again on it at once."
 }

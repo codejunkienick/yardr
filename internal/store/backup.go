@@ -248,3 +248,78 @@ func DatedBackups(dir string) ([]DatedBackup, error) {
 	slices.SortFunc(out, func(a, b DatedBackup) int { return a.At.Compare(b.At) })
 	return out, nil
 }
+
+// SnapBead, SnapDep and SnapLink are BDP's graph records, with actors for attribution.
+type SnapBead struct {
+	Bead
+	LastActor *string `json:"last_actor"`
+	Notes     int     `json:"notes"`
+}
+
+type SnapDep struct {
+	ID        string    `json:"id"`
+	From      string    `json:"from"`
+	To        string    `json:"to"`
+	Kind      string    `json:"kind"`
+	Revision  string    `json:"revision"`
+	CreatedAt time.Time `json:"created_at"`
+	CreatedBy *string   `json:"created_by"`
+	LastActor *string   `json:"last_actor"`
+	At        string    `json:"at,omitempty"`
+	Until     string    `json:"until,omitempty"`
+}
+
+// SnapLink is a bead's link to an outside issue (see Link).
+type SnapLink struct {
+	ID        string    `json:"id"`
+	Bead      string    `json:"bead"`
+	Kind      string    `json:"kind"`
+	Source    string    `json:"source"`
+	URL       string    `json:"url"`
+	Thread    string    `json:"thread,omitempty"`
+	Revision  string    `json:"revision"`
+	CreatedAt time.Time `json:"created_at"`
+	CreatedBy *string   `json:"created_by"`
+	LastActor *string   `json:"last_actor"`
+}
+
+type Snapshot struct {
+	Beads []SnapBead
+	Deps  []SnapDep
+	Links []SnapLink
+}
+
+// Snapshot is a consistent read of every bead, edge and link.
+func (s *Store) Snapshot(ctx context.Context) (*Snapshot, error) {
+	snap := &Snapshot{Beads: []SnapBead{}, Deps: []SnapDep{}, Links: []SnapLink{}}
+	err := s.read(func(tx *bolt.Tx) error {
+		if err := each(tx, bBeads, "", func(_ []byte, r *beadRow) error {
+			snap.Beads = append(snap.Beads, SnapBead{Bead: r.Bead, LastActor: ptr(r.LastActor), Notes: r.Notes})
+			return nil
+		}); err != nil {
+			return err
+		}
+		h := handlesIn(tx)
+		if err := each(tx, bDeps, "", func(_ []byte, d *depRow) error {
+			snap.Deps = append(snap.Deps, SnapDep{ID: d.ID, From: h.of(d.From), To: h.of(d.To), Kind: d.Kind,
+				Revision: d.Revision, CreatedAt: d.CreatedAt, CreatedBy: ptr(d.CreatedBy), LastActor: ptr(d.LastActor), At: d.At, Until: d.Until})
+			return nil
+		}); err != nil {
+			return err
+		}
+		return each(tx, bLinks, "", func(_ []byte, l *linkRow) error {
+			snap.Links = append(snap.Links, SnapLink{ID: l.ID, Bead: h.of(l.Bead), Kind: l.Kind, Source: l.Source,
+				URL: l.URL, Thread: l.Thread, Revision: l.Revision, CreatedAt: l.CreatedAt,
+				CreatedBy: ptr(l.CreatedBy), LastActor: ptr(l.LastActor)})
+			return nil
+		})
+	})
+	return snap, err
+}
+
+func ptr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}

@@ -20,12 +20,15 @@ import (
 // code stands in no URL, form or redirect target, the response is
 // marked never to be stored (respond's Cache-Control: no-store), and
 // nothing of it is read from the bead on any later visit, where the bead
-// shows only its stored safe sentence. The withdrawn pairing page
-// (pairing.go) stands untouched beside it.
+// shows only its stored safe sentence. The pairing pages (pairing.go) answer
+// their approval with it too, in the bare shell and naming no bead. Beside
+// the QR it says the address, the yard and the code as text, for a person
+// whose only device is the phone that shows the page and cannot scan it:
+// those are what the app's Type the code takes.
 
 // pairingApprovedPage is what the pairing approval's response shows.
 type pairingApprovedPage struct {
-	Bead    string `json:"bead"`
+	Bead    string `json:"bead,omitempty"`
 	User    string `json:"user"`
 	Device  string `json:"device"`
 	Code    string `json:"code"`
@@ -39,7 +42,8 @@ type pairingApprovedPage struct {
 }
 
 // pairingApproved answers the approval that opened the pairing p on
-// bead with the pairing page, in place of the redirect to the bead.
+// bead with the pairing page, in place of the redirect to the bead; with no
+// bead (the pairing pages' approval) it stands in the bare shell.
 func (s *Server) pairingApproved(w http.ResponseWriter, r *http.Request, bead string, p *store.AskPairing) {
 	d := pairingApprovedPage{Bead: bead, User: p.User, Device: p.Device, Code: p.Code, Address: p.Address,
 		Yard: p.Yard, Expires: p.Expires.Local().Format("15:04:05"), QR: p.QR,
@@ -47,7 +51,7 @@ func (s *Server) pairingApproved(w http.ResponseWriter, r *http.Request, bead st
 	if svg, err := pairingQR(p.QR); err == nil {
 		d.SVG = svg
 	}
-	s.respond(w, r, Page{Template: "pairingapproved", Title: "Pair a device", Data: d})
+	s.respond(w, r, Page{Template: "pairingapproved", Title: "Pair a device", Data: d, bare: bead == ""})
 }
 
 // pairingQR draws text as a QR code in SVG: a white ground, the quiet

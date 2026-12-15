@@ -485,6 +485,17 @@ calls:
 	if joined := strings.Join(sourceDoes(together, AskSource{Name: together.Name, Text: togetherDecl}), "\n"); strings.Contains(joined, "number apart") || !strings.Contains(joined, pullSays) {
 		t.Errorf("the together-numbered card changed its pull sentence or says apart:\n%s", joined)
 	}
+	// A source that hears by identity reads no address from an env file and
+	// drops no unmapped sender, so its card says what hears them.
+	chatx, err := source.Parse("test.yaml", []byte(chatxDecl))
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined = strings.Join(sourceDoes(chatx, AskSource{Name: chatx.Name, Text: chatxDecl}), "\n")
+	const identitySays = "it hears deliveries: one whose sender is some user's identity in chatx (yardr user identity) is kept; anything else follows the hook's --unknown word, a mapping card unless the hook says otherwise."
+	if !strings.Contains(joined, identitySays) || strings.Contains(joined, "read as") || strings.Contains(joined, "is dropped") {
+		t.Errorf("the identity card lacks %q, or says what hearing by address does:\n%s", identitySays, joined)
+	}
 }
 
 func TestSourceAddCardLineBound(t *testing.T) {

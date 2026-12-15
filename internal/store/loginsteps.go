@@ -1,7 +1,6 @@
 package store
 
 import (
-	"fmt"
 	"strings"
 
 	"yardr.dev/yardr/internal/source"
@@ -78,10 +77,10 @@ func packLogin(decls map[string]*source.Declaration, carried []AskSource) *sourc
 
 // missingNeedLines are a setup card's lines for the programs the
 // pack's declarations need that this machine lacks, each naming the
-// command that installs them: the pack's need, in the yard's words,
-// held to one terminal-safe line as the sign-in lines are. A program
-// the machine has, and a pack that names none, give no line, so the
-// card reads exactly as it did.
+// command that installs it where the need names an install: the pack's
+// need, in the yard's words, held to one terminal-safe line as the
+// sign-in lines are. A program the machine has, and a pack that names
+// none, give no line, so the card reads exactly as it did.
 func missingNeedLines(decls map[string]*source.Declaration, carried []AskSource, pack string) []string {
 	var lines []string
 	seenProg := map[string]bool{}
@@ -95,7 +94,11 @@ func missingNeedLines(decls map[string]*source.Declaration, carried []AskSource,
 				continue
 			}
 			seenProg[n.Program] = true
-			lines = append(lines, safeSourceCardLine(fmt.Sprintf("the connector needs %s, which is not on this machine: yardr connector install %s installs it", n.Program, pack)))
+			line := "the connector needs " + n.Program + ", which is not on this machine"
+			if len(n.Install) > 0 {
+				line += ": yardr connector install " + pack + " installs it"
+			}
+			lines = append(lines, safeSourceCardLine(line))
 		}
 	}
 	return lines
@@ -111,7 +114,7 @@ func setupDoesForStale(does []string, label, build string) []string {
 	stripped := doesWithoutBuild(does, label, build)
 	out := make([]string, 0, len(stripped))
 	for _, line := range stripped {
-		if strings.HasPrefix(line, "the connector needs ") && strings.HasSuffix(line, " installs it") {
+		if strings.HasPrefix(line, "the connector needs ") && strings.Contains(line, ", which is not on this machine") {
 			continue
 		}
 		out = append(out, line)

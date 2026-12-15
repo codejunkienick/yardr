@@ -198,8 +198,10 @@ func missingLineNeedNotes(ctx context.Context, st store.API, srcs []store.Source
 // program and pack, each naming the command that installs them. A
 // source's pack is the import that brought it, read again from where
 // it was imported from; a source no pack brought names its program
-// alone, since no pack installs it. A program the machine has, by
-// the variable its declaration names or on PATH, says nothing.
+// alone, since no pack installs it. A program whose need names no
+// install says so and leaves the installing to the operator, with a
+// pack or without. A program the machine has, by the variable its
+// declaration names or on PATH, says nothing.
 func missingProgramNotes(ctx context.Context, st store.API, srcs []store.Source, yardr string) []string {
 	recs, err := st.Packs(ctx)
 	if err != nil {
@@ -238,20 +240,32 @@ func missingProgramNotes(ctx context.Context, st store.API, srcs []store.Source,
 			continue
 		}
 		for _, n := range d.MissingNeeds() {
-			if info := bySource[d.Name]; info.name != "" {
+			info := bySource[d.Name]
+			packed := info.name != ""
+			if packed {
 				key := info.name + "\x00" + n.Program
 				if seenPack[key] {
 					continue
 				}
 				seenPack[key] = true
-				notes = append(notes, fmt.Sprintf("%s %s: %s is not on this machine: %s connector install %s installs it", info.noun, info.name, n.Program, yardr, info.name))
 			} else {
+				info.noun, info.name = "source", d.Name
+			}
+			switch {
+			case len(n.Install) == 0:
+				notes = append(notes, fmt.Sprintf("%s %s: %s is not on this machine, and the %s names no install for it: %s", info.noun, info.name, n.Program, info.noun, noInstallHint))
+			case packed:
+				notes = append(notes, fmt.Sprintf("%s %s: %s is not on this machine: %s connector install %s installs it", info.noun, info.name, n.Program, yardr, info.name))
+			default:
 				notes = append(notes, fmt.Sprintf("source %s: %s is not on this machine", d.Name, n.Program))
 			}
 		}
 	}
 	return notes
 }
+
+const aiquokkaInstallAndAdd = "curl -fsSL https://raw.gith" +
+	"ubusercontent.com/McKean/aiquokka/main/install.sh | sh, then yardr source add aiquokka"
 
 // aiquokkaOffer is the note that proposes aiquokka's source, as the one
 // command that adds it: the program is on PATH as this command finds it and

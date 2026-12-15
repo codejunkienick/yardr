@@ -25,6 +25,28 @@ func inboxKinds(t *testing.T, s store.API, name string) string {
 	return strings.Join(kinds, ",")
 }
 
+func TestWaitedIsNotInTheAttentionClass(t *testing.T) {
+	t.Parallel()
+	if slices.Contains(store.AttentionKinds, "waited") {
+		t.Fatalf("waited is in AttentionKinds: %v", store.AttentionKinds)
+	}
+	s := storetest.New(t)
+	ctx := context.Background()
+	if _, err := s.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "herdr", On: []string{store.KindAttention}}, "me"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.CreateBead(ctx, store.NewBead{Title: "x"}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LogDispatch(ctx, b.ID, "waited", "yard", map[string]any{"group": "backlog", "stage": "backlog"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := inboxKinds(t, s, "yardmaster"); got != "" {
+		t.Fatalf("a waited event reached attention inbox: %q", got)
+	}
+}
+
 // nudge_held is of the class (yardr-vsen): a crew member that hears the
 // class has it in its inbox when another crew member's input, or a bead
 // session's, is held by text or by a dialog of its harness. One about its

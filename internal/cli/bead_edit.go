@@ -34,6 +34,9 @@ and the lines after it the body:
 A title given as - alone is one line. One with no words on stdin is refused.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			if err := refuseMemoryType("create", nb.Type); err != nil {
+				return err
+			}
 			st, err := a.store(c.Context())
 			if err != nil {
 				return err
@@ -135,6 +138,9 @@ both), never the new text. Anything else a patch changes (labels,
 priority, metadata, type, depot, originator) tells nothing.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			if err := refuseMemoryType("update", up.typ); err != nil {
+				return err
+			}
 			st, err := a.store(c.Context())
 			if err != nil {
 				return err
@@ -204,6 +210,17 @@ priority, metadata, type, depot, originator) tells nothing.`,
 	uf.StringArrayVar(&up.meta, "meta", nil, "metadata key=value to merge")
 	uf.StringVar(&up.originator, "originator", "", "new originator, the user the bead is for (the operator's to change)")
 	return update
+}
+
+// refuseMemoryType keeps a memory made by yardr remember alone, which sets the
+// scope that recall and prime read (metadata "scope"): a bead created or
+// retyped as a memory by bead create or update would have none, so neither
+// would ever list it.
+func refuseMemoryType(verb, typ string) error {
+	if typ != store.TypeMemory {
+		return nil
+	}
+	return fmt.Errorf("a memory is made with yardr remember (it sets the scope recall reads), not bead %s -t memory", verb)
 }
 
 // stdinTitleBody is a bead's title and body where either is "-", which reads

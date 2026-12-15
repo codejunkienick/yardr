@@ -1431,7 +1431,26 @@ func TestBeadMappingWeightyCard(t *testing.T) {
 	if v.Asks[0].State != "open" {
 		t.Fatalf("the ask is %s after a refused pick", v.Asks[0].State)
 	}
-	// Decline with words still posts: the words are why not.
+	// Put aside keeps what the card has: the held message and the options stand
+	// under the line that says when the card comes back.
+	r = f.postForm("/beads/"+b.ID, url.Values{"rev": {rev}, "ask": {ask}, "action": {"later"}}, "Origin", f.ts.URL)
+	if r.status != http.StatusSeeOther {
+		t.Fatalf("put aside: status %d", r.status)
+	}
+	r = f.get("/beads/" + b.ID)
+	for _, want := range []string{
+		`<p class="wv-ask__later">Put aside until `,
+		`<h3 class="wv-ask__label">Held messages · 1</h3>`,
+		`<pre class="wv-text wv-file">held-body-marker</pre>`,
+		`<span class="wv-opt__n">2</span><span class="wv-opt__b"><span class="wv-opt__t">mckean</span>`,
+	} {
+		if !strings.Contains(r.body, want) {
+			t.Errorf("the card put aside lacks %q:\n%s", want, r.body)
+		}
+	}
+	rev = revOf(t, f, b.ID)
+	// Decline with words still posts, from the card put aside too: the words are
+	// why not.
 	r = f.postForm("/beads/"+b.ID, url.Values{"rev": {rev}, "ask": {ask}, "words": {"not now"}, "action": {"decline"}}, "Origin", f.ts.URL)
 	if r.status != http.StatusSeeOther {
 		t.Fatalf("decline: status %d", r.status)

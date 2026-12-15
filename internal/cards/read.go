@@ -30,7 +30,11 @@ type reader struct {
 func (s Source) reader(ctx context.Context, actor, viewer string) (*reader, error) {
 	r := &reader{Source: s, ctx: ctx, actor: actor, viewer: viewer, device: s.Device != nil && s.Device(ctx),
 		views: map[string]*store.BeadView{}, stored: map[string]map[uint64]store.Ask{}, allows: map[string]error{}}
-	if u, err := s.Store.GetUser(ctx, actor); err == nil {
+	author, err := s.Store.PaneAuthor(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	if u, err := s.Store.GetUser(ctx, author); err == nil {
 		r.operator = u.IsOperator()
 	}
 	if r.device && !r.operator {
@@ -150,7 +154,7 @@ func (s Source) Cards(ctx context.Context, user, state string, kinds []string, l
 			return nil, err
 		}
 		for _, p := range all {
-			if p.Kind != store.PreviewKindWatch {
+			if p.Kind == "" {
 				previews = append(previews, p)
 			}
 		}
@@ -271,7 +275,7 @@ func (r *reader) card(id string) (*Card, error) {
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return nil, err
 			}
-			if err == nil && p.Kind != store.PreviewKindWatch {
+			if err == nil && p.Kind == "" {
 				pc := r.previewCard(*p)
 				c = &pc
 			}

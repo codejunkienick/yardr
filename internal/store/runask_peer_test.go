@@ -807,13 +807,20 @@ func TestRunAskPeerIdentity(t *testing.T) {
 		}
 	}
 
-	// An id that names another speaker is refused to the asker, as the
-	// command refuses it: one id names one speaker of the yard.
+	// An id that names another speaker, a user or a crew member of this yard,
+	// is refused to the asker, as the command refuses it: one id names one
+	// speaker of the yard.
 	if err := y.SetIdentity(y.ctx, "ada", "talk", Identity{ID: "U9"}, "mckean"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := y.AddAsk(y.ctx, y.bead, runAsk("peer identity north mayor --source talk --id U9"), "yardmaster"); err == nil || !strings.Contains(err.Error(), "U9 in talk names ada already") {
-		t.Fatalf("an id a user has = %v", err)
+	if err := y.SetIdentity(y.ctx, "yardmaster", "talk", Identity{ID: "U8"}, "mckean"); err != nil {
+		t.Fatal(err)
+	}
+	for id, holder := range map[string]string{"U9": "ada", "U8": "crew member yardmaster"} {
+		want := id + " in talk names " + holder + " already"
+		if _, err := y.AddAsk(y.ctx, y.bead, runAsk("peer identity north mayor --source talk --id "+id), "yardmaster"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("an id %s has = %v, want %q", holder, err, want)
+		}
 	}
 }
 

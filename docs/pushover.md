@@ -227,12 +227,14 @@ the link yardr has. The `max` values are Pushover's own limits; yardr cuts
 a title or text that is longer and leaves out a link that is. `yardr source
 --help` has the whole format.
 
-The connector's file has one line more under `notify`, `image: [pushover/notify,
-tell]`, which names the command beside it that sends a picture: the call
-above sends JSON, which carries none, so a tell with a picture needs a
-command that sends the multipart form Pushover takes for an attachment
-([integrations.md](integrations.md#tell-a-user-outside-the-yard)). By hand
-there is no such command, and every tell goes as words alone.
+The connector's file has two things more. Under `notify` it has `image:
+[pushover/notify, tell]`, which names the command beside it that sends a
+picture: the call above sends JSON, which carries none, so a tell with a
+picture needs a command that sends the multipart form Pushover takes for an
+attachment ([integrations.md](integrations.md#tell-a-user-outside-the-yard)).
+And it has a `needs` key naming `jq`, which that command runs, so that
+`yardr doctor` says where the machine lacks it. By hand there is no such
+command, so the file has neither, and every tell goes as words alone.
 
 As the operator:
 

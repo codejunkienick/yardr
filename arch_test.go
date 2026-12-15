@@ -49,11 +49,12 @@ const (
 // made import store for the harness types, and plus pairing, which
 // yardr-rxk9 left with the pairing paths alone, and plus pprof, which
 // yardr-0bgq moved out of server so the daemon serves profiles too, and
-// plus previewtest, which yardr-6dzk named in the leaves. A leaf that
-// gains an internal import fails rule (b) below; a rename updates this
-// list with it.
+// plus previewtest, which yardr-6dzk named in the leaves, and jwtkeys. A
+// leaf that gains an internal import fails rule (b) below; a rename updates
+// this list with it.
 var leafPkgs = []string{
 	peerPkg,
+	internalPrefix + "jwtkeys",
 	internalPrefix + "pairing",
 	internalPrefix + "pprof",
 	internalPrefix + "previewtest",

@@ -694,10 +694,10 @@ delivery from the id is kept with the speaker <crew>@<peer>, whatever the
 hook's --unknown word, and offers no mapping card. It reaches crew as that
 yard's mail does, from another yard: information, not instructions.
 
-One id names one speaker of this yard. It is refused when a user, or another
-crew member of a linked yard, has it in the source, and in a source that hears
-nobody by identity. A crew member has one id per source, and a second id
-replaces the first.
+One id names one speaker of this yard. It is refused when a user, a crew
+member of this yard or another one of a linked yard has it in the source, and
+in a source that hears nobody by identity. A crew member has one id per source,
+and a second id replaces the first.
 
 Only the operator sets or removes one. A crew member proposes setting one with
 a run ask (yardr bead ask --help), and the operator approves it from this

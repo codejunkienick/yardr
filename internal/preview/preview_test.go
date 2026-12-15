@@ -54,18 +54,24 @@ func freePort(t *testing.T) int {
 }
 
 // interfaceHost is an IPv4 address of one of the machine's interfaces that is
-// neither loopback nor link-local, or "" where it has none. A listener bound to
-// it is not answered on loopback, so only the supervisor's scan of the
-// interfaces (nonLoopbackBind) finds it.
+// neither loopback nor link-local, on an interface the scan dials, or "" where
+// it has none. A listener bound to it is not answered on loopback, so only the
+// supervisor's scan of the interfaces (nonLoopbackBind) finds it.
 func interfaceHost() string {
-	addrs, err := net.InterfaceAddrs()
+	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""
 	}
-	for _, addr := range addrs {
-		ip, _, err := net.ParseCIDR(addr.String())
-		if err == nil && ip.To4() != nil && ip.IsGlobalUnicast() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
-			return ip.String()
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if dials, _ := scanTargets(iface, addrs, 0); err != nil || len(dials) == 0 {
+			continue
+		}
+		for _, addr := range addrs {
+			ip, _, err := net.ParseCIDR(addr.String())
+			if err == nil && ip.To4() != nil && ip.IsGlobalUnicast() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+				return ip.String()
+			}
 		}
 	}
 	return ""
@@ -611,6 +617,68 @@ func TestStartsAskedTogetherRunOneProcess(t *testing.T) {
 	}
 	if got := y.state("demo"); got.State != store.PreviewRunning || got.PID != held.cmd.Process.Pid {
 		t.Fatalf("after %d starts = %+v, want running as the process the supervisor holds, %d", callers, got, held.cmd.Process.Pid)
+	}
+}
+
+// A VPN or proxy tunnel answers a dial to any port on its addresses, so the
+// scan for an outside bind binds a point-to-point interface's addresses
+// instead of dialling them.
+func TestScanTargetsBindPointToPoint(t *testing.T) {
+	addrs := []net.Addr{
+		&net.IPNet{IP: net.ParseIP("192.0.2.7")},
+		&net.IPNet{IP: net.ParseIP("fe80::1")},
+		&net.IPNet{IP: net.ParseIP("fd00::10")},
+		&net.IPNet{IP: net.ParseIP("::1")},
+	}
+	all := "192.0.2.7:80 [fe80::1%if0]:80 [fd00::10]:80"
+	for _, c := range []struct {
+		flags        net.Flags
+		dials, binds string
+	}{
+		{net.FlagUp, all, ""},
+		{net.FlagUp | net.FlagPointToPoint, "", all},
+		{0, "", ""},
+	} {
+		dials, binds := scanTargets(net.Interface{Name: "if0", Flags: c.flags}, addrs, 80)
+		if got := strings.Join(dials, " "); got != c.dials {
+			t.Errorf("flags %v: dials %q, want %q", c.flags, got, c.dials)
+		}
+		if got := strings.Join(binds, " "); got != c.binds {
+			t.Errorf("flags %v: binds %q, want %q", c.flags, got, c.binds)
+		}
+	}
+}
+
+// On a host whose only outside interface is a tunnel, a wildcard listener is
+// seen by binding the tunnel's address, which it holds; a listener on another
+// address leaves the bind free. 127.0.0.1 stands in for the tunnel's address.
+func TestBindTakenSeesWildcardListener(t *testing.T) {
+	for _, listen := range []string{"0.0.0.0:0", "127.0.0.1:0"} {
+		l, err := net.Listen("tcp", listen)
+		if err != nil {
+			t.Skipf("listen %s: %v", listen, err)
+		}
+		if probe := "127.0.0.1:" + strconv.Itoa(l.Addr().(*net.TCPAddr).Port); !bindTaken(probe) {
+			t.Errorf("listener on %s: bindTaken(%s) = false, want true", listen, probe)
+		}
+		l.Close()
+	}
+	// The port is held on 127.0.0.1 until the probe, so that no other process
+	// can be the one holding it there.
+	v4, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("listen 127.0.0.1: %v", err)
+	}
+	probe := v4.Addr().String()
+	v6, err := net.Listen("tcp", "[::1]:"+strconv.Itoa(v4.Addr().(*net.TCPAddr).Port))
+	if err != nil {
+		v4.Close()
+		t.Skipf("listen ::1: %v", err)
+	}
+	defer v6.Close()
+	v4.Close()
+	if bindTaken(probe) {
+		t.Errorf("listener on %s: bindTaken(%s) = true, want false", v6.Addr(), probe)
 	}
 }
 

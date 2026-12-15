@@ -739,7 +739,7 @@ func (d *Dispatcher) settled(key string, now time.Time) bool {
 // `yardr events` tells a prompt that arrived from one that was sent and
 // lost, and from one that was typed in the agent's input and had to be
 // submitted. session_prompted is the arrival, not the sending.
-func (d *Dispatcher) promptEvents(ctx context.Context, bead string, who, handle map[string]any, p string, pass promptPass) {
+func (d *Dispatcher) promptEvents(ctx context.Context, r Runner, bead string, who, handle map[string]any, p string, pass promptPass) {
 	data := func(more map[string]any) map[string]any {
 		for k, v := range who {
 			more[k] = v
@@ -752,16 +752,20 @@ func (d *Dispatcher) promptEvents(ctx context.Context, bead string, who, handle 
 			"delivery": pass.lost, "of": PromptTries}))
 	}
 	if pass.starting {
-		more := map[string]any{"reason": "the agent's pane does not show its harness's screen yet (no input), so the first prompt " +
+		kind, _ := handle[store.HandleKind].(string) // the daemon's line names it, with the version
+		more := map[string]any{"kind": kind, "reason": "the agent's pane does not show its harness's screen yet (no input), so the first prompt " +
 			"is not typed there; it is typed once the screen is up, and no delivery is counted meanwhile. " +
 			"What the pane shows instead is in tail"}
+		if v, ok := r.(Versioner); ok {
+			more["version"] = v.HarnessVersion(ctx, kind)
+		}
 		if pass.tail != "" {
 			more["tail"] = pass.tail
 		}
 		if pane, _ := handle["pane"].(string); pane != "" {
 			more["pane"] = pane
 		}
-		d.Log.Warn("first prompt not typed: the harness has not drawn its screen", "bead", bead, "who", who)
+		d.Log.Warn("first prompt not typed: the harness has not drawn its screen", "bead", bead, "who", who, "kind", kind, "version", more["version"], "tail", pass.tail)
 		_ = d.Store.LogDispatch(ctx, bead, "session_harness_starting", actor, data(more))
 	}
 	if pass.held.tells() {

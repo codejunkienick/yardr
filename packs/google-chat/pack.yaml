@@ -1,0 +1,21 @@
+# Google Chat as a connector of kind source: the integration, imported into
+# the yard and into no depot. What Google Chat is here: the messages that
+# mention a Chat app or are sent to it, heard at the HTTP address Chat posts
+# its events to, each carrying a token Google signed that the yard checks
+# before any program is handed the delivery, and answered in their threads
+# with a token the connector makes from the key of the app's service account.
+#
+#   yardr connector apply google-chat
+#
+# The source is named google-chat: yardr knows Google Chat as this connector
+# alone. It is none of the Google connectors that share a gws login: the app
+# is one of its own, in a Cloud project of its own, and nothing here uses a
+# person's login. api 14 is the hook scheme jwt (docs/pack-api.md).
+name: google-chat
+api: 14
+kind: source
+setup: SETUP.md
+
+sources:
+  google-chat:
+    declaration: google-chat.yaml

@@ -18,10 +18,12 @@ import (
 // The server's carrying out of an approved depot add card: it clones the
 // repository the card names into the yard's depots directory as the
 // yard's user, wires the push source's credential helper for a private
-// fetch, and records the depot. A clone is no store write, so the
-// approval records it to be carried out (store needsCarry) and this runs
-// after it, under the apply lock as a pack apply does. No failure here
-// names a terminal: a no-terminal operator files the card again.
+// fetch, and records the depot. A dir card names no repository: it makes
+// the empty directory in that place and records a dir depot over it. A
+// clone is no store write, so the approval records it to be carried out
+// (store needsCarry) and this runs after it, under the apply lock as a
+// pack apply does. No failure here names a terminal: a no-terminal
+// operator files the card again.
 
 func isDepotAddCarry(argv []string) bool { return store.IsDepotAddCarry(argv) }
 
@@ -69,12 +71,36 @@ func depotCloneDisplay(raw string) string {
 	return u.Scheme + "://" + host + u.Path
 }
 
+// carryDepotAddDir makes the empty directory of a dir depot where a clone
+// would go and records the depot over it, as the terminal's depot add
+// --kind dir does for a path it is given: a card names none. The leaf is
+// made with Mkdir, which refuses a place that stands, even one that
+// appeared after the card was read, so a failure to record takes away only
+// a directory this carrying out made, and an empty one.
+func (c *carrier) carryDepotAddDir(ctx context.Context, depot store.Depot, actor string) (string, string) {
+	if err := os.MkdirAll(filepath.Dir(depot.Path), 0o755); err != nil {
+		return "", depotAddFail("the depots directory of depot %s was not made: %v.", depot.Name, err)
+	}
+	if err := os.Mkdir(depot.Path, 0o755); err != nil {
+		return "", depotAddFail("the directory of depot %s was not made: %v.", depot.Name, err)
+	}
+	if err := c.st.PutDepot(ctx, depot, actor); err != nil {
+		_ = os.Remove(depot.Path)
+		return "", depotAddFail("depot %s was not recorded: %v.", depot.Name, err)
+	}
+	result := fmt.Sprintf("depot %s → %s (dir: no git, no base)", depot.Name, depot.Path)
+	if depot.Test != "" {
+		result += "\ntest: " + depot.Test
+	}
+	return result, ""
+}
+
 func (c *carrier) carryDepotAdd(ctx context.Context, rec *store.Carry) (string, string) {
 	run, err := c.askRun(ctx, rec)
 	if err != nil {
 		return "", depotAddFail("ask %d on %s holds no depot add to carry out", rec.Ask, rec.Bead)
 	}
-	name, cloneURL, _, base, ok := store.DepotAddOf(run.Argv)
+	name, cloneURL, kind, base, ok := store.DepotAddOf(run.Argv)
 	if !ok {
 		return "", depotAddFail("the approved card names no depot to add")
 	}
@@ -84,6 +110,9 @@ func (c *carrier) carryDepotAdd(ctx context.Context, rec *store.Carry) (string, 
 		return "", depotAddFail("depot %s could not be read: %v", name, err)
 	}
 	path := filepath.Join(c.home, store.DepotsDir, name)
+	if kind == store.DepotDir {
+		return c.carryDepotAddDir(ctx, store.Depot{Name: name, Path: path, Kind: store.DepotDir, Test: run.Test}, rec.Actor)
+	}
 	if _, err := os.Stat(path); err == nil {
 		return "", depotAddFail("depot %s: %s already stands where its clone would go", name, path)
 	}

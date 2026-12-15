@@ -22,6 +22,10 @@ import (
 
 const contextStartedAt = "context_started_at"
 
+// agentHomeKey is a handle key: the harness home a pane's environment
+// set by the model source's home_env, which its session files are read under.
+const agentHomeKey = "agent_home"
+
 // contextCacheCap bounds each of Herdr's context maps, the transcript pins
 // and the last readings, by least-recently-touched eviction. A live session
 // is asked on each pass that reaches its context read, so it keeps its
@@ -77,6 +81,10 @@ func (h *Herdr) Context(ctx context.Context, handle map[string]any, startedAt ti
 		}
 		return h.readContext(p, *kind.Context)
 	}
+	var home string
+	if kind.Model != nil {
+		home = h.agentHome(kind, handle)
+	}
 	// wide is the glob of every file a match judges, "" for an id herdr named.
 	var path, key, wide string
 	var judge contextJudge
@@ -101,11 +109,11 @@ func (h *Herdr) Context(ctx context.Context, handle map[string]any, startedAt ti
 				}
 			}
 		}
-		key = contextMatchKey(kind, match, startedAt)
+		key = home + "\x00" + contextMatchKey(kind, match, startedAt)
 		if kind.Model != nil {
-			wide = kind.Model.Pattern(h.agentHome(kind), "*")
+			wide = kind.Model.Pattern(home, "*")
 			judge = contextJudge{
-				src: kind.Model, home: h.agentHome(kind),
+				src: kind.Model, home: home,
 				worktree: str(match, "worktree", ""), wide: wide,
 				begin: startedAt.Add(-preStart), end: startedAt.Add(dispatch.ModelWindow),
 			}
@@ -125,11 +133,11 @@ func (h *Herdr) Context(ctx context.Context, handle map[string]any, startedAt ti
 		// Herdr named the session: the file its id names is the session's, and
 		// no other file can make it another, so that pin rests on the file
 		// alone.
-		key = kind.Model.Pattern(h.agentHome(kind), id)
+		key = kind.Model.Pattern(home, id)
 		path = h.pinnedContext(key)
 	}
 	if path == "" {
-		p, err := sessionFile(kind.Model.Pattern(h.agentHome(kind), id))
+		p, err := sessionFile(kind.Model.Pattern(home, id))
 		if p == "" || err != nil {
 			return 0, 0, false, err
 		}

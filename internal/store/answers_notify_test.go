@@ -165,6 +165,11 @@ func TestAnswerOrphanAskerDeliversToStageSubscribers(t *testing.T) {
 		"yardmaster"); err != nil {
 		t.Fatal(err)
 	}
+	if err := y.Store.AddSubscriptionKind(y.ctx, "mckean", "user",
+		Subscription{Source: SourceYardr, Scope: ScopeAll, Where: map[string]string{"kind": "noted"}},
+		"mckean"); err != nil {
+		t.Fatal(err)
+	}
 	decided, err := y.Store.CreateBead(y.ctx, NewBead{Title: "waiting on mckean", Stage: "decide"}, "yardmaster")
 	if err != nil {
 		t.Fatal(err)
@@ -187,6 +192,21 @@ func TestAnswerOrphanAskerDeliversToStageSubscribers(t *testing.T) {
 	}
 	if got, _ := page.Events[0].Data["answer"].(string); got != line {
 		t.Fatalf("the inbox holds %q, want the answer line %q", got, line)
+	}
+
+	// A use of a limited pick is no answer, so no stage subscriber hears it.
+	limited := linksAsk()
+	limited.Options[0].Uses = 1
+	spent := y.ask(t, limited, "yardr-vn86-shape")
+	y.answer(t, Answer{Ask: spent, Option: 1}, "mckean")
+	if err := y.UseAsk(y.ctx, y.bead, spent, "move the links", "yardr-vn86-shape"); err != nil {
+		t.Fatal(err)
+	}
+	if got := Reason(lastAnswer(t, y), "yardmaster"); got != "" {
+		t.Fatalf("a use reached the yardmaster as %q, want nothing", got)
+	}
+	if got := Notified(lastAnswer(t, y), "mckean"); got != "" {
+		t.Fatalf("a use reached the person's phone through a bead subscription as %q", got)
 	}
 
 	// A crew asker's answer still reaches only its asker, as answered:
