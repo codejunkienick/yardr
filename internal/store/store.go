@@ -582,13 +582,13 @@ const settleTimeout = 30 * time.Second
 
 func (s *Store) read(fn func(*bolt.Tx) error) error { return s.db.View(fn) }
 
-// get decodes key from bucket into v; false if absent.
-func get(tx *bolt.Tx, bucket []byte, key string, v any) (bool, error) {
-	raw := tx.Bucket(bucket).Get([]byte(key))
-	if raw == nil {
-		return false, nil
+// get decodes key from bucket into v, zeroing *v when found so a retried batch cannot keep omitted fields.
+func get[T any](tx *bolt.Tx, bucket []byte, key string, v *T) (bool, error) {
+	if raw := tx.Bucket(bucket).Get([]byte(key)); raw != nil {
+		*v = *new(T)
+		return true, json.Unmarshal(raw, v)
 	}
-	return true, json.Unmarshal(raw, v)
+	return false, nil
 }
 
 func put(tx *bolt.Tx, bucket []byte, key string, v any) error {

@@ -57,9 +57,9 @@ func (s *Store) PutPrompt(ctx context.Context, depot, group, crew, text, expectD
 		var g Group
 		var m CrewMember
 		var d *Depot
-		bucket, key, into, cfg := bGroups, group, any(&g), &g.Config
+		cfg, load := &g.Config, func() (bool, error) { return get(w.Tx, bGroups, group, &g) }
 		if crew != "" {
-			bucket, key, into, cfg = bCrew, crew, &m, &m.Config
+			cfg, load = &m.Config, func() (bool, error) { return get(w.Tx, bCrew, crew, &m) }
 		} else if depot != "" {
 			d = new(Depot)
 			if ok, err := get(w.Tx, bDepots, depot, d); err != nil {
@@ -68,7 +68,7 @@ func (s *Store) PutPrompt(ctx context.Context, depot, group, crew, text, expectD
 				return fmt.Errorf("depot %s: %w", depot, ErrNotFound)
 			}
 		}
-		if ok, err := get(w.Tx, bucket, key, into); err != nil {
+		if ok, err := load(); err != nil {
 			return err
 		} else if !ok {
 			return fmt.Errorf("%s: %w", subject, ErrNotFound)

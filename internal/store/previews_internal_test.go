@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 func previewYard(t *testing.T) *Store {
@@ -753,5 +755,28 @@ func TestPreviewConcurrentApproveRefuseBatch(t *testing.T) {
 		if _, err := s.ForgetPreview(ctx, app, "ada"); err != nil {
 			t.Fatalf("round %d ForgetPreview: %v", i, err)
 		}
+	}
+}
+
+func TestGetClearsOmittedPreviewFields(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := previewYard(t)
+	_, err := s.ProposePreview(ctx, NewPreview{App: "demo", Command: "serve .", Dir: "/tmp/app", Port: 8080}, "builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := Preview{Approval: &PreviewApproval{By: "previous read"}}
+	var found bool
+	if err := s.read(func(tx *bolt.Tx) error {
+		var err error
+		found, err = get(tx, bPreviews, "demo", &got)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !found || got.State != PreviewPending || got.Approval != nil {
+		t.Fatalf("get = %+v, found=%t, want pending without approval", got, found)
 	}
 }
