@@ -330,35 +330,6 @@ func TestPreNudgeGateSettingsErrorStillFencesTheSend(t *testing.T) {
 	}
 }
 
-// A daemon that restarts forgets the nudge it typed and herdr saw stall. When
-// that text is sitting in the input, it is submitted behind the send fence,
-// not typed a second time.
-func TestRestartSubmitsANudgeLeftInTheInput(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s, f, d := crewSetup(t, store.CrewMember{})
-	must(t, d.Reconcile(ctx))
-	gateMail(t, s)
-	f.stalls = true
-	must(t, d.Reconcile(ctx))
-	if len(f.nudges) != 1 {
-		t.Fatalf("nudges = %q, want the one that stalled", f.nudges)
-	}
-	before, _ := s.GetCrew(ctx, "yardmaster")
-
-	// A fresh dispatcher on the same store: nothing in memory.
-	d2 := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"fake": f}, PromptSettle: -1, PromptWait: -1}
-	t.Cleanup(func() { dispatch.WaitLimitsIdle(d2) })
-	f.stalls, f.typed = false, true
-	f.draft = true // the nudge itself is what the input holds
-	must(t, d2.Reconcile(ctx))
-	got, _ := s.GetCrew(ctx, "yardmaster")
-	if len(f.nudges) != 1 || f.submits != 1 || got.Notified == before.Notified {
-		t.Fatalf("nudges %q, Enter %d times, notified %d (was %d); want no retype, one Enter, the mail counted",
-			f.nudges, f.submits, got.Notified, before.Notified)
-	}
-}
-
 // A bead session's pending first prompt waits behind text in the input under
 // the default check, and goes at once under off: the worker that judges the
 // session carries the setting.

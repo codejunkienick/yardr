@@ -2,6 +2,7 @@ package dispatch_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -908,25 +909,24 @@ func TestIdleSessionIgnoresPriorAttemptTestNote(t *testing.T) {
 	}
 }
 
-// A nudge whose Enter was lost (herdr saw nothing start) is told only once
-// Enter is pressed on exactly the nudge: with a person's edit in the input,
-// or one made as Enter goes, nothing is sent and the note stays untold.
-func TestStalledNoteNudgeIsToldOnlyWhenSubmittedExactly(t *testing.T) {
+// A note's nudge that stalls (herdr saw nothing start) is not a telling: the
+// note stays due, untold and not untold-marked, no Enter is pressed whatever
+// the pane shows, and nothing more is typed to the session while the hold
+// stands, however many passes look. The stall is told once on the bead, as
+// session_stalled, without the text. Once a person lifts the hold the note is
+// told.
+func TestStalledNoteNudgeIsNotToldAndStaysDue(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name        string
-		up          bool // pane shows the prompt (typed), else herdr's own way
-		plain       bool // a runner with no direct way, so the nudge is typed either way
-		typed, edit bool
-		submits     int
+		name  string
+		up    bool // pane shows the prompt (typed), else herdr's own way
+		plain bool // a runner with no direct way, so the nudge is typed either way
 	}{
-		{"typed, still exactly the nudge", true, false, true, false, 1},
-		{"typed, input edited", true, false, false, false, 0},
-		{"typed, edited as Enter goes", true, false, true, true, 0},
-		{"no direct way, input edited", false, true, false, false, 0},
-		{"no direct way, still exactly the nudge", false, true, true, false, 1},
+		{"typed", true, false},
+		{"no direct way", false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			s, f, d := noteSetup(t)
 			ctx := context.Background()
 			b, err := s.CreateBead(ctx, store.NewBead{Title: "x", Stage: "new"}, "me")
@@ -936,19 +936,44 @@ func TestStalledNoteNudgeIsToldOnlyWhenSubmittedExactly(t *testing.T) {
 				d.Runners["note"] = plainNoteRunner{f.fakeRunner, f}
 			}
 			f.screen(c.up, true)
-			f.stalls, f.typed = true, c.typed
-			if c.edit {
-				f.beforeSubmit = func() { f.mu.Lock(); f.typed = false; f.mu.Unlock() }
-			}
+			f.stalls, f.typed = true, true // the nudge is the whole input: an Enter would submit it
 			_, err = s.AddNotedAs(ctx, b.ID, "x", "yardmaster", "")
 			must(t, err)
-			must(t, d.Reconcile(ctx))
+			for range 3 {
+				must(t, d.Reconcile(ctx))
+			}
 			notes, err := s.Notes(ctx, b.ID)
 			must(t, err)
-			told := len(eventKinds(t, s, b.ID, "note_told"))
-			if f.submits != c.submits || len(notes) != 1 || notes[0].Told != (c.submits == 1) || told != c.submits {
-				t.Fatalf("Enter %d times, note told %v, note_told events %d; want %d Enters and told only with one",
-					f.submits, notes[0].Told, told, c.submits)
+			stalled := eventKinds(t, s, b.ID, "session_stalled")
+			if f.submits != 0 || len(f.told()) != 1 || len(notes) != 1 || notes[0].Told || notes[0].Untold != "" ||
+				len(eventKinds(t, s, b.ID, "note_told")) != 0 || len(stalled) != 1 || stalled[0].Data["what"] != "a nudge" {
+				t.Fatalf("Enter %d times, nudges %q, note %+v, session_stalled %+v; want no Enter, one nudge, the note due (untold, not marked), the hold told once",
+					f.submits, f.told(), notes, stalled)
+			}
+			if raw, _ := json.Marshal(stalled[0].Data); strings.Contains(string(raw), "narrower") || strings.Contains(string(raw), "read it with") {
+				t.Fatalf("the nudge's text is in the event: %s", raw)
+			}
+
+			// A restart forgets nothing: a fresh dispatcher on the same store
+			// types nothing, however the pane looks.
+			f.stalls = false
+			d2 := &dispatch.Dispatcher{Store: s, Runners: d.Runners, Backoff: time.Nanosecond}
+			t.Cleanup(func() { dispatch.WaitLimitsIdle(d2) })
+			must(t, d2.Reconcile(ctx))
+			if len(f.told()) != 1 || f.submits != 0 {
+				t.Fatalf("under the hold after a restart: nudges %q, Enter %d times", f.told(), f.submits)
+			}
+
+			// Lifted, the note is told, once.
+			if lifted, err := s.ClearNudgeHold(ctx, liveSession(t, s, b.ID)); err != nil || !lifted {
+				t.Fatalf("ClearNudgeHold = %v, %v; want the hold lifted", lifted, err)
+			}
+			must(t, d2.Reconcile(ctx))
+			must(t, d2.Reconcile(ctx))
+			notes, err = s.Notes(ctx, b.ID)
+			must(t, err)
+			if len(f.told()) != 2 || !notes[0].Told || len(eventKinds(t, s, b.ID, "note_told")) != 1 || f.submits != 0 {
+				t.Fatalf("after the hold was lifted: nudges %q, Enter %d times, note %+v; want the note told by one more nudge", f.told(), f.submits, notes)
 			}
 		})
 	}

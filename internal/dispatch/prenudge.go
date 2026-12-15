@@ -64,6 +64,13 @@ func (d *Dispatcher) inputBlocked(ctx context.Context, r Runner, handle map[stri
 	return mode == gateInput && inputOccupied(ctx, r, handle)
 }
 
+// typingHeld reports whether yardr types nothing into the session of handle on
+// this pass: a stalled send holds it (store.NudgeStalled), or the default
+// input check holds an automatic send (inputBlocked).
+func (d *Dispatcher) typingHeld(ctx context.Context, r Runner, handle map[string]any) bool {
+	return handle[store.NudgeStalled] != nil || d.inputBlocked(ctx, r, handle)
+}
+
 // inputOccupied reports whether the input holds text or cannot be read.
 // A runner that cannot look has nothing to hold it.
 func inputOccupied(ctx context.Context, r Runner, handle map[string]any) bool {
@@ -93,28 +100,16 @@ type observedInbox struct {
 }
 
 // crewGatedNudge checks login/dialog safety, applies pre_nudge_gate, and
-// revalidates inside WithSendFence before typing text. stopPass: held or fenced.
+// revalidates inside WithSendFence before typing text. stopPass: held or
+// fenced. A session held after a stalled send is typed nothing (see
+// holdCrewStalled).
 func (d *Dispatcher) crewGatedNudge(ctx context.Context, runner Runner, s *memberSession, kind crewNudgeKind, page *store.InboxPage, text string) (typed, stopPass bool, err error) {
 	n, ok := runner.(Nudger)
 	if !ok {
 		return true, false, nil
 	}
-	if d.nudgeStalledHold(s.key()) {
+	if s.st.Handle[store.NudgeStalled] != nil {
 		return false, true, nil
-	}
-	last := uint64(0)
-	if page != nil {
-		last = page.Last
-	}
-	if d.status[s.key()] == nudgeStalled {
-		return d.settleStalledNudge(ctx, runner, s, kind, last)
-	}
-	// This nudge may sit in the input from before a restart forgot it.
-	if submitted, stop, err := d.submitTypedNudge(ctx, runner, s, text); stop || err != nil {
-		return false, true, err
-	} else if submitted {
-		d.stampNudge(s.key(), d.now())
-		return true, false, nil
 	}
 	if held, err := d.crewNudgeInput(ctx, runner, s); held || err != nil {
 		return false, false, err
@@ -144,7 +139,7 @@ func (d *Dispatcher) crewGatedNudge(ctx context.Context, runner Runner, s *membe
 			sendCtx = WithSendFence(ctx, check)
 		}
 	}
-	typed, err = d.typeCrewNudge(sendCtx, runner, s, n, kind, last, text)
+	typed, err = d.typeCrewNudge(sendCtx, runner, s, n, text)
 	if errors.Is(err, ErrSendFenced) {
 		return false, true, nil
 	}

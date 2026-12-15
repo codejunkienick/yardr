@@ -234,6 +234,50 @@ func (d *Dispatcher) holdBack(ctx context.Context, s store.Session, g store.Grou
 	hold(model)
 }
 
+// holdStalled puts the hold of a stalled send on the bead session s
+// (store.NudgeStalled) and tells it: herdr did not see the agent start on
+// what yardr typed, so a person's words may be in its input, and yardr types
+// nothing more into the session until a person has looked and lifted the hold.
+func (d *Dispatcher) holdStalled(ctx context.Context, s *store.Session, what string) {
+	h := withHandle(s.Handle, store.NudgeStalled, d.now().UTC().Format(time.RFC3339))
+	if err := d.Store.SetHandle(ctx, s.ID, h); err != nil {
+		d.Log.Warn("hold a session whose send stalled", "session", s.ID, "err", err)
+		return
+	}
+	s.Handle = h
+	d.tellStall(ctx, s.Bead, map[string]any{"session": s.ID}, h, what)
+}
+
+// holdCrewStalled is holdStalled for a crew member's session.
+func (d *Dispatcher) holdCrewStalled(ctx context.Context, s *memberSession, what string) {
+	h := withHandle(s.st.Handle, store.NudgeStalled, d.now().UTC().Format(time.RFC3339))
+	if err := d.Store.SetCrewHandleFor(ctx, s.member.Name, s.user, h); err != nil {
+		d.Log.Warn("hold a crew session whose send stalled", "crew", s.member.Name, "session", s.label(), "err", err)
+		return
+	}
+	s.st.Handle = h
+	d.tellStall(ctx, s.member.Journal, s.who(map[string]any{}), h, what)
+}
+
+// tellStall says once, as session_stalled on journal, that what yardr typed
+// into the pane of handle stalled. who names the session as an event's data
+// does, and what was typed is not kept.
+func (d *Dispatcher) tellStall(ctx context.Context, journal string, who, handle map[string]any, what string) {
+	name, _ := who["session"].(string)
+	if name == "" {
+		name, _ = who["crew"].(string)
+	}
+	data := map[string]any{"what": what, "hint": "yardr typed " + what + " into the agent's pane and herdr did not see the agent start on it, " +
+		"so a person's words may be in its input. yardr types nothing more there until the hold is lifted: " +
+		"look at the pane, then run `yardr session nudge " + name + " --clear`"}
+	if pane, _ := handle["pane"].(string); pane != "" {
+		data["pane"] = pane
+	}
+	maps.Copy(data, who)
+	d.Log.Warn("what yardr typed stalled: nothing more is typed into the session until its hold is lifted", "who", who, "what", what)
+	_ = d.Store.LogDispatch(ctx, journal, "session_stalled", actor, data)
+}
+
 // modelFor is the model a session of g for b starts with: the bead's
 // metadata.model, else the group's; "" is the agent's own default.
 func modelFor(g store.Group, b store.Bead) string {

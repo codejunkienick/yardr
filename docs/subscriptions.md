@@ -485,7 +485,11 @@ and the group starts no further session with that model meanwhile.
 `session_model_mismatch`: a session whose agent reports another model
 (`reported`) than it was asked for (`asked`). Both are bead events, so a
 bead subscription hears them too (`yardr subscribe <name> yardr --where
-kind=session_stalled`).
+kind=session_stalled`). `session_stalled` also says that a send of yardr's
+stalled (herdr did not see the agent start on what was typed) and that the
+session is held: it carries `what`, the `pane` and in `hint` the command that
+lifts the hold, `yardr session nudge <name> --clear`
+([crew.md](crew.md#text-in-the-input)).
 
 `session_harness_dialog`: a session whose agent sits idle at its start at
 its harness's folder-trust dialog with answers this yardr does not know.

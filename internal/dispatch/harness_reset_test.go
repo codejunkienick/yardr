@@ -1402,31 +1402,27 @@ func (sourcesUnavailable) Sources(context.Context) ([]store.Source, error) {
 	return nil, errors.New("sources unavailable")
 }
 
-// Under the default pre_nudge_gate a reset prompt left in the input (a
-// stalled send, a daemon that forgot it) is submitted behind the fence, not
-// retyped; text a person edited into it holds the prompt.
-func TestCrewResetPromptLeftInTheInputIsSubmittedNotRetyped(t *testing.T) {
+// A reset prompt that stalls (herdr saw the agent start on nothing) holds the
+// session, as any nudge that stalls does: no Enter follows it, it is not
+// typed again, and the stall is told once.
+func TestCrewResetPromptThatStallsHoldsTheSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for name, mine := range map[string]bool{"exact": true, "edited": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			_, f, d, p, now, _ := crewAtItsLimit(t, 42*time.Minute)
-			p.say(kimiOpen)
-			*now = noon().Add(43*time.Minute + time.Second)
-			primeLimits(t, d, "kimi", "", nil)
-			f.mu.Lock()
-			f.draft, f.typed = true, mine
-			f.mu.Unlock()
-			must(t, d.Reconcile(ctx))
-			must(t, d.Reconcile(ctx))
-			want := 0
-			if mine {
-				want = 1
-			}
-			if len(f.nudges) != 1 || f.submits != want {
-				t.Fatalf("nudges %q, Enter %d times; want no retype and %d Enter", f.nudges, f.submits, want)
-			}
-		})
+	s, f, d, p, now, _ := crewAtItsLimit(t, 42*time.Minute)
+	p.say(kimiOpen)
+	*now = noon().Add(43*time.Minute + time.Second)
+	primeLimits(t, d, "kimi", "", nil)
+	f.mu.Lock()
+	f.stalls, f.typed = true, true
+	f.mu.Unlock()
+	for range 3 {
+		must(t, d.Reconcile(ctx))
+	}
+	m, err := s.GetCrew(ctx, "yardmaster")
+	must(t, err)
+	if n, ev := kindCount(t, s, m.Journal, "session_stalled"); len(f.nudges) != 2 || f.submits != 0 || n != 1 || ev.Data["what"] != "a nudge" ||
+		m.Handle[store.NudgeStalled] == nil {
+		t.Fatalf("nudges %q, Enter %d times, session_stalled %d times, handle %v; want the inbox's nudge and the reset prompt, no Enter and the hold told once",
+			f.nudges, f.submits, n, m.Handle)
 	}
 }

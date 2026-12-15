@@ -197,10 +197,6 @@ func (d *Dispatcher) crewWorkingOver(ctx context.Context, s *memberSession, stat
 	delete(d.gateHeld, key)
 	delete(d.dialogs, key)
 	if status == "working" {
-		if d.status[key] == nudgeStalled {
-			delete(d.status, key)
-			delete(d.stalledNudge, key)
-		}
 		d.markCrewLogin(ctx, s, "")
 		// The error mark of a crew session stays through its agent working,
 		// which a stopped harness does for a moment when it is typed to, to

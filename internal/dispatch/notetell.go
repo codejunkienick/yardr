@@ -34,7 +34,9 @@ import (
 // hears it (note_untold is of the class attention): the note then says
 // "could not be told", and "will be told" is said no more. A session whose
 // first prompt was given up is ended before it is told anything (see
-// promptGaveUp).
+// promptGaveUp). A telling that stalls, typed with herdr seeing the agent
+// start on nothing, is no telling: the session is held (see holdStalled),
+// the note stays due, and it is told once a person lifts the hold.
 func (d *Dispatcher) tellNotes(ctx context.Context, r Runner, s *store.Session) error {
 	notes, err := d.Store.Notes(ctx, s.Bead)
 	if err != nil {
@@ -125,13 +127,18 @@ func noteAuthor(author string) string {
 
 // nudgeSession sends text to the agent of the bead session s as its next
 // prompt: typed where the pane shows its harness's prompt (held at a dialog
-// or login screen), or submitted directly through herdr otherwise.
-// d.status carries the session's runner status, so a held nudge is marked
-// under "noteheld:"+id and dropped with the session (see forget).
+// or login screen), or submitted directly through herdr otherwise. A
+// session held after a stalled send is told nothing, and a send that stalls
+// holds it and is not told. d.status carries the session's runner status,
+// so a held nudge is marked under "noteheld:"+id and dropped with the
+// session (see forget).
 func (d *Dispatcher) nudgeSession(ctx context.Context, r Runner, s *store.Session, text string) (told bool, delivery string, err error) {
 	n, ok := r.(Nudger)
 	if !ok {
 		return true, "", nil
+	}
+	if s.Handle[store.NudgeStalled] != nil {
+		return false, "", nil // a stalled send holds the session: told once a person lifts the hold
 	}
 	key := s.ID
 	who := map[string]any{"session": s.ID}
@@ -159,13 +166,12 @@ func (d *Dispatcher) nudgeSession(ctx context.Context, r Runner, s *store.Sessio
 	}
 	delete(d.status, "noteheld:"+key)
 	if stalled {
+		// Not seen taken, so not told: the note stays due.
+		d.holdStalled(ctx, s, "a nudge")
 		if _, why := d.dialogAt(ctx, r, key, s.Handle); why.tells() {
 			d.nudgeHeld(ctx, s.Bead, who, s.Handle, "the nudge yardr typed", why)
-			return false, "", nil
 		}
-		if submitExact(ctx, r, s.Handle, text, nil) != nil {
-			return false, "", nil
-		}
+		return false, "", nil
 	}
 	return true, DeliveryTyped, nil
 }
@@ -191,7 +197,8 @@ func (d *Dispatcher) nudgeDirect(ctx context.Context, r Runner, s *store.Session
 		}
 		return false, "", err
 	}
-	if stalled && submitExact(ctx, r, s.Handle, text, nil) != nil { // Enter was lost
+	if stalled {
+		d.holdStalled(ctx, s, "a nudge")
 		return false, "", nil
 	}
 	delete(d.status, "noteheld:"+s.ID)

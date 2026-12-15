@@ -360,8 +360,12 @@ func TestDispatchersDeliveryIsCheckedForArrival(t *testing.T) {
 					}
 				}
 			}
-			if got["session_prompt_lost"] != c.lost || got["session_prompt_gave_up"] != c.gaveUp || got["session_prompted"] != c.prompted {
-				t.Fatalf("events = %v, want %d lost, %d gave up, %d prompted", got, c.lost, c.gaveUp, c.prompted)
+			// herdr calls a prompt it saw nothing start on a stall, a dropped
+			// one too: that is no hold while the prompt is not in the input,
+			// and it is sent again.
+			if got["session_prompt_lost"] != c.lost || got["session_prompt_gave_up"] != c.gaveUp || got["session_prompted"] != c.prompted ||
+				got["session_stalled"] != 0 || r.Handle[store.NudgeStalled] != nil {
+				t.Fatalf("events = %v, handle %v, want %d lost, %d gave up, %d prompted and no hold", got, r.Handle, c.lost, c.gaveUp, c.prompted)
 			}
 		})
 	}
@@ -399,24 +403,54 @@ esac`)}
 	return h, func() string { return readCalls(t, log) }
 }
 
+// heldBy is what the store says of the hold on a crew member's session: the
+// hold itself, the session_stalled events its journal holds, and whether a
+// first prompt is still pending.
+type heldBy struct {
+	held, pending bool
+	stalled       int
+}
+
+func heldByOf(t *testing.T, s store.API, crew string) heldBy {
+	t.Helper()
+	r, err := s.GetCrew(context.Background(), crew)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, err := s.Events(context.Background(), r.Journal, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := heldBy{held: r.Handle[store.NudgeStalled] != nil, pending: r.Handle[store.PendingPrompt] != nil}
+	for _, e := range evs {
+		if e.Kind == "session_stalled" {
+			out.stalled++
+		}
+	}
+	return out
+}
+
 // Found live (yardr-cxsb): a crew member restarted by its handoff had its
 // prime in Claude Code's input, not sent, and sat idle for 95 seconds until
 // a person pressed Return. The text was in the pane, so the prompt counted
 // as arrived and no event said otherwise. A prompt that shows only in the
 // agent's input did not arrive: it is submitted with one Enter, and its
-// text is typed once in all, whether startAgent sent it or the dispatcher.
-// One whose Enter never takes is submitted PromptTries times, reported and
-// left alone.
+// text is typed once in all. One whose Enter never takes is submitted
+// PromptTries times, reported and left alone. A prompt the dispatcher typed
+// itself and the agent did not start on is a stall, and is held, not
+// submitted: no Enter is sent and session_stalled says so, until a person
+// lifts the hold.
 func TestPromptLeftInTheInputIsSubmitted(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name                            string
 		deaf, ready                     bool
 		enters, typed, gaveUp, prompted int
+		held                            bool // the dispatcher's own delivery stalled
 	}{
-		{"startAgent's send", false, true, 1, 1, 0, 1},
-		{"the dispatcher's delivery", false, false, 1, 1, 0, 1},
-		{"Enter never takes", true, true, dispatch.PromptTries, dispatch.PromptTries, 1, 0},
+		{"startAgent's send", false, true, 1, 1, 0, 1, false},
+		{"the dispatcher's delivery", false, false, 1, 1, 0, 1, true},
+		{"Enter never takes", true, true, dispatch.PromptTries, dispatch.PromptTries, 1, 0, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -438,15 +472,29 @@ func TestPromptLeftInTheInputIsSubmitted(t *testing.T) {
 			if !strings.HasPrefix(prompt, CrewPromptLead) || strings.Contains(calls(), "send-keys") {
 				t.Fatalf("a prompt that is only in the input is not pending: handle %v\n%s", r.Handle, calls())
 			}
-			for range 8 {
-				if err := d.Reconcile(ctx); err != nil {
-					t.Fatal(err)
+			pass := func() {
+				t.Helper()
+				for range 8 {
+					if err := d.Reconcile(ctx); err != nil {
+						t.Fatal(err)
+					}
 				}
+			}
+			pane, _ := r.Handle["pane"].(string)
+			pass()
+			if c.held {
+				held := heldByOf(t, s, "yardmaster")
+				if n := strings.Count(calls(), "pane send-keys "+pane+" enter"); n != 0 || !held.held || held.stalled != 1 || !held.pending {
+					t.Fatalf("a stalled delivery: Enter sent %d times, %+v; want no Enter, the hold set, one session_stalled and the prompt pending:\n%s", n, held, calls())
+				}
+				if lifted, err := s.ClearNudgeHold(ctx, "yardmaster"); err != nil || !lifted {
+					t.Fatalf("ClearNudgeHold = %v, %v; want the hold lifted", lifted, err)
+				}
+				pass()
 			}
 			if n := strings.Count(calls(), "agent prompt"); n != 1 {
 				t.Fatalf("the text was typed %d times, want once:\n%s", n, calls())
 			}
-			pane, _ := r.Handle["pane"].(string)
 			if n := strings.Count(calls(), "pane send-keys "+pane+" enter"); pane == "" || n != c.enters {
 				t.Fatalf("Enter sent %d times to pane %q, want %d:\n%s", n, pane, c.enters, calls())
 			}
@@ -606,17 +654,19 @@ esac`)}
 // Claude Code without its mark proves nothing now: the prompt stays
 // pending, and the dispatcher's pass sends the Enter. Since yardr-bcx5 a
 // pane that shows no input when the runner looks is typed nothing: the
-// dispatcher types the prompt once the input is drawn, and sends the Enter
-// the same.
+// dispatcher types the prompt once the input is drawn. That one it types
+// itself, and when the agent does not start on it, it is held, not
+// submitted, until a person lifts the hold.
 func TestPromptEchoedBeforeTheInputIsDrawnIsSubmitted(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name string
 		bare int
 		look string
+		held bool // the dispatcher's own delivery stalled
 	}{
-		{"the input is drawn when the runner looks", 0, "typed, herdr stalled"},
-		{"nothing is drawn when the runner looks, and nothing typed", 3, "no screen, not typed"},
+		{"the input is drawn when the runner looks", 0, "typed, herdr stalled", false},
+		{"nothing is drawn when the runner looks, and nothing typed", 3, "no screen, not typed", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -640,13 +690,28 @@ func TestPromptEchoedBeforeTheInputIsDrawnIsSubmitted(t *testing.T) {
 			if r.Handle[store.PendingPrompt] == nil || strings.Contains(calls(), "send-keys") {
 				t.Fatalf("a prompt that only the pane echoed is not pending: handle %v\n%s", r.Handle, calls())
 			}
-			for range 4 {
-				if err := d.Reconcile(ctx); err != nil {
-					t.Fatal(err)
+			pass := func() {
+				t.Helper()
+				for range 4 {
+					if err := d.Reconcile(ctx); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
+			pass()
 			r, _ = s.GetCrew(ctx, "yardmaster")
 			pane, _ := r.Handle["pane"].(string)
+			if c.held {
+				held := heldByOf(t, s, "yardmaster")
+				if n := strings.Count(calls(), "pane send-keys "+pane+" enter"); n != 0 || !held.held || held.stalled != 1 || !held.pending {
+					t.Fatalf("a stalled delivery: Enter sent %d times, %+v; want no Enter, the hold set, one session_stalled and the prompt pending:\n%s", n, held, calls())
+				}
+				if lifted, err := s.ClearNudgeHold(ctx, "yardmaster"); err != nil || !lifted {
+					t.Fatalf("ClearNudgeHold = %v, %v; want the hold lifted", lifted, err)
+				}
+				pass()
+				r, _ = s.GetCrew(ctx, "yardmaster")
+			}
 			if n := strings.Count(calls(), "pane send-keys "+pane+" enter"); pane == "" || n != 1 {
 				t.Fatalf("Enter sent %d times to pane %q, want once:\n%s", n, pane, calls())
 			}

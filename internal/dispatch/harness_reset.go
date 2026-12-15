@@ -231,10 +231,11 @@ func (d *Dispatcher) harnessReset(ctx context.Context, r Runner, s *store.Sessio
 		d.harnessError(ctx, r, s, g, tail)
 		return
 	}
-	if d.inputBlocked(ctx, r, s.Handle) {
-		return // a person's text: try again next pass
+	if d.typingHeld(ctx, r, s.Handle) {
+		return // a stalled send, or a person's text: try again next pass
 	}
-	if _, err := typeText(ctx, r.(Nudger), s.Handle, prompt); err != nil {
+	stalled, err := typeText(ctx, r.(Nudger), s.Handle, prompt)
+	if err != nil {
 		d.Log.Warn("prompt a session whose usage limit has reset", "session", s.ID, "err", err)
 		return // try again next pass
 	}
@@ -250,6 +251,9 @@ func (d *Dispatcher) harnessReset(ctx context.Context, r Runner, s *store.Sessio
 		return
 	}
 	s.Handle = h
+	if stalled {
+		d.holdStalled(ctx, s, "the prompt after its usage limit reset")
+	}
 	d.lookAt(next)
 	d.Log.Warn("session's usage limit has reset: prompted", "session", s.ID, "bead", s.Bead, "try", tries, "of", HarnessRetries)
 	data := map[string]any{"session": s.ID, "group": s.Group, "stage": s.Stage, "kind": kind, "reason": reason, "line": line,

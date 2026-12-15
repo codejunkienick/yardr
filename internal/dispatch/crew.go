@@ -893,7 +893,7 @@ func (d *Dispatcher) crewNudgeInput(ctx context.Context, runner Runner, s *membe
 	return false, nil
 }
 
-func (d *Dispatcher) typeCrewNudge(ctx context.Context, runner Runner, s *memberSession, n Nudger, kind crewNudgeKind, last uint64, text string) (typed bool, err error) {
+func (d *Dispatcher) typeCrewNudge(ctx context.Context, runner Runner, s *memberSession, n Nudger, text string) (typed bool, err error) {
 	key := s.key()
 	stalled, err := typeText(ctx, n, s.st.Handle, text)
 	if errors.Is(err, ErrSendFenced) {
@@ -916,25 +916,20 @@ func (d *Dispatcher) typeCrewNudge(ctx context.Context, runner Runner, s *member
 		return false, err
 	}
 	d.markCrewLogin(ctx, s, "")
-	if d.status[key] == nudgeAtDialog || d.status[key] == nudgeStalled {
+	if d.status[key] == nudgeAtDialog {
 		delete(d.status, key)
 	}
-	d.stampNudge(key, d.now())
 	if stalled {
-		// herdr did not see the agent take it: the mail stays unnotified,
-		// and the pane is looked at after stallRetry (settleStalledNudge).
-		// The text is never typed a second time.
-		d.status[key] = nudgeStalled
-		if d.stalledNudge == nil {
-			d.stalledNudge = map[string]stalledNudge{}
-		}
-		d.stalledNudge[key] = stalledNudge{text: text, kind: kind, last: last}
-		d.lookAt(d.now().Add(stallRetry))
+		// herdr did not see the agent take it, and a person's words may be
+		// in its input: the session is held, and what the nudge was about
+		// stays unnotified, to be told once a person lifts the hold.
+		d.holdCrewStalled(ctx, s, "a nudge")
 		if _, why := d.dialogAt(ctx, runner, key, s.st.Handle); why.tells() {
 			d.nudgeHeld(ctx, s.member.Journal, s.who(map[string]any{}), s.st.Handle, "the nudge yardr typed", why)
 		}
 		return false, nil
 	}
+	d.stampNudge(key, d.now())
 	return true, nil
 }
 

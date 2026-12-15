@@ -125,8 +125,6 @@ type crewMemory struct {
 	hasContextErr bool
 	contextAt     string
 	hasContextAt  bool
-	stalled       stalledNudge
-	hasStalled    bool
 }
 
 // crewClone is a Dispatcher carrying only the per-session memory the
@@ -159,7 +157,6 @@ func (d *Dispatcher) crewClone(key, member string, queued *[]crewJob) *Dispatche
 		dialogs:             map[string]string{},
 		logins:              map[string]string{},
 		nudgeAt:             map[string]time.Time{},
-		stalledNudge:        map[string]stalledNudge{},
 		gateHeld:            map[string]bool{},
 		status:              map[string]string{},
 		crewWorkHistory:     map[string]bool{},
@@ -179,9 +176,6 @@ func (d *Dispatcher) crewClone(key, member string, queued *[]crewJob) *Dispatche
 	}
 	if at, ok := d.nudgeAt[key]; ok {
 		c.nudgeAt[key] = at
-	}
-	if st, ok := d.stalledNudge[key]; ok {
-		c.stalledNudge[key] = st
 	}
 	if d.gateHeld[key] {
 		c.gateHeld[key] = true
@@ -216,7 +210,6 @@ func (c *Dispatcher) crewMemoryFor(key string) crewMemory {
 	m.worked, m.hasWorked = c.crewWorkHistory[key]
 	m.idleSince, m.hasIdle = c.idleSince[key]
 	m.nudgeAt, m.hasNudgeAt = c.nudgeAt[key]
-	m.stalled, m.hasStalled = c.stalledNudge[key]
 	m.gateHeld = c.gateHeld[key]
 	return m
 }
@@ -257,14 +250,6 @@ func (d *Dispatcher) applyCrewMemory(key string, m crewMemory) {
 		d.stampNudge(key, m.nudgeAt)
 	} else {
 		delete(d.nudgeAt, key)
-	}
-	if m.hasStalled {
-		if d.stalledNudge == nil {
-			d.stalledNudge = map[string]stalledNudge{}
-		}
-		d.stalledNudge[key] = m.stalled
-	} else {
-		delete(d.stalledNudge, key)
 	}
 	if m.gateHeld {
 		if d.gateHeld == nil {

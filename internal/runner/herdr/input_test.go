@@ -301,14 +301,18 @@ esac`)}
 }
 
 // Kimi's idle cache menu holds nudges back and logs one nudge_held until answered.
+// A nudge it was typed nothing of is typed once the menu is gone; one it
+// answered with the menu stalled, so the session is held (session_stalled)
+// and nothing is typed until a person lifts the hold.
 func TestNudgeAtKimisCacheMenuIsToldOfOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name, mode string
-		typed      int
+		typed      int // nudges typed at the menu
+		stalls     int // session_stalled events: the holds it sets
 	}{
-		{"the menu is open when the nudge is due", "menu", 0},
-		{"the nudge is what Kimi answers with the menu", "asks", 1},
+		{"the menu is open when the nudge is due", "menu", 0, 0},
+		{"the nudge is what Kimi answers with the menu", "asks", 1, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -375,10 +379,31 @@ func TestNudgeAtKimisCacheMenuIsToldOfOnce(t *testing.T) {
 			}
 			mode("")
 			pass(2)
-			// A nudge the menu answered stalled, so it stays unnotified and is
-			// retried after stallRetry, not on the pass the menu is gone.
-			if n, _ := held(); n != 1 || nudges() != 2 {
-				t.Fatalf("after menu: held %d, nudged %d; want 1, 2\n%s", n, nudges(), calls())
+			stalls := 0
+			evs, err := s.Events(ctx, r.Journal, 200)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range evs {
+				if e.Kind == "session_stalled" {
+					stalls++
+				}
+			}
+			// Where the menu took the nudge's place the session is held, and
+			// the mail stays due: nothing is typed on the passes after the menu
+			// is gone. Where nothing was typed the nudge is typed at once.
+			const want = 2
+			if n, _ := held(); n != 1 || nudges() != want || stalls != c.stalls || keys() != 0 {
+				t.Fatalf("after menu: held %d, nudged %d (want %d), session_stalled %d (want %d), keys %d\n%s", n, nudges(), want, stalls, c.stalls, keys(), calls())
+			}
+			if c.stalls > 0 {
+				if lifted, err := s.ClearNudgeHold(ctx, "brakeman"); err != nil || !lifted {
+					t.Fatalf("ClearNudgeHold = %v, %v; want the hold lifted", lifted, err)
+				}
+				pass(2)
+				if nudges() != want+1 || keys() != 0 {
+					t.Fatalf("after the hold was lifted: nudged %d, keys %d; want %d, 0\n%s", nudges(), keys(), want+1, calls())
+				}
 			}
 		})
 	}

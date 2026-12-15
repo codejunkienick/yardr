@@ -3,6 +3,7 @@ package dispatch_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1938,28 +1939,40 @@ func TestPendingPromptTypedAndNotSubmittedIsSubmitted(t *testing.T) {
 	}
 }
 
-// A stalled first prompt that is still the whole input gets its Enter, but
-// the Enter is fenced: a person's edit between the look and the key is not
-// submitted.
-func TestStalledFirstPromptEnterIsFencedAgainstAnEdit(t *testing.T) {
+// A bead session's first prompt that stalls (herdr saw the agent start on
+// nothing) stays pending and holds the session: no Enter follows it, nothing
+// more is typed however many passes look, and the stall is told once on the
+// bead, without the text. A person lifts the hold with ClearNudgeHold; the
+// session's handle then goes on as any with a pending prompt.
+func TestStalledFirstPromptHoldsTheBeadSession(t *testing.T) {
 	t.Parallel()
-	for name, edit := range map[string]bool{"untouched": false, "edited before Enter": true} {
-		s, r, d, b := nudgeSetup(t)
-		ctx := context.Background()
-		r.status, r.stick, r.stall = "idle", 1, true
-		if edit {
-			r.beforeSubmit = func() { r.typed = false }
-		}
-		for range 3 {
-			must(t, d.Reconcile(ctx))
-		}
-		want := 1
-		if edit {
-			want = 0
-		}
-		if r.submits != want || len(eventKinds(t, s, b.ID, "session_prompt_typed")) != want {
-			t.Fatalf("%s: Enter sent %d times, want %d", name, r.submits, want)
-		}
+	s, r, d, b := nudgeSetup(t)
+	ctx := context.Background()
+	r.status, r.stick, r.stall = "idle", 1, true
+	for range 4 {
+		must(t, d.Reconcile(ctx))
+	}
+	h := handleOf(t, s, b.ID)
+	stalled := eventKinds(t, s, b.ID, "session_stalled")
+	if len(r.nudges) != 1 || r.submits != 0 || h[store.PendingPrompt] == nil || h[store.NudgeStalled] == nil || len(stalled) != 1 ||
+		stalled[0].Data["what"] != "the first prompt" || stalled[0].Data["session"] == nil || len(eventKinds(t, s, b.ID, "session_prompt_typed")) != 0 {
+		t.Fatalf("nudges %q, Enter %d times, handle %v, session_stalled %+v; want one nudge, no Enter, the prompt pending, the hold set and told once",
+			r.nudges, r.submits, h, stalled)
+	}
+	if raw, _ := json.Marshal([]any{h[store.NudgeStalled], stalled[0].Data}); strings.Contains(string(raw), "read your brief") {
+		t.Fatalf("the prompt's text is stored: %s", raw)
+	}
+
+	// Lifted, the prompt that is exactly the input is submitted by the usual
+	// pass, as a pending one is.
+	if lifted, err := s.ClearNudgeHold(ctx, liveSession(t, s, b.ID)); err != nil || !lifted {
+		t.Fatalf("ClearNudgeHold = %v, %v; want the hold lifted", lifted, err)
+	}
+	for range 2 {
+		must(t, d.Reconcile(ctx))
+	}
+	if h := handleOf(t, s, b.ID); len(r.nudges) != 1 || r.submits != 1 || h[store.PendingPrompt] != nil || h[store.NudgeStalled] != nil {
+		t.Fatalf("after the hold was lifted: nudges %q, Enter %d times, handle %v; want the prompt submitted and arrived", r.nudges, r.submits, h)
 	}
 }
 

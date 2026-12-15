@@ -453,11 +453,13 @@ func (d *Dispatcher) harnessRetry(ctx context.Context, r Runner, s *store.Sessio
 	}
 	next := now.Add(harnessRetryWait)
 	h := withHandle(s.Handle, harnessRetryAt, next.UTC().Format(time.RFC3339Nano))
+	stalled := false
 	if waits {
-		if d.inputBlocked(ctx, r, s.Handle) { // a person's text: try again next pass
+		if d.typingHeld(ctx, r, s.Handle) { // a stalled send, or a person's text: try again next pass
 			return true
 		}
-		if _, err := typeText(ctx, r.(Nudger), s.Handle, prompt); err != nil {
+		var err error
+		if stalled, err = typeText(ctx, r.(Nudger), s.Handle, prompt); err != nil {
 			d.Log.Warn("give a session at capacity its first prompt again", "session", s.ID, "err", err)
 			return true // try again next pass
 		}
@@ -469,6 +471,9 @@ func (d *Dispatcher) harnessRetry(ctx context.Context, r Runner, s *store.Sessio
 		return !waits // a try that is not counted is not made again: raised
 	}
 	s.Handle = h
+	if stalled {
+		d.holdStalled(ctx, s, "the first prompt again")
+	}
 	d.lookAt(next)
 	if !waits {
 		return true

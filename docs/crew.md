@@ -549,8 +549,8 @@ been lost in the gap, and a session that just started has had none. What
 stands unread is nudged on its first idle pass, and the five minutes run from
 that nudge. A repeated nudge can be held by a dialog, a harness login
 screen, a harness error, a prompt still pending after a usage limit resets,
-or the configured gate. The nudge stays due until a pass finds the hold
-gone. The inbox events are already marked told.
+a stalled send's hold (below), or the configured gate. The nudge stays due
+until a pass finds the hold gone. The inbox events are already marked told.
 
 ## Text in the input
 
@@ -569,9 +569,7 @@ when its conversation allows.
   the pane anew inside the send fence, right before typing. The check
   reads no colour and keeps no timers, so a harness that draws a placeholder
   in its empty input (agy, Kiro, Muse) reads as holding text: set `off` or a
-  gate command for those. A nudge of its own text already sitting in the
-  input (typed before a daemon restart) is submitted with Enter behind the
-  same fence, not typed again.
+  gate command for those.
 - `off`: no input check, for yards nobody types into (Telegram- or
   mail-driven). Login screens, startup dialogs and blocking dialogs still
   hold the send.
@@ -647,11 +645,20 @@ when its conversation allows.
   dialog is typed nothing, since the nudge's Enter would answer the dialog:
   the nudge stays due, one `nudge_held` whose `reason` names the dialog says
   so, and it is typed once the dialog is gone.
-- If herdr reports a stalled nudge, the daemon waits one minute before
-  looking for the same text. If it is still in the input, the daemon
-  presses Enter only after checking for login screens and dialogs and
-  verifying that the pane still belongs to the agent. Unread mail remains
-  eligible for the ordinary five-minute repeat.
+- If herdr reports a stalled nudge, the text was typed and the agent was
+  not seen to start on it, so it may sit in the input beside what a person
+  has typed. The session is held: yardr types nothing more into it and
+  presses no Enter, and the mail stays unread and due. One `session_stalled`
+  event on the crew member's journal says what stalled (`what`), in which
+  pane, and in `hint` the command that lifts the hold. The text is not
+  kept. The hold is in the store, so a restarted daemon keeps it, and it
+  ends with the session. Look at the pane, send or clear what is in the
+  input, then run `yardr session nudge <name> --clear`, with the crew
+  member's name; the next pass then tells what is due, once. A first prompt
+  found in the input after it stalled, a context or rotation request, a
+  capacity retry and the prompt at a usage limit's reset hold the session
+  the same way, and so does a note's nudge to a bead's session, which stays
+  due (`yardr session nudge <session> --clear` with the session's id).
 
 A bead's agent gets no nudges. Its first prompt, when the daemon delivers
 it (see [groups.md](groups.md)), waits for a dialog of its harness and for

@@ -318,9 +318,6 @@ type Dispatcher struct {
 	logins   map[string]string
 	nudgeAt  map[string]time.Time
 	gateHeld map[string]bool
-	// stalledNudge -> a nudge typed and not seen taken, which is settled
-	// when its window ends (settleStalledNudge), never retyped.
-	stalledNudge map[string]stalledNudge
 
 	// limitsAsked is provider -> what it last said of its limits, kept for
 	// limitsMemory. See harness_limits.go.

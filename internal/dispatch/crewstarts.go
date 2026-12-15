@@ -275,7 +275,6 @@ func (d *Dispatcher) applyCrewCompletion(ctx context.Context, comp crewCompletio
 	delete(d.dialogs, key)
 	delete(d.logins, key)
 	delete(d.nudgeAt, key)
-	delete(d.stalledNudge, key)
 	delete(d.gateHeld, key)
 	delete(d.crewWorkHistory, key)
 	if comp.storeErr != nil {

@@ -103,9 +103,9 @@ var (
 
 // typeText has n type text into the agent of handle as its next prompt.
 // stalled says the text was typed and the runner did not see the agent
-// start on it (ErrPromptStalled): typed like any other, and where the
-// runner can tell its own text in the input, due its Enter at once and not
-// a settle later, the runner having waited already.
+// start on it (ErrPromptStalled): it may sit in the input beside a person's
+// words, so no Enter follows and the caller holds the session (holdStalled),
+// unless it can tell from the pane that the text is not there.
 func typeText(ctx context.Context, n Nudger, handle map[string]any, text string) (stalled bool, err error) {
 	done := askTimer(ctx, askNudge)
 	err = n.Nudge(ctx, handle, text)
@@ -114,37 +114,6 @@ func typeText(ctx context.Context, n Nudger, handle map[string]any, text string)
 		return true, nil
 	}
 	return false, err
-}
-
-// submitExact presses Enter only if pre, the pane's owner and the input all hold.
-func submitExact(ctx context.Context, r Runner, handle map[string]any, text string, pre func(context.Context) error) error {
-	sub, ok := r.(PromptSubmitter)
-	if !ok {
-		return errors.New("the runner cannot submit typed text")
-	}
-	defer askTimer(ctx, askNudge)()
-	return sub.SubmitPrompt(WithSendFence(ctx, func(fctx context.Context) error {
-		drop := func() {
-			if c := PaneCacheFrom(fctx); c != nil {
-				c.Drop(crewHandleString(handle, "pane"))
-			}
-		}
-		if drop(); pre != nil {
-			if err := pre(fctx); err != nil {
-				return err
-			}
-		}
-		if chk, _ := r.(NudgePaneChecker); chk != nil {
-			if err := chk.CheckNudgePane(fctx, handle); err != nil {
-				return err
-			}
-		}
-		drop()
-		if still, err := sub.PromptTyped(fctx, handle, text); err != nil || !still {
-			return errors.New("the input is no longer exactly the text")
-		}
-		return nil
-	}), handle)
 }
 
 // DialogReader is implemented by runners that know questions a harness
@@ -362,6 +331,7 @@ type promptPass struct {
 	held    hold           // what holds the prompt back in the input, other text or a dialog, on the pass that says so
 	submits int            // times the dispatcher submitted the prompt typed in the input
 	typed   int            // the submit this pass made of it, 0 for none
+	stalled bool           // the delivery stalled: the handle carries the hold, and the pass tells it
 	unsent  bool           // gaveUp, of a prompt that is in the input and was never taken
 	// starting is the pass that first found the harness's screen not up, so
 	// that the prompt is not typed; tail is what its pane showed instead.
@@ -460,6 +430,9 @@ type promptPass struct {
 // has no status history in the store to rest the answer on.
 func (d *Dispatcher) pendingPrompt(ctx context.Context, r Runner, key string, handle map[string]any, p, status string, cfg map[string]any, trustAllowed, trustBypass, ends bool) promptPass {
 	pass := promptPass{sends: handleInt(handle[promptSends]), submits: handleInt(handle[promptSubmits])}
+	if handle[store.NudgeStalled] != nil {
+		return pass // a stalled send holds the session: nothing is typed or pressed
+	}
 	// Login can look idle, blocked, or like a harness still starting. Read
 	// it before trusting the runtime status or the input marker.
 	if at, why := d.loginAt(ctx, r, key, handle); at {
@@ -700,21 +673,20 @@ func (d *Dispatcher) pendingPrompt(ctx context.Context, r Runner, key string, ha
 	if sub == nil {
 		return pass
 	}
-	// The runner waited for the agent to start on it and saw nothing: text
-	// that is in the input now has had the time its Enter needs, and gets a
-	// second one on this pass, not on one PromptSettle later.
+	// The runner waited for the agent to start on it and saw nothing. Text
+	// that is in the input now may share it with a person's words, so it is
+	// pressed no Enter and the session is held (store.NudgeStalled), as it is
+	// for a nudge. A prompt that is not there was taken or dropped, which the
+	// pane tells on a later pass, as for any delivery, and a hold would only
+	// keep a dropped one from being sent again.
 	done := askTimer(ctx, askPane)
-	typedNow, _ := sub.PromptTyped(ctx, handle, p)
+	typedNow, err := sub.PromptTyped(ctx, handle, p)
 	done()
-	if !typedNow {
+	if err == nil && !typedNow {
 		return pass
 	}
-	if submitExact(ctx, r, handle, p, nil) != nil {
-		return pass
-	}
-	pass.submits++
-	pass.typed = pass.submits
-	pass.handle = withHandle(withHandle(pass.handle, promptSubmits, pass.submits), promptSubmitAt, now.UTC().Format(time.RFC3339Nano))
+	pass.stalled = true
+	pass.handle = withHandle(pass.handle, store.NudgeStalled, now.UTC().Format(time.RFC3339))
 	return pass
 }
 
@@ -770,6 +742,9 @@ func (d *Dispatcher) promptEvents(ctx context.Context, r Runner, bead string, wh
 	}
 	if pass.held.tells() {
 		d.nudgeHeld(ctx, bead, who, handle, "the first prompt", pass.held)
+	}
+	if pass.stalled {
+		d.tellStall(ctx, bead, who, handle, "the first prompt")
 	}
 	if pass.typed > 0 {
 		d.Log.Warn("first prompt was typed and not submitted", "bead", bead, "who", who, "submit", pass.typed, "of", PromptTries)
