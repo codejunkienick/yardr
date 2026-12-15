@@ -463,7 +463,7 @@ func cardFollows(follows []store.FollowAsked, operator bool) []cardFollow {
 	for i, f := range follows {
 		cmd, does := f.Command, f.Does
 		if !operator {
-			bare, _ := rpc.WithoutRunWords(&store.RunAsked{Argv: f.Argv, Command: f.Command, Does: f.Does}, nil)
+			bare, _ := rpc.WithoutRunWords(&store.RunAsked{Argv: f.Argv, General: f.General, Command: f.Command, Does: f.Does}, nil)
 			cmd, does = bare.Command, bare.Does
 		}
 		out = append(out, cardFollow{N: i + 1, Option: f.Option, Command: cmd, Does: does})

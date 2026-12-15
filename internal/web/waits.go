@@ -643,8 +643,8 @@ func (s *Server) openAsks(ctx context.Context, y *yard) (map[string][]Reason, ma
 			// The card's weight and its follow-ons are the queue row's, which
 			// weighs the card with them.
 			reason.Weight, reason.Follows = o.Weight, o.Follows
-			if !operator && r.Ask.Run != nil && store.RunHeld(*r.Ask.Run) {
-				reason.Weight = store.WithoutWeightWords(reason.Weight)
+			if !operator {
+				reason.Weight = rpc.WithoutWeightWords(o.Run, o.Follows, o.Weight)
 			}
 			// The code is read as the viewer, never as the operator the
 			// list falls back to for a view that acts as nobody.

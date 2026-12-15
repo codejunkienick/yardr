@@ -1874,6 +1874,54 @@ func testAskCardFiles(t *testing.T) {
 	}
 }
 
+func TestOverviewWaitHoldsGeneralFollowOnFromMember(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := askFixture(t)
+	_, err := f.st.PutCrew(ctx, store.CrewMember{Name: "yardmaster", Runner: "herdr", Config: map[string]any{"kind": "claude"}}, "mckean")
+	must(t, err)
+	_, err = f.st.AddUser(ctx, "bob", "mckean")
+	must(t, err)
+	_, err = f.st.SetUser(ctx, "bob", map[string]string{"role": store.RoleOperator}, "mckean")
+	must(t, err)
+	b := askBead(t, f, "draft review", "new")
+	const question = "Which draft should we review?"
+	lead := askOn(t, f, b.ID, store.Ask{
+		Question: question, To: "bob", Context: []string{"Choose a draft."},
+		Options: []store.AskOption{{Label: "First draft", Consequence: "Review it"}},
+	})
+	const word = "follow-on-draft-marker"
+	askOn(t, f, b.ID, store.Ask{
+		Question: "List the draft?", To: "bob", Context: []string{"Find the draft for review."},
+		Run: &store.AskRun{General: []string{"bead", "list", word}, Follows: &store.AskFollows{Lead: lead, Option: 1}},
+	})
+	const weightTag = `<p class="wv-ask__weight">`
+	const commandTag = `<pre class="wv-text wv-file">yardr bead list ` + word + `</pre>`
+	weight := func(card string) string {
+		_, tail, _ := strings.Cut(card, weightTag)
+		line, _, _ := strings.Cut(tail, "</p>")
+		return line
+	}
+	op := oneCard(t, f.as(t, "bob").get("/").body)
+	if !strings.Contains(op, question) || !strings.Contains(op, commandTag) || !strings.Contains(weight(op), word) {
+		t.Fatalf("operator overview lacks the lead, follow-on command or its weight text:\n%s", op)
+	}
+
+	// The same ask stays in Bob's queue after he becomes a member.
+	_, err = f.st.SetUser(ctx, "bob", map[string]string{"role": store.RoleMember}, "mckean")
+	must(t, err)
+	member := oneCard(t, f.as(t, "bob").get("/").body)
+	if !strings.Contains(member, question) || !strings.Contains(member, "When option 1 is picked:") || !strings.HasPrefix(weight(member), "WEIGHTY · code:") {
+		t.Errorf("member overview lacks the lead, follow-on row or weight class:\n%s", member)
+	}
+	if strings.Contains(member, commandTag) {
+		t.Error("member overview shows the held follow-on command")
+	}
+	if strings.Contains(weight(member), word) {
+		t.Error("member overview weight quotes the held follow-on command")
+	}
+}
+
 // A viewer who is no operator is told on the web exactly what their device is
 // told about a run ask (rpc.MemberAsk / rpc.WithoutRunWords): a general card's
 // command, sentences, weight particulars and carried result are held back on

@@ -30,6 +30,33 @@ func (y *askYard) answeredAs(t *testing.T, seqs ...uint64) []AskState {
 	return out
 }
 
+// A follow-on of a card no row fits carries its words as general, as the
+// run's, so the member's cut holds them as the card's own are held; a
+// row's follow-on carries none.
+func TestFollowsAskedCarriesGeneralWords(t *testing.T) {
+	t.Parallel()
+	y := listYard(t)
+	lead := y.ask(t, listAsk("mckean", "source set crm calls_per_hour=30"), "yardmaster")
+	words := []string{"bead", "list", "all"}
+	gen := y.ask(t, Ask{Question: "May I?", To: "mckean", Context: []string{"it is needed for the work"},
+		Run: &AskRun{General: words, Follows: &AskFollows{Lead: lead}}}, "yardmaster")
+	row := y.ask(t, followAsk(lead, 0, "source set crm updates_per_hour=3"), "yardmaster")
+	q, err := y.UserAsks(y.ctx, "mckean", "mckean")
+	if err != nil || len(q.Open) != 1 || q.Open[0].Ask != lead {
+		t.Fatalf("the queue = %+v, %v, want the lead alone", q, err)
+	}
+	byAsk := map[uint64]FollowAsked{}
+	for _, f := range q.Open[0].Follows {
+		byAsk[f.Ask] = f
+	}
+	if got := byAsk[gen].General; !slices.Equal(got, words) {
+		t.Errorf("the general follow-on's general = %q, want %q", got, words)
+	}
+	if got := byAsk[row].General; got != nil {
+		t.Errorf("the row follow-on's general = %q, want none", got)
+	}
+}
+
 // A card with follow-ons is one card: the person's queue shows the lead with
 // its follow-ons and the strongest weight of them all, and leaves the
 // follow-ons out. Its approval is held to how many the client showed and to

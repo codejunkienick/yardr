@@ -2,7 +2,9 @@ package rpc
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +79,200 @@ func TestShellCardHeldFromAMember(t *testing.T) {
 	for _, read := range []string{bead, card} {
 		if !strings.Contains(read, `"command":"cd /yard/hidden-work \u0026\u0026 git stash -m hidden-line"`) || !strings.Contains(read, `hidden-output`) {
 			t.Errorf("the operator's device is not told the command and its result: %s", read)
+		}
+	}
+}
+
+// A member's device reads a card's follow-ons as its lead is read: a held
+// follow-on's argv, command and general words are held, with its weight's
+// lines, and the lead's merged weight loses its lines where any follow-on
+// holds. An operator's device reads the card whole, in Bead and in UserAsks.
+func TestMemberFollowOnsHeldFromNonOperator(t *testing.T) {
+	ctx := context.Background()
+	y := newSecretYard(t)
+	readBead := func(token string) store.BeadView {
+		t.Helper()
+		raw := call(t, y.h, token, "Bead", `{"bead":"yd-crm"}`)
+		var reply struct{ Result store.BeadView }
+		if err := json.Unmarshal([]byte(raw), &reply); err != nil {
+			t.Fatalf("Bead answered %s: %v", raw, err)
+		}
+		return reply.Result
+	}
+	readQueue := func(token, method string) store.AskQueue {
+		t.Helper()
+		raw := call(t, y.h, token, method, `{}`)
+		var reply struct{ Result store.AskQueue }
+		if err := json.Unmarshal([]byte(raw), &reply); err != nil {
+			t.Fatalf("%s answered %s: %v", method, raw, err)
+		}
+		return reply.Result
+	}
+	lead, err := y.st.AddAsk(ctx, "yd-crm", store.Ask{
+		Question: "Which?", To: "jo", Context: []string{"pick one"},
+		Options: []store.AskOption{{Label: "this", Consequence: "this"}, {Label: "that", Consequence: "that"}},
+	}, "yardmaster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const groupCmd = "VAR_A=1 /srv/bin/post-runner --all"
+	const generalSecret = "hidden-general-secret"
+	gen, err := y.st.AddAsk(ctx, "yd-crm", store.Ask{
+		Question: "May I?", To: "jo", Context: []string{"it is needed for the work"},
+		Run: &store.AskRun{General: []string{"bead", "list", generalSecret}, Follows: &store.AskFollows{Lead: lead, Option: 1}},
+	}, "yardmaster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := y.st.AddAsk(ctx, "yd-crm", store.Ask{
+		Question: "May I?", To: "jo", Context: []string{"it is needed for the work"},
+		Run: &store.AskRun{Argv: []string{"group", "add", "followgrp", "--runner", "exec"}, Cmd: groupCmd, Follows: &store.AskFollows{Lead: lead, Option: 1}},
+	}, "yardmaster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routine, err := y.st.AddAsk(ctx, "yd-crm", store.Ask{
+		Question: "May I?", To: "jo", Context: []string{"it is needed for the work"},
+		Run: &store.AskRun{Argv: []string{"source", "set", "crm", "calls_per_hour=30"}, Follows: &store.AskFollows{Lead: lead, Option: 1}},
+	}, "yardmaster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	solo, err := y.st.AddAsk(ctx, "yd-crm", store.Ask{
+		Question: "May I?", To: "jo", Context: []string{"it is needed for the work"},
+		Run: &store.AskRun{Argv: []string{"group", "add", "sologrp", "--runner", "exec"}, Cmd: groupCmd},
+	}, "yardmaster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAsk := func(follows []store.FollowAsked) map[uint64]store.FollowAsked {
+		out := map[uint64]store.FollowAsked{}
+		for _, f := range follows {
+			out[f.Ask] = f
+		}
+		return out
+	}
+	weightLines := func(ws []store.AskWeight) string {
+		var lines []string
+		for _, w := range ws {
+			lines = append(lines, w.Class+": "+w.Line)
+		}
+		return strings.Join(lines, "\n")
+	}
+	// The operator reads the card whole, in Bead and in UserAsks.
+	joBead := readBead(y.jo)
+	joLead := store.BeadAsk{}
+	joSolo := store.BeadAsk{}
+	for _, a := range joBead.Asks {
+		if a.Ask == lead {
+			joLead = a
+		}
+		if a.Ask == solo {
+			joSolo = a
+		}
+	}
+	joFollows := byAsk(joLead.Follows)
+	if len(joFollows) != 3 {
+		t.Fatalf("operator Bead lead carries %d follow-ons, want 3", len(joFollows))
+	}
+	if got := joFollows[group]; !strings.Contains(got.Command, "/srv/bin/post-runner") || len(got.Argv) == 0 || len(got.Does) == 0 {
+		t.Errorf("operator Bead group follow-on = %+v, want the command whole", got)
+	}
+	if got := joFollows[gen]; !slices.Contains(got.General, generalSecret) || !strings.Contains(got.Command, generalSecret) {
+		t.Errorf("operator Bead general follow-on = %+v, want the words whole", got)
+	}
+	if got := joFollows[routine]; !strings.Contains(got.Command, "calls_per_hour=30") {
+		t.Errorf("operator Bead routine follow-on = %+v, want the command whole", got)
+	}
+	if !strings.Contains(weightLines(joLead.Weight), generalSecret) {
+		t.Errorf("operator Bead lead weight holds %q, want the general line quoted", weightLines(joLead.Weight))
+	}
+	if joSolo.Run == nil || !strings.Contains(joSolo.Run.Command, "/srv/bin/post-runner") {
+		t.Errorf("operator Bead standalone group = %+v, want the command whole", joSolo.Run)
+	}
+	joQueue := readQueue(y.jo, "UserAsks")
+	joOpen := store.OpenAsk{}
+	for _, o := range joQueue.Open {
+		if o.Ask == lead {
+			joOpen = o
+		}
+	}
+	if len(byAsk(joOpen.Follows)) != 3 || !strings.Contains(weightLines(joOpen.Weight), generalSecret) {
+		t.Fatalf("operator UserAsks lead = %+v, want 3 follow-ons and the quoted weight", joOpen)
+	}
+	// A member reads the held follow-ons cut and the routine one whole, in Bead.
+	samBead := readBead(y.sam)
+	samLead := store.BeadAsk{}
+	samSolo := store.BeadAsk{}
+	for _, a := range samBead.Asks {
+		if a.Ask == lead {
+			samLead = a
+		}
+		if a.Ask == solo {
+			samSolo = a
+		}
+	}
+	samFollows := byAsk(samLead.Follows)
+	if len(samFollows) != 3 {
+		t.Fatalf("member Bead lead carries %d follow-ons, want 3", len(samFollows))
+	}
+	if got := samFollows[group]; got.Command != "" || len(got.Argv) != 0 || len(got.Does) != 0 {
+		t.Errorf("member Bead group follow-on = %+v, want argv, command and sentences held", got)
+	}
+	if got := samFollows[group]; strings.Contains(weightLines(got.Weight), "followgrp") || strings.Contains(weightLines(got.Weight), "post-runner") {
+		t.Errorf("member Bead group follow-on weight quotes held words: %q", weightLines(got.Weight))
+	}
+	if got := samFollows[gen]; got.Command != "" || got.General != nil || len(got.Does) != 0 {
+		t.Errorf("member Bead general follow-on = %+v, want command, words and sentences held", got)
+	}
+	if got := samFollows[gen]; strings.Contains(weightLines(got.Weight), generalSecret) {
+		t.Errorf("member Bead general follow-on weight quotes held words: %q", weightLines(got.Weight))
+	}
+	if got := samFollows[routine]; !strings.Contains(got.Command, "calls_per_hour=30") || len(got.Argv) == 0 {
+		t.Errorf("member Bead routine follow-on = %+v, want the command whole", got)
+	}
+	if got := samFollows[routine]; len(got.Does) != 0 {
+		t.Errorf("member Bead routine follow-on sentences = %q, want none", got.Does)
+	}
+	if got := weightLines(samLead.Weight); strings.Contains(got, generalSecret) || strings.Contains(got, "followgrp") {
+		t.Errorf("member Bead lead weight quotes held words: %q", got)
+	}
+	if len(samLead.Weight) == 0 {
+		t.Error("member Bead lead weight is routine, want the classes kept")
+	}
+	if samSolo.Run == nil || samSolo.Run.Command != "" || len(samSolo.Run.Argv) != 0 {
+		t.Errorf("member Bead standalone group = %+v, want the command held as the follow-on", samSolo.Run)
+	}
+	// Once jo is no operator, jo's own queue holds the same back.
+	if err := y.st.SetSetting(ctx, store.OperatorSetting, "sam", "jo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := y.st.SetUser(ctx, "jo", map[string]string{store.UserRole: store.RoleMember}, "sam"); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"UserAsks", "UserOpenAsks"} {
+		joQueue := readQueue(y.jo, method)
+		joOpen := store.OpenAsk{}
+		for _, o := range joQueue.Open {
+			if o.Ask == lead {
+				joOpen = o
+			}
+		}
+		joFollows := byAsk(joOpen.Follows)
+		if len(joFollows) != 3 {
+			t.Fatalf("member %s lead carries %d follow-ons, want 3", method, len(joFollows))
+		}
+		if got := joFollows[group]; got.Command != "" || len(got.Argv) != 0 {
+			t.Errorf("member %s group follow-on = %+v, want held", method, got)
+		}
+		if got := joFollows[gen]; got.Command != "" || got.General != nil {
+			t.Errorf("member %s general follow-on = %+v, want held", method, got)
+		}
+		if got := joFollows[routine]; !strings.Contains(got.Command, "calls_per_hour=30") {
+			t.Errorf("member %s routine follow-on = %+v, want whole", method, got)
+		}
+		if got := weightLines(joOpen.Weight); strings.Contains(got, generalSecret) {
+			t.Errorf("member %s lead weight quotes held words: %q", method, got)
 		}
 	}
 }

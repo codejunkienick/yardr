@@ -292,7 +292,7 @@ func (u *UserServer) userAsks(ctx context.Context, name string, _, _ string) (*s
 	shapeOpenAsks(q.Open)
 	for i := range q.Decided {
 		d := &q.Decided[i]
-		d.Weight = withoutWeightWords(d.Run, d.Weight)
+		d.Weight = WithoutWeightWords(d.Run, nil, d.Weight)
 		d.Run, d.Ran = WithoutRunWords(d.Run, d.Ran)
 		d.DepotPush, d.Ran = withoutDepotPush(d.DepotPush, d.Ran)
 		if held, ok := store.HeldYardWords(d.By, d.Words); ok {
@@ -317,11 +317,12 @@ func (u *UserServer) userOpenAsks(ctx context.Context, name string, _, _ string)
 }
 
 // shapeOpenAsks shapes open rows as a device that is no operator's is told
-// them (WithoutRunWords, withoutDepotPush).
+// them (WithoutRunWords, withoutFollowWords, withoutDepotPush).
 func shapeOpenAsks(open []store.OpenAsk) {
 	for i := range open {
-		open[i].Weight = withoutWeightWords(open[i].Run, open[i].Weight)
+		open[i].Weight = WithoutWeightWords(open[i].Run, open[i].Follows, open[i].Weight)
 		open[i].Run, _ = WithoutRunWords(open[i].Run, nil)
+		open[i].Follows = withoutFollowWords(open[i].Follows)
 		open[i].DepotPush, _ = withoutDepotPush(open[i].DepotPush, nil)
 	}
 }

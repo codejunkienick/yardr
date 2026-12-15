@@ -10,9 +10,8 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// MaxFollows is the most follow-ons one lead, or one option of it, carries.
-// Every command on a card is shown whole on a phone and read aloud by voice
-// clients, and five still fit one screen and one hearing.
+// MaxFollows caps follow-ons per lead or option so a card's commands
+// fit on one phone screen and can be read aloud in one sitting.
 const MaxFollows = 5
 
 // AskFollows names the lead ask and, for a pick, the option that runs it.
@@ -21,12 +20,13 @@ type AskFollows struct {
 	Option int    `json:"option,omitempty"`
 }
 
-// FollowAsked is one follow-on as a client shows it, with its command and weight.
+// FollowAsked shows one follow-on. General carries the words of a general run.
 type FollowAsked struct {
 	Ask     uint64      `json:"ask"`
 	Option  int         `json:"option,omitempty"`
 	Command string      `json:"command"`
 	Argv    []string    `json:"argv"`
+	General []string    `json:"general,omitempty"`
 	Does    []string    `json:"does,omitempty"`
 	Weight  []AskWeight `json:"weight,omitempty"`
 }
@@ -80,7 +80,7 @@ func FollowsAsked(r ResolvedAsk, asks []ResolvedAsk) []FollowAsked {
 	var out []FollowAsked
 	for _, f := range followsOf(asks, r) {
 		run := f.Ask.Run
-		out = append(out, FollowAsked{Ask: f.Note.Seq, Option: run.Follows.Option, Command: run.Command(), Argv: run.Argv, Does: run.Does, Weight: f.Ask.Weight})
+		out = append(out, FollowAsked{Ask: f.Note.Seq, Option: run.Follows.Option, Command: run.Command(), Argv: run.Argv, General: run.General, Does: run.Does, Weight: f.Ask.Weight})
 	}
 	return out
 }

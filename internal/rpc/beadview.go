@@ -57,7 +57,7 @@ func (u *UserServer) bead(ctx context.Context, id, viewer string) (*userBeadView
 		view.ETA, view.Late = est.ETA, est.Late
 	}
 	cards := slices.ContainsFunc(v.Asks, func(a store.BeadAsk) bool {
-		return a.Run != nil || a.DepotPush != nil
+		return a.Run != nil || len(a.Follows) != 0 || a.DepotPush != nil
 	})
 	yard := slices.ContainsFunc(v.Notes, func(n store.BeadNote) bool {
 		_, ok := store.HeldYardNote(n.Author, n.Text)
@@ -84,10 +84,12 @@ func (u *UserServer) bead(ctx context.Context, id, viewer string) (*userBeadView
 }
 
 // MemberAsk cuts an ask to what a reader who is no operator is told: its
-// weight without held words, its run card and result, no depot-push card and held yard words.
+// weight without held words, its run card and result, its follow-ons, no
+// depot-push card and held yard words.
 func MemberAsk(a *store.BeadAsk) {
-	a.Weight = withoutWeightWords(a.Run, a.Weight)
+	a.Weight = WithoutWeightWords(a.Run, a.Follows, a.Weight)
 	a.Run, a.Ran = WithoutRunWords(a.Run, a.Ran)
+	a.Follows = withoutFollowWords(a.Follows)
 	a.DepotPush, a.Ran = withoutDepotPush(a.DepotPush, a.Ran)
 	if held, ok := store.HeldYardWords(a.By, a.Words); ok {
 		a.Words = held
@@ -160,15 +162,37 @@ func heldPackDirectory(argv []string, pack *store.AskPack) bool {
 	return ok && filepath.IsAbs(dir)
 }
 
-// withoutWeightWords cuts a run ask's weight along with its words: where
-// argv is held (store.RunArgvHeld) the weight keeps its classes, for a client
-// to draw the card as weighty, and loses the lines that quote those words. It
-// reads the card as the store has it, so it goes before WithoutRunWords.
-func withoutWeightWords(run *store.RunAsked, weight []store.AskWeight) []store.AskWeight {
-	if run == nil || !store.RunHeld(store.AskRun{Argv: run.Argv, General: run.General}) {
-		return weight
+// WithoutWeightWords cuts a card's weight along with its words: where the lead
+// or any follow-on holds (store.RunHeld) the weight keeps its classes, for a
+// client to draw the card as weighty, and loses the lines that quote those words.
+// It reads the card as the store has it, so it goes before WithoutRunWords.
+func WithoutWeightWords(run *store.RunAsked, follows []store.FollowAsked, weight []store.AskWeight) []store.AskWeight {
+	if run != nil && store.RunHeld(store.AskRun{Argv: run.Argv, General: run.General}) ||
+		slices.ContainsFunc(follows, func(f store.FollowAsked) bool {
+			return store.RunHeld(store.AskRun{Argv: f.Argv, General: f.General})
+		}) {
+		return store.WithoutWeightWords(weight)
 	}
-	return store.WithoutWeightWords(weight)
+	return weight
+}
+
+// withoutFollowWords cuts a card's follow-ons as WithoutRunWords cuts its lead:
+// each keeps its ask and option, loses the yard's sentences, and where its words
+// hold (store.RunHeld) loses argv, command and general with its weight's lines.
+func withoutFollowWords(follows []store.FollowAsked) []store.FollowAsked {
+	if len(follows) == 0 {
+		return follows
+	}
+	out := make([]store.FollowAsked, len(follows))
+	for i, f := range follows {
+		f.Does = []string{}
+		if store.RunHeld(store.AskRun{Argv: f.Argv, General: f.General}) {
+			f.Argv, f.Command, f.General = []string{}, "", nil
+			f.Weight = store.WithoutWeightWords(f.Weight)
+		}
+		out[i] = f
+	}
+	return out
 }
 
 // withoutDepotPush cuts a depot-push card to what a device that is no
