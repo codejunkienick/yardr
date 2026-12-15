@@ -290,7 +290,7 @@ case "$1 $2" in
       echo " ────────────────────────────────────────────────────────────"
     else
       echo " ╭──────────────────────────────────────╮"
-      echo " │ >                                    │"
+      if [ "$(cat mode)" = draft ]; then echo " │ > half a thought                     │"; else echo " │ >                                    │"; fi
       echo " ╰──────────────────────────────────────╯"
     fi
     echo " Ask When Needed  K3 thinking: high  ~         ctrl+o expand" ;;
@@ -406,6 +406,50 @@ func TestNudgeAtKimisCacheMenuIsToldOfOnce(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// With pre_nudge_gate unset, yardr guards no person's unfinished text: a
+// nudge is typed into an input that holds some, and nothing says it was held.
+func TestNudgeIsTypedOverUnfinishedTextInTheInput(t *testing.T) {
+	t.Parallel()
+	h, calls, mode := idleKimi(t)
+	ctx := context.Background()
+	s := storetest.New(t)
+	d := &dispatch.Dispatcher{Store: s, Runners: map[string]dispatch.Runner{"herdr": h}, PromptSettle: time.Hour, PromptWait: -1}
+	if _, err := s.PutCrew(ctx, store.CrewMember{Name: "brakeman", Runner: "herdr", Dir: t.TempDir(),
+		Config: map[string]any{"kind": "kimi"}}, "me"); err != nil {
+		t.Fatal(err)
+	}
+	pass := func(n int) {
+		t.Helper()
+		for range n {
+			if err := d.Reconcile(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	pass(3)
+	mode("draft")
+	if err := s.Mail(ctx, "brakeman", "deploy freeze", "chris"); err != nil {
+		t.Fatal(err)
+	}
+	pass(2)
+	r, err := s.GetCrew(ctx, "brakeman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := s.Events(ctx, r.Journal, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range held {
+		if e.Kind == "nudge_held" {
+			t.Fatalf("a nudge was held: %+v", e.Data)
+		}
+	}
+	if n := strings.Count(calls(), "agent prompt "+r.Handle["agent"].(string)+" yardr: "); n != 1 {
+		t.Fatalf("nudged %d times over the unfinished text, want once\n%s", n, calls())
 	}
 }
 

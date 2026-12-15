@@ -76,13 +76,13 @@ func TestSettings(t *testing.T) {
 	if err := st.SetSetting(ctx, store.AutoUpgradeSetting, "off", "me"); err != nil {
 		t.Fatal(err)
 	}
-	// pre_nudge_gate takes off or an absolute path; unset is the input check.
-	for _, v := range []string{"off", "/usr/local/bin/gate"} {
+	// pre_nudge_gate takes an absolute path; unset guards no unfinished text.
+	for _, v := range []string{"/usr/local/bin/gate"} {
 		if err := st.SetSetting(ctx, store.PreNudgeGateSetting, v, "me"); err != nil {
 			t.Fatalf("pre_nudge_gate %q refused: %v", v, err)
 		}
 	}
-	for _, v := range []string{"on", "gate.sh", "OFF"} {
+	for _, v := range []string{"on", "gate.sh", "OFF", "off"} {
 		if err := st.SetSetting(ctx, store.PreNudgeGateSetting, v, "me"); err == nil {
 			t.Fatalf("pre_nudge_gate %q accepted", v)
 		}

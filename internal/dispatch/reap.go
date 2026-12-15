@@ -5,7 +5,6 @@ import (
 	"sync"
 	"time"
 
-	"yardr.dev/yardr/internal/config"
 	"yardr.dev/yardr/internal/store"
 )
 
@@ -372,9 +371,6 @@ func (d *Dispatcher) judgeSession(ctx context.Context, s store.Session, r Runner
 	out.alive = true
 	clone := d.reapClone(s.ID)
 	if p, ok := s.Handle[store.PendingPrompt].(string); ok {
-		if mode, _ := d.preNudgeGate(ctx); mode != gateInput {
-			clone.PreNudgeGate = config.PreNudgeGateOff // the clone has no store to read it from
-		}
 		pass := clone.pendingPrompt(ctx, r, s.ID, s.Handle, p, status, cfg, true, false, true)
 		out.pass, out.hasPass, out.trusted = pass, true, pass.trusted
 	}

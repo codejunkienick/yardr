@@ -70,9 +70,6 @@ type crewRunner struct {
 	cacheDialog     bool                // InputDialog reads the pass's pane snapshot too
 	editAtLogin     func()              // runs once, on the first InputLogin inside the send fence: its own safety read
 	logins          int
-	draft           bool // the agent's input holds text a person typed (InputOccupied)
-	draftErr        error
-	draftLooks      int             // times InputOccupied was asked
 	input           string          // what is in the agent's input, not sent
 	open            []string        // agents whose workspace is open, in the order they started
 	busy            map[string]bool // agents in whose workspace another agent runs now
@@ -222,13 +219,6 @@ func (f *crewRunner) PromptTyped(ctx context.Context, _ map[string]any, text str
 		c.Store("", fmt.Sprint(f.typed), 1)
 	}
 	return f.typed, f.typedErr
-}
-
-func (f *crewRunner) InputOccupied(context.Context, map[string]any) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.draftLooks++
-	return f.draft, f.draftErr
 }
 
 func (f *crewRunner) CheckNudgePane(context.Context, map[string]any) error {
@@ -1440,8 +1430,7 @@ type nudgeRunner struct {
 	stall        bool   // a delivery that sticks in the input is reported stalled (herdr's wait saw nothing)
 	beforeSubmit func() // runs as Enter is about to be sent: a person's edit
 
-	dialog   string // the dialog its harness has drawn in place of its input, by its word
-	occupied bool   // the input holds text (InputOccupied)
+	dialog string // the dialog its harness has drawn in place of its input, by its word
 
 	unconfirmed bool     // Start sent the prompt itself and took it as arrived without seeing it taken
 	blind       bool     // the pane cannot be read
@@ -1477,10 +1466,6 @@ func (r *versionedNudgeRunner) HarnessVersion(_ context.Context, kind string) st
 
 func (r *versionedNudgeRunner) Tail(context.Context, map[string]any, int) (string, error) {
 	return "Updating itself", nil
-}
-
-func (n *nudgeRunner) InputOccupied(context.Context, map[string]any) (bool, error) {
-	return n.occupied, nil
 }
 
 func (n *nudgeRunner) InputDialog(context.Context, map[string]any) (string, string, error) {

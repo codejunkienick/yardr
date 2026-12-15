@@ -407,7 +407,7 @@ func (h *Herdr) Nudge(ctx context.Context, handle map[string]any, text string) e
 	}
 	pane := h.livePane(ctx, handle)
 	target := name
-	if pane != "" && dispatch.FenceBindsPane(ctx) {
+	if pane != "" && dispatch.HasSendFence(ctx) {
 		// Bind gated or fenced submission to the approved live pane so a named
 		// agent that moved to another pane cannot receive a nudge checked
 		// against pane; default unfenced nudges submit by agent name.
@@ -491,7 +491,7 @@ func (h *Herdr) recordPane(name, pane, live string) {
 func (h *Herdr) livePane(ctx context.Context, handle map[string]any) string {
 	pane, _ := handle["pane"].(string)
 	name, _ := handle["agent"].(string)
-	if pane == "" || name == "" || dispatch.FenceBindsPane(ctx) {
+	if pane == "" || name == "" || dispatch.HasSendFence(ctx) {
 		return pane
 	}
 	h.paneMu.Lock()

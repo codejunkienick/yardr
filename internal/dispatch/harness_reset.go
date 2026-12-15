@@ -231,8 +231,8 @@ func (d *Dispatcher) harnessReset(ctx context.Context, r Runner, s *store.Sessio
 		d.harnessError(ctx, r, s, g, tail)
 		return
 	}
-	if d.typingHeld(ctx, r, s.Handle) {
-		return // a stalled send, or a person's text: try again next pass
+	if s.Handle[store.NudgeStalled] != nil {
+		return // a stalled send holds the session: try again next pass
 	}
 	stalled, err := typeText(ctx, r.(Nudger), s.Handle, prompt)
 	if err != nil {

@@ -169,15 +169,6 @@ func (d *Dispatcher) inputHeld(ctx context.Context, r Runner, key string, handle
 	return false, hold{}
 }
 
-// textHeld is inputHeld that also holds for text in the input, which the
-// default pre_nudge_gate leaves to a person (see inputBlocked).
-func (d *Dispatcher) textHeld(ctx context.Context, r Runner, key string, handle map[string]any) (bool, hold) {
-	if held, why := d.inputHeld(ctx, r, key, handle); held {
-		return true, why
-	}
-	return d.inputBlocked(ctx, r, handle), hold{}
-}
-
 // dialogAt reports whether handle is at a harness dialog (DialogReader) or a
 // startup menu (StartupDialogPeeker), telling once per appearance.
 func (d *Dispatcher) dialogAt(ctx context.Context, r Runner, key string, handle map[string]any) (at bool, why hold) {
@@ -628,9 +619,9 @@ func (d *Dispatcher) pendingPrompt(ctx context.Context, r Runner, key string, ha
 		pass.arrived, pass.handle = true, withoutPending(handle)
 		return pass
 	}
-	// The prompt waits while the pane is at a dialog or login screen or
-	// has text in its input under the default pre_nudge_gate (see textHeld).
-	if held, why := d.textHeld(ctx, r, key, handle); held {
+	// The prompt waits while the pane is at a dialog or login screen (see
+	// inputHeld). Text in the input does not hold it: yardr guards none.
+	if held, why := d.inputHeld(ctx, r, key, handle); held {
 		pass.lost = 0 // said once it is sent again
 		pass.held = why
 		// At the login screen, told or not: inputHeld looks for it

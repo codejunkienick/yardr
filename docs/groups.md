@@ -1262,8 +1262,8 @@ last one was. Both numbers are fixed; no key sets them.
 A session that had done something when it hit `at_capacity` stopped
 mid-work, where its first prompt is the wrong thing to say: it is raised
 at once, with no `tries`. So are `not_logged_in` and `other`, which asking
-again does not mend. Text in the input holds the prompt back only under the
-default `pre_nudge_gate` input check ([crew.md](crew.md#text-in-the-input)).
+again does not mend. Text in the input does not hold the prompt back
+([crew.md](crew.md#text-in-the-input)).
 `rate_limited` is raised at once too, and an agent whose window
 resets within six hours is prompted then
 ([below](#a-window-that-resets-within-six-hours-is-waited-for)). The 3

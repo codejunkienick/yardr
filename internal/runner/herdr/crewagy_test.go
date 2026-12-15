@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"yardr.dev/yardr/internal/config"
 	"yardr.dev/yardr/internal/dispatch"
 	"yardr.dev/yardr/internal/store"
 	"yardr.dev/yardr/internal/storetest"
@@ -54,7 +53,7 @@ esac`)
 	if _, err := st.PutCrew(ctx, def, "me"); err != nil {
 		t.Fatal(err)
 	}
-	d := &dispatch.Dispatcher{Store: st, Runners: map[string]dispatch.Runner{"herdr": h}, PromptSettle: -1, PromptWait: -1, PreNudgeGate: config.PreNudgeGateOff}
+	d := &dispatch.Dispatcher{Store: st, Runners: map[string]dispatch.Runner{"herdr": h}, PromptSettle: -1, PromptWait: -1}
 	pass := func() *store.CrewMember {
 		t.Helper()
 		if err := d.Reconcile(ctx); err != nil {
@@ -252,7 +251,7 @@ esac`)
 			if _, err := st.PutCrew(ctx, def, "me"); err != nil {
 				t.Fatal(err)
 			}
-			d := &dispatch.Dispatcher{Store: st, Runners: map[string]dispatch.Runner{"herdr": h}, PromptSettle: -1, PromptWait: -1, PreNudgeGate: config.PreNudgeGateOff}
+			d := &dispatch.Dispatcher{Store: st, Runners: map[string]dispatch.Runner{"herdr": h}, PromptSettle: -1, PromptWait: -1}
 			pass := func() *store.CrewMember {
 				t.Helper()
 				if err := d.Reconcile(ctx); err != nil {

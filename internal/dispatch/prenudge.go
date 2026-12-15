@@ -24,8 +24,7 @@ const defaultPreNudgeGateTimeout = 5 * time.Second
 type gateMode int
 
 const (
-	gateInput   gateMode = iota // unset: the input check
-	gateOff                     // "off": no input check
+	gateNone    gateMode = iota // unset: yardr guards no person's unfinished text
 	gateCommand                 // an absolute path: that command
 	gateUnread                  // the setting could not be read
 )
@@ -42,46 +41,10 @@ func (d *Dispatcher) preNudgeGate(ctx context.Context) (gateMode, string) {
 		}
 		v = strings.TrimSpace(settings[store.PreNudgeGateSetting])
 	}
-	switch v {
-	case "":
-		return gateInput, ""
-	case config.PreNudgeGateOff:
-		return gateOff, ""
+	if v == "" {
+		return gateNone, ""
 	}
 	return gateCommand, v
-}
-
-// InputChecker is implemented by runners that can tell whether an agent's
-// input holds text (herdr); an error says the pane could not be read.
-type InputChecker interface {
-	InputOccupied(ctx context.Context, handle map[string]any) (bool, error)
-}
-
-// inputBlocked reports whether the default input check (pre_nudge_gate
-// unset) holds an automatic send: see inputOccupied.
-func (d *Dispatcher) inputBlocked(ctx context.Context, r Runner, handle map[string]any) bool {
-	mode, _ := d.preNudgeGate(ctx)
-	return mode == gateInput && inputOccupied(ctx, r, handle)
-}
-
-// typingHeld reports whether yardr types nothing into the session of handle on
-// this pass: a stalled send holds it (store.NudgeStalled), or the default
-// input check holds an automatic send (inputBlocked).
-func (d *Dispatcher) typingHeld(ctx context.Context, r Runner, handle map[string]any) bool {
-	return handle[store.NudgeStalled] != nil || d.inputBlocked(ctx, r, handle)
-}
-
-// inputOccupied reports whether the input holds text or cannot be read.
-// A runner that cannot look has nothing to hold it.
-func inputOccupied(ctx context.Context, r Runner, handle map[string]any) bool {
-	ic, ok := r.(InputChecker)
-	if !ok {
-		return false
-	}
-	done := askTimer(ctx, askPane)
-	occupied, err := ic.InputOccupied(ctx, handle)
-	done()
-	return occupied || err != nil
 }
 
 type crewNudgeKind int
@@ -121,23 +84,11 @@ func (d *Dispatcher) crewGatedNudge(ctx context.Context, runner Runner, s *membe
 	}
 	sendCtx := ctx
 	if fenced {
-		check := func(fctx context.Context) error {
-			if mode == gateInput {
-				if inputOccupied(fctx, runner, s.st.Handle) {
-					return fmt.Errorf("the crew session's input holds text before nudge")
-				}
-				return nil
-			}
-			return d.revalidateCrewNudge(fctx, runner, s, kind, obs)
-		}
+		check := func(fctx context.Context) error { return d.revalidateCrewNudge(fctx, runner, s, kind, obs) }
 		if err := check(ctx); err != nil {
 			return false, true, nil
 		}
-		if mode == gateInput {
-			sendCtx = WithSendFenceByName(ctx, check)
-		} else {
-			sendCtx = WithSendFence(ctx, check)
-		}
+		sendCtx = WithSendFence(ctx, check)
 	}
 	typed, err = d.typeCrewNudge(sendCtx, runner, s, n, text)
 	if errors.Is(err, ErrSendFenced) {
@@ -146,18 +97,14 @@ func (d *Dispatcher) crewGatedNudge(ctx context.Context, runner Runner, s *membe
 	return typed, false, err
 }
 
-// checkPreNudgeGate decides on a nudge by mode: input check, none (off), the
-// command at cmdPath, or an unreadable setting, which allows. fenced: the
-// send is rechecked inside WithSendFence (every mode but off).
+// checkPreNudgeGate decides on a nudge by mode: none (unset), the command at
+// cmdPath, or an unreadable setting, which allows. fenced: the send is
+// rechecked inside WithSendFence (every mode but none).
 func (d *Dispatcher) checkPreNudgeGate(ctx context.Context, runner Runner, s *memberSession, page *store.InboxPage, mode gateMode, cmdPath string) (held, fenced bool, obs *observedInbox) {
 	key := s.key()
-	switch mode {
-	case gateOff:
+	if mode == gateNone {
 		delete(d.gateHeld, key)
 		return false, false, nil
-	case gateInput:
-		delete(d.gateHeld, key)
-		return inputOccupied(ctx, runner, s.st.Handle), true, nil
 	}
 	unread, lastSeq := 0, uint64(0)
 	if page != nil {

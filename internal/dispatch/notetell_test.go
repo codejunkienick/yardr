@@ -18,19 +18,15 @@ import (
 // noteRunner fakes herdr for bead sessions: agents with a status, and the
 // nudges they were typed. screenUp and screenKnown fake the pane: whether
 // it shows the prompt of its harness, for the two deliveries of a telling.
-// input fakes what its input holds, once set: a harness's own hint reads
-// as text there, as a person's words do.
 type noteRunner struct {
 	*fakeRunner
-	mu         sync.Mutex
-	status     map[string]string // session -> idle|working|"" (gone)
-	nudges     []string
-	directs    []string
-	up, known  bool
-	input      string
-	inputKnown bool
-	nudgeErr   error
-	directErr  error
+	mu        sync.Mutex
+	status    map[string]string // session -> idle|working|"" (gone)
+	nudges    []string
+	directs   []string
+	up, known bool
+	nudgeErr  error
+	directErr error
 
 	stalls       bool   // Nudge types the text and herdr's wait saw nothing start
 	typed        bool   // the nudge is still the whole input
@@ -83,12 +79,6 @@ func (f *noteRunner) NudgeDirect(_ context.Context, h map[string]any, text strin
 	return f.directErr
 }
 
-func (f *noteRunner) InputOccupied(context.Context, map[string]any) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.inputKnown && strings.TrimSpace(f.input) != "", nil
-}
-
 func (f *noteRunner) HarnessScreen(_ context.Context, _ map[string]any) (bool, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -117,12 +107,6 @@ func (f *noteRunner) screen(up, known bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.up, f.known = up, known
-}
-
-func (f *noteRunner) setInput(text string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.input, f.inputKnown = text, true
 }
 
 func noteSetup(t *testing.T) (store.API, *noteRunner, *dispatch.Dispatcher) {
@@ -409,12 +393,9 @@ func TestNoteToldTypedOrThroughHerdr(t *testing.T) {
 }
 
 // Found live (yardr-1h6r): two Muse sessions idle at their prompt were
-// told nothing of a note on their bead, and no note_untold said why. Muse
-// draws its own hint where its input is ("Type @ to search and insert
-// workspace file paths"), which reads as text someone left, so a typed
-// telling waits behind it for as long as it sits there. A pane whose
-// screen yardr cannot read (no muse.yaml: its marks are unknown) is told
-// through herdr instead, which submits the telling itself.
+// told nothing of a note on their bead, and no note_untold said why. A pane
+// whose screen yardr cannot read (no muse.yaml: its marks are unknown) is
+// told through herdr, which submits the telling itself.
 func TestNoteToldThroughHerdrWhenTheScreenCannotBeRead(t *testing.T) {
 	t.Parallel()
 	s, f, d := noteSetup(t)
@@ -426,7 +407,6 @@ func TestNoteToldThroughHerdrWhenTheScreenCannotBeRead(t *testing.T) {
 	// Muse-shaped: kind muse, its first prompt taken, herdr status idle.
 	must(t, s.SetHandle(ctx, sess, map[string]any{"session": sess, "kind": "muse"}))
 	f.screen(false, false)
-	f.setInput("Type @ to search and insert workspace file paths")
 
 	n, err := s.AddNotedAs(ctx, b.ID, "narrower: only the shed", "yardmaster", "")
 	must(t, err)

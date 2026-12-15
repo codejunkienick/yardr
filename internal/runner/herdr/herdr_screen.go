@@ -627,15 +627,6 @@ func inputIs(text, prompt, kind string) bool {
 	return found && clean && want != "" && got == want
 }
 
-// inputOccupied reports whether the input of a pane holds anything past its
-// mark: text, or a line below it that is not the harness's chrome. A pane
-// with no input drawn holds nothing. It reads no colour, so a placeholder
-// the harness draws in the input counts as text.
-func inputOccupied(text, kind string) bool {
-	got, found, clean := inputBody(text, kind)
-	return found && (!clean || got != "")
-}
-
 // inputBody is the text of the input of a pane with its white space
 // removed, found false for a pane whose input is not told. clean is false
 // when a line the harness's chrome does not explain follows the input's

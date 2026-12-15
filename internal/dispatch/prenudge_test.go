@@ -164,129 +164,6 @@ func gateMail(t *testing.T, s store.API) {
 	must(t, s.Mail(context.Background(), "yardmaster", "deploy freeze", "chris"))
 }
 
-func setDraft(f *crewRunner, v bool) {
-	f.mu.Lock()
-	f.draft = v
-	f.mu.Unlock()
-}
-
-// Unset pre_nudge_gate looks at the input before an automatic send: text in
-// it holds a crew nudge and a pending first prompt, and both go once it is
-// empty. A pane that cannot be read holds too.
-func TestDefaultInputCheckHoldsAutomaticSends(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-
-	t.Run("crew nudge", func(t *testing.T) {
-		t.Parallel()
-		s, f, d := crewSetup(t, store.CrewMember{})
-		must(t, d.Reconcile(ctx))
-		setDraft(f, true)
-		gateMail(t, s)
-		must(t, d.Reconcile(ctx))
-		must(t, d.Reconcile(ctx))
-		if len(f.nudges) != 0 {
-			t.Fatalf("nudged over a draft: %q", f.nudges)
-		}
-		setDraft(f, false)
-		must(t, d.Reconcile(ctx))
-		if len(f.nudges) != 1 {
-			t.Fatalf("nudges = %q, want one once the input is empty", f.nudges)
-		}
-	})
-
-	t.Run("unreadable input", func(t *testing.T) {
-		t.Parallel()
-		s, f, d := crewSetup(t, store.CrewMember{})
-		must(t, d.Reconcile(ctx))
-		f.draftErr = errors.New("pane cannot be read")
-		gateMail(t, s)
-		must(t, d.Reconcile(ctx))
-		if len(f.nudges) != 0 {
-			t.Fatalf("nudged into a pane that cannot be read: %q", f.nudges)
-		}
-	})
-
-	t.Run("pending first prompt", func(t *testing.T) {
-		t.Parallel()
-		s, f, d := crewSetup(t, store.CrewMember{})
-		f.blocked = true // the start leaves its prompt pending
-		must(t, d.Reconcile(ctx))
-		f.set(agentOf(t, s), "idle")
-		setDraft(f, true)
-		must(t, d.Reconcile(ctx))
-		must(t, d.Reconcile(ctx))
-		if r, _ := s.GetCrew(ctx, "yardmaster"); len(f.nudges) != 0 || r.Handle[store.PendingPrompt] == nil {
-			t.Fatalf("pending prompt typed over a draft: nudges %q, handle %v", f.nudges, r.Handle)
-		}
-		setDraft(f, false)
-		must(t, d.Reconcile(ctx))
-		if len(f.nudges) != 1 {
-			t.Fatalf("nudges = %q, want the prompt once the input is empty", f.nudges)
-		}
-	})
-}
-
-// "off" sends without reading the input; a command replaces the default
-// check, so a draft does not hold a send the command allows.
-func TestPreNudgeGateOffAndCommandReplaceTheInputCheck(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for name, gate := range map[string]string{
-		"off":     config.PreNudgeGateOff,
-		"command": writeGateScript(t, `printf '{"action":"allow"}'`),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s, f, d := crewSetup(t, store.CrewMember{})
-			d.PreNudgeGate = gate
-			must(t, d.Reconcile(ctx))
-			setDraft(f, true)
-			gateMail(t, s)
-			must(t, d.Reconcile(ctx))
-			if len(f.nudges) != 1 || f.draftLooks != 0 {
-				t.Fatalf("nudges %q, input read %d times; want one nudge and no read", f.nudges, f.draftLooks)
-			}
-		})
-	}
-	t.Run("off from the setting keeps the pending prompt moving", func(t *testing.T) {
-		t.Parallel()
-		s, f, d := crewSetup(t, store.CrewMember{})
-		must(t, s.SetSetting(ctx, store.PreNudgeGateSetting, config.PreNudgeGateOff, "me"))
-		f.blocked = true
-		must(t, d.Reconcile(ctx))
-		f.set(agentOf(t, s), "idle")
-		setDraft(f, true)
-		must(t, d.Reconcile(ctx))
-		must(t, d.Reconcile(ctx))
-		if len(f.nudges) != 1 || f.draftLooks != 0 {
-			t.Fatalf("nudges %q, input read %d times", f.nudges, f.draftLooks)
-		}
-	})
-}
-
-// A person who starts typing after the input was read is caught by the
-// recheck inside the send fence, right before the text goes.
-func TestDefaultInputCheckRechecksInsideTheSendFence(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s, f, d := crewSetup(t, store.CrewMember{})
-	fr := &fencedCrewRunner{crewRunner: f}
-	d.Runners["fake"] = fr
-	must(t, d.Reconcile(ctx))
-	gateMail(t, s)
-	var fenced bool
-	fr.onNudge = func(ctx context.Context) error {
-		fenced = dispatch.HasSendFence(ctx)
-		setDraft(f, true)
-		return nil
-	}
-	must(t, d.Reconcile(ctx))
-	if !fenced || len(f.nudges) != 0 {
-		t.Fatalf("fenced %v, nudges %q; want the send fenced and nothing typed over the new draft", fenced, f.nudges)
-	}
-}
-
 // failingSettings is a store whose settings cannot be read.
 type failingSettings struct{ store.API }
 
@@ -317,70 +194,13 @@ func TestPreNudgeGateSettingsErrorStillFencesTheSend(t *testing.T) {
 				mutate(t, s)
 				return nil
 			}
-			f.draft = true // not read: the setting is unknown, so the check fails open
 			must(t, d.Reconcile(ctx))
 			want := 1
 			if name != "nothing changed" {
 				want = 0
 			}
-			if !fenced || len(f.nudges) != want || f.draftLooks != 0 {
-				t.Fatalf("fenced %v, nudges %q, input read %d times; want a fenced send, %d nudges", fenced, f.nudges, f.draftLooks, want)
-			}
-		})
-	}
-}
-
-// A bead session's pending first prompt waits behind text in the input under
-// the default check, and goes at once under off: the worker that judges the
-// session carries the setting.
-func TestBeadSessionPendingPromptFollowsPreNudgeGate(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for name, gate := range map[string]string{"default": "", "off": config.PreNudgeGateOff} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s, r, d, b := nudgeSetup(t)
-			d.PreNudgeGate = gate
-			r.status, r.occupied = "idle", true
-			for range 3 {
-				must(t, d.Reconcile(ctx))
-			}
-			if held := gate == ""; held != (len(r.nudges) == 0) {
-				t.Fatalf("gate %q: nudges %q over a draft", gate, r.nudges)
-			}
-			if gate == "" {
-				r.occupied = false
-				must(t, d.Reconcile(ctx))
-				must(t, d.Reconcile(ctx))
-				if h := handleOf(t, s, b.ID); len(r.nudges) != 1 || h[store.PendingPrompt] != nil {
-					t.Fatalf("after the input emptied: nudges %q, handle %v", r.nudges, h)
-				}
-			}
-		})
-	}
-}
-
-// A note's telling to a bead session whose pane shows its prompt is typed
-// after text in the input only under off.
-func TestNoteTellingFollowsPreNudgeGate(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for name, gate := range map[string]string{"default": "", "off": config.PreNudgeGateOff} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s, f, d := noteSetup(t)
-			d.PreNudgeGate = gate
-			b, err := s.CreateBead(ctx, store.NewBead{Title: "x", Stage: "new"}, "me")
-			must(t, err)
-			must(t, d.Reconcile(ctx))
-			f.screen(true, true)
-			f.setInput("half a thought")
-			_, err = s.AddNotedAs(ctx, b.ID, "narrower", "yardmaster", "")
-			must(t, err)
-			must(t, d.Reconcile(ctx))
-			must(t, d.Reconcile(ctx))
-			if held := gate == ""; held != (len(f.told()) == 0) {
-				t.Fatalf("gate %q: told %q over a draft", gate, f.told())
+			if !fenced || len(f.nudges) != want {
+				t.Fatalf("fenced %v, nudges %q; want a fenced send, %d nudges", fenced, f.nudges, want)
 			}
 		})
 	}

@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// PreNudgeGateOff is the pre_nudge_gate value that opts out of the default
-// input check: unset reads the pane's input before an automatic send, "off"
-// does not, and an absolute path runs that command instead.
-const PreNudgeGateOff = "off"
-
 // PreNudgeGateMaxOutput bounds stdout read from a pre_nudge_gate command.
 const PreNudgeGateMaxOutput = 64 * 1024
 

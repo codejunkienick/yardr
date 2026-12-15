@@ -492,7 +492,7 @@ its first reply; Antigravity reads only its pinned conversation), or no
 unique file matching its worktree, waits for a later pass.
 At `--context-handoff` percent (60 unless set, 0
 for never), and only while the session is idle, it
-nudges once (a draft in the input is for the `pre_nudge_gate` check to hold): "Your
+nudges once (a draft in the input is for a `pre_nudge_gate` command to hold): "Your
 context is N% of the window. Write your handoff when this conversation allows …". The nudge is asked once per
 session and never forced: no grace, no restart. A working session records
 its use and is not asked. `yardr crew show` prints
@@ -554,28 +554,22 @@ until a pass finds the hold gone. The inbox events are already marked told.
 
 ## Text in the input
 
-A nudge shares the crew member's input with anyone typing in its pane.
-The `pre_nudge_gate` setting says how an automatic send looks at it. The gate
-also covers context and rotation handoffs. The grace for rotation starts when
-its handoff request is typed. A context request lets the session hand off
-when its conversation allows.
+A nudge shares the crew member's input with anyone typing in its pane. With
+`pre_nudge_gate` unset, core guards no person's unfinished text. A yard where
+people type in a crew member's pane sets the setting to a command that guards
+it. The gate also covers context and rotation handoffs. The grace for rotation
+starts when its handoff request is typed. A context request lets the session
+hand off when its conversation allows.
 
-- Unset (the default): one harness-neutral input check. Before an automatic
-  send is typed (a crew nudge, a pending first prompt of a crew member or a
-  bead's session, a note's nudge to a bead's session, a capacity retry or a
-  prompt at a usage limit's reset), the pane's input is read; if
-  it holds anything past the prompt mark, the send is held and tried again on
-  a later pass, and a pane that cannot be read holds too. A crew nudge reads
-  the pane anew inside the send fence, right before typing. The check
-  reads no colour and keeps no timers, so a harness that draws a placeholder
-  in its empty input (agy, Kiro, Muse) reads as holding text: set `off` or a
-  gate command for those.
-- `off`: no input check, for yards nobody types into (Telegram- or
-  mail-driven). Login screens, startup dialogs and blocking dialogs still
-  hold the send.
+- Unset (the default): nothing reads the input. An automatic send (a crew
+  nudge, a pending first prompt of a crew member or a bead's session, a
+  note's nudge to a bead's session, a capacity retry or a prompt at a usage
+  limit's reset) is typed whatever it holds, a placeholder the harness draws
+  in its empty input (agy, Kiro, Muse) included. Login screens, startup
+  dialogs and blocking dialogs still hold the send.
 - An executable path: the daemon runs the command synchronously before
-  a crew nudge instead of the input check (the other automatic sends above
-  then type with no input check, as under `off`), with session JSON on stdin
+  a crew nudge (the other automatic sends above type with no check of the
+  input), with session JSON on stdin
   (`crew`, `user`, `pane`, `kind`, `unread`, `last_seq`, `yard_home`) and
   expects `{"action":"allow"}` or `{"action":"hold","reason":"..."}` on
   stdout (5s timeout; fails open to `allow` on error, timeout, or invalid
@@ -599,7 +593,7 @@ when its conversation allows.
   ([groups.md](groups.md#kimi)), Claude Code's offer to set auto mode up
   ([groups.md](groups.md#claude-code)), Codex's offer to switch models at
   its rate limit ([groups.md](groups.md#codex)), and active startup dialogs
-  are checked independently of any draft parsing. `nudge_held` then has
+  are told of the same way. `nudge_held` then has
   `reason: dialog`, `dialog` (the word for it), `text` (the dialog's first
   line) and the pane. It is raised once for a dialog, however many nudges
   come to it while it is open, and also when the nudge yardr just typed is

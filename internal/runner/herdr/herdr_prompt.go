@@ -374,25 +374,6 @@ func (h *Herdr) PromptTyped(ctx context.Context, handle map[string]any, prompt s
 	return exact, err
 }
 
-// InputOccupied reports whether the input of the session's agent holds text
-// (see inputOccupied). An error says the pane could not be read.
-func (h *Herdr) InputOccupied(ctx context.Context, handle map[string]any) (bool, error) {
-	pane := h.livePane(ctx, handle)
-	if pane == "" {
-		return false, fmt.Errorf("handle has no pane")
-	}
-	// A person may have typed since the pass took its snapshot: read anew.
-	if c := dispatch.PaneCacheFrom(ctx); c != nil {
-		c.Drop(pane)
-	}
-	text, err := h.readPane(ctx, pane, promptScan)
-	if err != nil {
-		return false, err
-	}
-	kind, _ := handle[harnessKind].(string)
-	return inputOccupied(text, kind), nil
-}
-
 // SubmitPrompt presses Enter in the session's pane: what a prompt that is
 // typed in the agent's input still needs. The text is not sent again, which
 // would put it in the input twice.

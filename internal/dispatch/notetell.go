@@ -145,7 +145,7 @@ func (d *Dispatcher) nudgeSession(ctx context.Context, r Runner, s *store.Sessio
 	if !d.paneHasPrompt(ctx, r, s.Handle) {
 		return d.nudgeDirect(ctx, r, s, text)
 	}
-	if held, why := d.textHeld(ctx, r, key, s.Handle); held {
+	if held, why := d.inputHeld(ctx, r, key, s.Handle); held {
 		if why.tells() {
 			d.nudgeHeld(ctx, s.Bead, who, s.Handle, "a nudge", why)
 		}

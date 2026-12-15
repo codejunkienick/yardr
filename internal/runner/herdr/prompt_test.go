@@ -1603,31 +1603,3 @@ func TestInputIsExactlyThePrompt(t *testing.T) {
 		}
 	}
 }
-
-// The default input check (pre_nudge_gate unset) holds an automatic send
-// while the input holds anything past its mark, whoever typed it and
-// whatever it says: the harness's own lines under the input are not text.
-func TestInputOccupied(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name, kind, text string
-		want             bool
-	}{
-		{"Claude, empty", "claude", "⏺ Done.\n────\n❯ \n────\n  ? for shortcuts\n", false},
-		{"Claude, text", "claude", "────\n❯ half a thought\n────\n  ? for shortcuts\n", true},
-		{"Claude, wrapped text", "claude", "────\n❯ half a\n  thought\n────\n  ? for shortcuts\n", true},
-		{"Claude, a message echoed above an empty input", "claude", "❯ earlier message\n⏺ Done.\n────\n❯ \n────\n", false},
-		{"Codex, empty over its footer", "codex", "• Done.\n\n› \n\n  gpt-5 · 90% left\n", false},
-		{"Codex, text over its footer", "codex", "• Done.\n\n› draft\n\n  gpt-5 · 90% left\n", true},
-		{"Codex, a paragraph the footer does not explain", "codex", "• Done.\n\n› \n\n  drop the table\n", true},
-		{"Grok, empty", "grok", grokPlain(" │ ❯  │"), false},
-		{"Grok, text", "grok", grokPlain(" │ ❯ draft │"), true},
-		{"no input drawn", "claude", "Starting up...\n", false},
-		{"unknown kind, text", "", "$ \n❯ draft\n", true},
-		{"unknown kind, empty", "", "$ \n❯ \n", false},
-	} {
-		if got := inputOccupied(c.text, c.kind); got != c.want {
-			t.Errorf("%s: inputOccupied = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
