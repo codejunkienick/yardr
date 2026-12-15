@@ -319,9 +319,9 @@ func (g SourceGrant) kindsIn(d *source.Declaration) map[string]string {
 // as anyone may narrow what a crew member is allowed. It returns what the
 // grantee is left with, Calls empty when that is nothing.
 func (s *Store) RevokeSource(ctx context.Context, src, what string, to Grantee, as, _ string) (*SourceGrant, error) {
-	g := &SourceGrant{}
+	var out *SourceGrant
 	err := s.write(func(w *wtx) error {
-		*g = SourceGrant{}
+		g := new(SourceGrant)
 		ok, err := get(w.Tx, bSourceGrants, grantKey(src, to, as), g)
 		if err != nil {
 			return err
@@ -331,20 +331,16 @@ func (s *Store) RevokeSource(ctx context.Context, src, what string, to Grantee, 
 		}
 		g.Calls = slices.DeleteFunc(g.Calls, func(c string) bool { return c == what })
 		delete(g.Given, what)
+		out = g
 		if len(g.Calls) == 0 {
-			err = w.Bucket(bSourceGrants).Delete([]byte(grantKey(src, to, as)))
-		} else {
-			err = put(w.Tx, bSourceGrants, grantKey(src, to, as), g)
+			return w.Bucket(bSourceGrants).Delete([]byte(grantKey(src, to, as)))
 		}
-		if err != nil {
-			return err
-		}
-		return nil
+		return put(w.Tx, bSourceGrants, grantKey(src, to, as), g)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return g, nil
+	return out, nil
 }
 
 // askerOf is who asked the ask seq of the bead id (a handle or a UUID): the

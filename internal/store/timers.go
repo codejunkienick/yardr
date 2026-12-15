@@ -186,7 +186,7 @@ func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer
 	if nt.UnlessStage != "" && nt.UnlessBead == "" {
 		return nil, errors.New("timer: --unless stage=<stage> needs its bead: bead=<id>,stage=<stage>")
 	}
-	t := &Timer{Reason: reason}
+	var unless *TimerUnless
 	if nt.UnlessBead != "" && id == "" {
 		// Outside the write: a stage's place in the flow may need the
 		// depot's repository read.
@@ -200,15 +200,15 @@ func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer
 		if st.met {
 			return nil, fmt.Errorf("timer: --unless: %s: there is nothing left to wait for", st.stands)
 		}
-		t.Unless = &TimerUnless{Bead: st.bead, Stage: nt.UnlessStage}
+		unless = &TimerUnless{Bead: st.bead, Stage: nt.UnlessStage}
 	}
+	var out *Timer
 	err := s.write(func(w *wtx) error {
-		resolved, err := paneAuthor(w.Tx, callerOf(ctx), actor)
+		actor, err := paneAuthor(w.Tx, callerOf(ctx), actor)
 		if err != nil {
 			return err
 		}
-		actor = resolved
-		old := new(Timer)
+		t, old := &Timer{Reason: reason, Unless: unless, To: nt.To}, new(Timer)
 		if id != "" {
 			if ok, err := get(w.Tx, bTimers, id, old); err != nil {
 				return err
@@ -217,9 +217,9 @@ func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer
 			} else if old.By != actor {
 				return fmt.Errorf("timer %s: %s set it, and only they change it", id, old.By)
 			}
-			nt.To, t.Unless, t.Fired, t.Reason = old.To, old.Unless, old.Fired, or(t.Reason, old.Reason)
+			t.To, t.Unless, t.Fired, t.Reason = old.To, old.Unless, old.Fired, or(reason, old.Reason)
 		}
-		t.By, t.To = actor, or(nt.To, actor)
+		t.By, t.To = actor, or(t.To, actor)
 		byCrew := w.Bucket(bCrew).Get([]byte(actor)) != nil
 		byUser := w.Bucket(bUsers).Get([]byte(actor)) != nil
 		if !byCrew && !byUser {
@@ -300,6 +300,7 @@ func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer
 		if err := put(w.Tx, bTimers, t.ID, t); err != nil {
 			return err
 		}
+		out = t
 		data := map[string]any{"timer": t.ID, "to": t.To, "due": t.Due, "reason": t.Reason}
 		if t.Every != "" {
 			data["every"], data["ends"] = t.Every, *t.Ends
@@ -312,7 +313,7 @@ func (s *Store) AddTimer(ctx context.Context, nt NewTimer, actor string) (*Timer
 	if err != nil {
 		return nil, err
 	}
-	return t, nil
+	return out, nil
 }
 
 // timerTime is how a firing and a refusal spell a moment, in the time zone
@@ -342,21 +343,22 @@ func (s *Store) Timers(ctx context.Context, name string) ([]Timer, error) {
 // one told, or the operator by --actor alone, and timer_removed names the
 // pane's actor, not the one typed.
 func (s *Store) RemoveTimer(ctx context.Context, id, actor string) (*Timer, error) {
-	var t *Timer
+	var out *Timer
 	err := s.write(func(w *wtx) (err error) {
-		var resolved string
-		if t, resolved, err = w.timerForRemoval(ctx, id, actor); err != nil {
+		t, resolved, err := w.timerForRemoval(ctx, id, actor)
+		if err != nil {
 			return err
 		}
 		if err := w.Bucket(bTimers).Delete([]byte(id)); err != nil {
 			return err
 		}
+		out = t
 		return w.event("", "timer_removed", resolved, map[string]any{"timer": id, "by": t.By, "to": t.To, "reason": t.Reason})
 	})
 	if err != nil {
 		return nil, err
 	}
-	return t, nil
+	return out, nil
 }
 
 // timerForRemoval is the permission and existence check RemoveTimer uses:

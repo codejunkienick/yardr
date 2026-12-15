@@ -332,15 +332,14 @@ func (s *Store) PreviewHead(ctx context.Context, app string) (string, error) {
 // This is the write the approval card (a later bead) makes; tests make
 // it directly as their fixture.
 func (s *Store) ApprovePreview(ctx context.Context, app, actor string) (*Preview, error) {
-	p := new(Preview)
+	var out *Preview
 	err := s.write(func(w *wtx) error {
-		resolved, err := paneAuthor(w.Tx, callerOf(ctx), actor)
+		actor, err := paneAuthor(w.Tx, callerOf(ctx), actor)
 		if err != nil {
 			return err
 		}
-		actor = resolved
-		ok, err := get(w.Tx, bPreviews, app, p)
-		if err != nil {
+		p := new(Preview)
+		if ok, err := get(w.Tx, bPreviews, app, p); err != nil {
 			return err
 		} else if !ok {
 			return fmt.Errorf("preview %s: %w", app, ErrNotFound)
@@ -359,13 +358,14 @@ func (s *Store) ApprovePreview(ctx context.Context, app, actor string) (*Preview
 		if err := put(w.Tx, bPreviews, app, p); err != nil {
 			return err
 		}
+		out = p
 		return w.event("", "preview_approved", actor, map[string]any{"app": app, "command": p.Command, "port": p.Port,
 			"commit": p.Commit, "dirty": p.Dirty})
 	})
 	if err != nil {
 		return nil, err
 	}
-	return p, nil
+	return out, nil
 }
 
 type previewExpectKey struct{}
@@ -403,15 +403,14 @@ func PreviewRevision(p Preview) string {
 // later identical proposal is a new card. Refusal is the operator's, by
 // the same rule as approval; nothing starts.
 func (s *Store) RefusePreview(ctx context.Context, app, actor string) (*Preview, error) {
-	p := new(Preview)
+	var out *Preview
 	err := s.write(func(w *wtx) error {
-		resolved, err := paneAuthor(w.Tx, callerOf(ctx), actor)
+		actor, err := paneAuthor(w.Tx, callerOf(ctx), actor)
 		if err != nil {
 			return err
 		}
-		actor = resolved
-		ok, err := get(w.Tx, bPreviews, app, p)
-		if err != nil {
+		p := new(Preview)
+		if ok, err := get(w.Tx, bPreviews, app, p); err != nil {
 			return err
 		} else if !ok {
 			return fmt.Errorf("preview %s: %w", app, ErrNotFound)
@@ -428,12 +427,13 @@ func (s *Store) RefusePreview(ctx context.Context, app, actor string) (*Preview,
 		if err := put(w.Tx, bPreviews, app, p); err != nil {
 			return err
 		}
+		out = p
 		return w.event("", "preview_refused", actor, map[string]any{"app": app, "command": p.Command, "port": p.Port})
 	})
 	if err != nil {
 		return nil, err
 	}
-	return p, nil
+	return out, nil
 }
 
 // PreviewUpdate is one change the supervisor records. ExpectedState
@@ -457,10 +457,10 @@ type PreviewUpdate struct {
 // UpdatePreview records upd on the preview app. It is the supervisor's
 // write; it refuses a row that is not there.
 func (s *Store) UpdatePreview(ctx context.Context, app string, upd PreviewUpdate) (*Preview, error) {
-	p := new(Preview)
+	var out *Preview
 	err := s.write(func(w *wtx) error {
-		ok, err := get(w.Tx, bPreviews, app, p)
-		if err != nil {
+		p := new(Preview)
+		if ok, err := get(w.Tx, bPreviews, app, p); err != nil {
 			return err
 		} else if !ok {
 			return fmt.Errorf("preview %s: %w", app, ErrNotFound)
@@ -501,12 +501,13 @@ func (s *Store) UpdatePreview(ctx context.Context, app string, upd PreviewUpdate
 		if upd.Host != nil {
 			p.Host = *upd.Host
 		}
+		out = p
 		return put(w.Tx, bPreviews, app, p)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return p, nil
+	return out, nil
 }
 
 // LogPreviewEvent records one supervisor event for a preview (a start,
@@ -527,15 +528,14 @@ func (s *Store) LogPreviewEvent(ctx context.Context, app, kind, detail string) e
 // supervisor does the killing, so a stop asked while no supervisor runs
 // still stands at its next start.
 func (s *Store) PreviewStop(ctx context.Context, app, actor string) (*Preview, error) {
-	p := new(Preview)
+	var out *Preview
 	err := s.write(func(w *wtx) error {
-		resolved, err := paneAuthor(w.Tx, callerOf(ctx), actor)
+		actor, err := paneAuthor(w.Tx, callerOf(ctx), actor)
 		if err != nil {
 			return err
 		}
-		actor = resolved
-		ok, err := get(w.Tx, bPreviews, app, p)
-		if err != nil {
+		p := new(Preview)
+		if ok, err := get(w.Tx, bPreviews, app, p); err != nil {
 			return err
 		} else if !ok {
 			return fmt.Errorf("preview %s: %w", app, ErrNotFound)
@@ -553,12 +553,13 @@ func (s *Store) PreviewStop(ctx context.Context, app, actor string) (*Preview, e
 		if err := put(w.Tx, bPreviews, app, p); err != nil {
 			return err
 		}
+		out = p
 		return w.event("", "preview_stop_asked", actor, map[string]any{"app": app})
 	})
 	if err != nil {
 		return nil, err
 	}
-	return p, nil
+	return out, nil
 }
 
 // RestartPreview asks for the preview app to stop and start its approved
@@ -577,17 +578,16 @@ func (s *Store) RestartPreview(ctx context.Context, app, actor string) (*Preview
 		return nil, err
 	}
 	_, commit, dirty := s.previewDepotState(ctx, row.Dir)
-	p := new(Preview)
+	var out *Preview
 	var tookBack bool
 	err = s.write(func(w *wtx) error {
 		tookBack = false // a batch may run this twice
-		resolved, err := paneAuthor(w.Tx, callerOf(ctx), actor)
+		actor, err := paneAuthor(w.Tx, callerOf(ctx), actor)
 		if err != nil {
 			return err
 		}
-		actor = resolved
-		ok, err := get(w.Tx, bPreviews, app, p)
-		if err != nil {
+		p := new(Preview)
+		if ok, err := get(w.Tx, bPreviews, app, p); err != nil {
 			return err
 		} else if !ok {
 			return fmt.Errorf("preview %s: %w", app, ErrNotFound)
@@ -606,6 +606,7 @@ func (s *Store) RestartPreview(ctx context.Context, app, actor string) (*Preview
 		if err := put(w.Tx, bPreviews, app, p); err != nil {
 			return err
 		}
+		out = p
 		return w.event("", "preview_restart_asked", actor, map[string]any{"app": app, "commit": p.Commit})
 	})
 	if err != nil {
@@ -614,7 +615,7 @@ func (s *Store) RestartPreview(ctx context.Context, app, actor string) (*Preview
 	if tookBack {
 		return nil, errPreviewTreeChanged(app)
 	}
-	return p, nil
+	return out, nil
 }
 
 // CheckPreviewTree is the supervisor's check before it starts the
@@ -690,15 +691,14 @@ func errPreviewTreeChanged(app string) error {
 // refused: stop it first, so forgetting never orphans a process the
 // registry no longer names.
 func (s *Store) ForgetPreview(ctx context.Context, app, actor string) (*Preview, error) {
-	p := new(Preview)
+	var out *Preview
 	err := s.write(func(w *wtx) error {
-		resolved, err := paneAuthor(w.Tx, callerOf(ctx), actor)
+		actor, err := paneAuthor(w.Tx, callerOf(ctx), actor)
 		if err != nil {
 			return err
 		}
-		actor = resolved
-		ok, err := get(w.Tx, bPreviews, app, p)
-		if err != nil {
+		p := new(Preview)
+		if ok, err := get(w.Tx, bPreviews, app, p); err != nil {
 			return err
 		} else if !ok {
 			return fmt.Errorf("preview %s: %w", app, ErrNotFound)
@@ -712,10 +712,11 @@ func (s *Store) ForgetPreview(ctx context.Context, app, actor string) (*Preview,
 		if err := w.Bucket(bPreviews).Delete([]byte(app)); err != nil {
 			return err
 		}
+		out = p
 		return w.event("", "preview_forgotten", actor, map[string]any{"app": app})
 	})
 	if err != nil {
 		return nil, err
 	}
-	return p, nil
+	return out, nil
 }

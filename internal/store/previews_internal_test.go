@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -553,5 +555,203 @@ func TestPreviewDecisionAfterTheTreeReturns(t *testing.T) {
 	}
 	if got, err := s.ApprovePreview(ExpectPreview(ctx, PreviewRevision(*back)), "demo", "ada"); err != nil || got.State != PreviewApproved {
 		t.Fatalf("the approval from a fresh read = %+v, %v", got, err)
+	}
+}
+
+// A bbolt batch rollback retries ApprovePreview with the same closure: the
+// retry must not carry Approval from the rolled-back attempt into
+// PreviewRevision and reject a valid ExpectPreview guard as a conflict.
+func TestApprovePreviewBatchRollbackRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := previewYard(t)
+	p, err := s.ProposePreview(ctx, NewPreview{App: "demo", Command: "serve .", Dir: "/tmp/app", Port: 8080}, "builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := PreviewRevision(*p)
+	attempts := 0
+	s.afterWriteAttempt = func() error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("forced batch rollback")
+		}
+		return nil
+	}
+	defer func() { s.afterWriteAttempt = nil }()
+	got, err := s.ApprovePreview(ExpectPreview(ctx, rev), "demo", "ada")
+	if err != nil {
+		t.Fatalf("ApprovePreview after batch rollback = %v (attempts=%d), want success", err, attempts)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+	if got.State != PreviewApproved || got.Approval == nil {
+		t.Fatalf("approved preview = %+v, want approved with Approval", got)
+	}
+}
+
+// Each preview write allocates its target struct inside s.write so a bbolt
+// batch rollback and retry never carries mutated fields from the rolled-back
+// attempt into the retry.
+func TestPreviewWritesBatchRollbackRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := previewYard(t)
+
+	retryOnce := func(t *testing.T, fn func() error) {
+		t.Helper()
+		attempts := 0
+		s.afterWriteAttempt = func() error {
+			attempts++
+			if attempts == 1 {
+				return errors.New("forced batch rollback")
+			}
+			return nil
+		}
+		defer func() { s.afterWriteAttempt = nil }()
+		if err := fn(); err != nil {
+			t.Fatalf("after batch rollback (attempts=%d): %v", attempts, err)
+		}
+		if attempts != 2 {
+			t.Fatalf("attempts = %d, want 2", attempts)
+		}
+	}
+
+	p, err := s.ProposePreview(ctx, NewPreview{App: "refuse-me", Command: "serve .", Dir: "/tmp/app", Port: 8080}, "builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := PreviewRevision(*p)
+	var refused *Preview
+	retryOnce(t, func() error {
+		var err error
+		refused, err = s.RefusePreview(ExpectPreview(ctx, rev), "refuse-me", "ada")
+		return err
+	})
+	if refused.State != PreviewRefused || refused.Approval != nil {
+		t.Fatalf("refused = %+v, want refused without approval", refused)
+	}
+
+	// UpdatePreview, PreviewStop, RestartPreview and ForgetPreview on a second preview.
+	if _, err := s.ProposePreview(ctx, NewPreview{App: "lifecycle", Command: "serve .", Dir: "/tmp/app", Port: 8081}, "builder"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ApprovePreview(ctx, "lifecycle", "ada"); err != nil {
+		t.Fatal(err)
+	}
+	var updated *Preview
+	retryOnce(t, func() error {
+		var err error
+		updated, err = s.UpdatePreview(ctx, "lifecycle", PreviewUpdate{
+			ExpectedState: PreviewApproved,
+			State:         PreviewRunning,
+			PID:           4242,
+		})
+		return err
+	})
+	if updated.State != PreviewRunning || updated.PID != 4242 {
+		t.Fatalf("updated = %+v, want running pid 4242", updated)
+	}
+
+	var stopped *Preview
+	retryOnce(t, func() error {
+		var err error
+		stopped, err = s.PreviewStop(ctx, "lifecycle", "ada")
+		return err
+	})
+	if stopped.State != PreviewStopped || stopped.StateDetail != "stopped" {
+		t.Fatalf("stopped = %+v, want stopped", stopped)
+	}
+
+	var restarted *Preview
+	retryOnce(t, func() error {
+		var err error
+		restarted, err = s.RestartPreview(ctx, "lifecycle", "ada")
+		return err
+	})
+	if restarted.State != PreviewStopped || restarted.StateDetail != PreviewRestartDetail {
+		t.Fatalf("restarted = %+v, want restart detail", restarted)
+	}
+
+	var forgotten *Preview
+	retryOnce(t, func() error {
+		var err error
+		forgotten, err = s.ForgetPreview(ctx, "lifecycle", "ada")
+		return err
+	})
+	if forgotten.App != "lifecycle" {
+		t.Fatalf("forgotten = %+v, want lifecycle", forgotten)
+	}
+}
+
+// Concurrent decisions on the same pending revision must have one winner,
+// even if the batch rolls back and retries.
+func TestPreviewConcurrentApproveRefuseBatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := previewYard(t)
+
+	for i := range 20 {
+		app := fmt.Sprintf("race-%d", i)
+		p, err := s.ProposePreview(ctx, NewPreview{App: app, Command: "serve .", Dir: "/tmp/app", Port: 8080 + i}, "builder")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rev := PreviewRevision(*p)
+
+		start := make(chan struct{})
+		var (
+			wg         sync.WaitGroup
+			approved   *Preview
+			approveErr error
+			refused    *Preview
+			refuseErr  error
+		)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			<-start
+			approved, approveErr = s.ApprovePreview(ExpectPreview(ctx, rev), app, "ada")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			refused, refuseErr = s.RefusePreview(ExpectPreview(ctx, rev), app, "ada")
+		}()
+		// When the writes share a batch, this failure forces a retry.
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = s.ApprovePreview(ctx, "missing-app", "ada")
+		}()
+		close(start)
+		wg.Wait()
+
+		stored, err := s.GetPreview(ctx, app)
+		if err != nil {
+			t.Fatalf("round %d GetPreview: %v", i, err)
+		}
+		switch {
+		case approveErr == nil && errors.Is(refuseErr, ErrConflict):
+			if approved.State != PreviewApproved || approved.Approval == nil {
+				t.Fatalf("round %d approved = %+v, want approved with approval", i, approved)
+			}
+			if stored.State != PreviewApproved || stored.Approval == nil {
+				t.Fatalf("round %d stored = %+v, want approved", i, stored)
+			}
+		case refuseErr == nil && errors.Is(approveErr, ErrConflict):
+			if refused.State != PreviewRefused || refused.Approval != nil {
+				t.Fatalf("round %d refused = %+v, want refused without Approval", i, refused)
+			}
+			if stored.State != PreviewRefused || stored.Approval != nil {
+				t.Fatalf("round %d stored = %+v, want refused", i, stored)
+			}
+		default:
+			t.Fatalf("round %d: approveErr=%v, refuseErr=%v; want one nil and one ErrConflict", i, approveErr, refuseErr)
+		}
+		if _, err := s.ForgetPreview(ctx, app, "ada"); err != nil {
+			t.Fatalf("round %d ForgetPreview: %v", i, err)
+		}
 	}
 }

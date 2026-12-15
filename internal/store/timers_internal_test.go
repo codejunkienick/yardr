@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -630,6 +632,72 @@ func TestSpan(t *testing.T) {
 	for _, bad := range []string{"", "0d", "-1h", "d", "soon", "300000d", "106752d"} {
 		if _, err := ParseSpan(bad); err == nil {
 			t.Errorf("ParseSpan(%q) accepted", bad)
+		}
+	}
+}
+
+// Changing a timer without a reason keeps the stored reason, even when the
+// write's first batch attempt rolls back after a concurrent change committed
+// a new reason: the retry re-reads the timer rather than carry the
+// rolled-back attempt's reason into the write and clobber the concurrent
+// change.
+func TestAddTimerChangeKeepsConcurrentReasonAcrossRollbackRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	y := newTimerYard(t)
+	tm := y.add("yardmaster", NewTimer{Reason: "original", Due: time.Now().Add(time.Hour)})
+
+	origMaxBatch := y.db.MaxBatchSize
+	y.db.MaxBatchSize = 1 // every batch runs solo, so the concurrent change commits between attempts
+	defer func() {
+		y.afterWriteAttempt = nil
+		y.db.MaxBatchSize = origMaxBatch
+	}()
+
+	for round := range 10 {
+		updated := fmt.Sprintf("updated-%d", round)
+		due := time.Now().Add(time.Hour + time.Duration(round+1)*time.Minute).UTC().Truncate(time.Microsecond)
+		var attempts atomic.Int32
+		changed := make(chan error, 1)
+		y.afterWriteAttempt = func() error {
+			if attempts.Add(1) != 1 {
+				return nil
+			}
+			go func() {
+				_, err := y.AddTimer(ctx, NewTimer{ID: tm.ID, Reason: updated}, "yardmaster")
+				changed <- err
+			}()
+			deadline := time.Now().Add(5 * time.Second)
+			for y.writing.Load() < 2 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			// The change's batch is parked on the write lock; it commits
+			// once this attempt rolls back, before the retry reads.
+			time.Sleep(10 * time.Millisecond)
+			return errors.New("forced batch rollback")
+		}
+		got, err := y.AddTimer(ctx, NewTimer{ID: tm.ID, Due: due}, "yardmaster")
+		if err != nil {
+			t.Fatalf("round %d: AddTimer = %v", round, err)
+		}
+		select {
+		case err := <-changed:
+			if err != nil {
+				t.Fatalf("round %d: concurrent change = %v", round, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("round %d: timed out waiting for the concurrent change", round)
+		}
+		y.afterWriteAttempt = nil
+		if n := attempts.Load(); n != 3 {
+			t.Fatalf("round %d: attempts = %d, want 3 (first attempt, concurrent change, retry)", round, n)
+		}
+		if !got.Due.Equal(due) {
+			t.Fatalf("round %d: changed due = %s, want %s", round, got.Due, due)
+		}
+		live := y.live("")
+		if len(live) != 1 || live[0].Reason != updated || !live[0].Due.Equal(due) {
+			t.Fatalf("round %d: stored = %+v, want reason %q due %s", round, live, updated, due)
 		}
 	}
 }

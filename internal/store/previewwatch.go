@@ -101,13 +101,12 @@ func (s *Store) WatchPreview(ctx context.Context, bead, dir, through, actor stri
 	if err != nil {
 		return nil, err
 	}
-	p := new(Preview)
+	var out *Preview
 	err = s.write(func(w *wtx) error {
-		resolved, err := paneAuthor(w.Tx, callerOf(ctx), actor)
+		actor, err := paneAuthor(w.Tx, callerOf(ctx), actor)
 		if err != nil {
 			return err
 		}
-		actor = resolved
 		row, err := w.loadBead(id)
 		if err != nil {
 			return err
@@ -136,7 +135,7 @@ func (s *Store) WatchPreview(ctx context.Context, bead, dir, through, actor stri
 		at := now()
 		// The host is the edge's for the watch's name and outlives the watch:
 		// the one it had stands when the watch is started again.
-		*p = Preview{App: app, Kind: PreviewKindWatch, Bead: row.ID, Stage: row.Stage, Through: through, Dir: served, Host: old.Host,
+		p := &Preview{App: app, Kind: PreviewKindWatch, Bead: row.ID, Stage: row.Stage, Through: through, Dir: served, Host: old.Host,
 			State: PreviewRunning, Proposer: actor, ProposedAt: at, StartedAt: &at}
 		if row.Depot != nil {
 			p.Depot = *row.Depot
@@ -144,6 +143,7 @@ func (s *Store) WatchPreview(ctx context.Context, bead, dir, through, actor stri
 		if err := put(w.Tx, bPreviews, app, p); err != nil {
 			return err
 		}
+		out = p
 		data := map[string]any{"app": app, "bead": row.ID, "stage": row.Stage, "dir": served}
 		if through != "" {
 			data["through"] = through
@@ -153,7 +153,7 @@ func (s *Store) WatchPreview(ctx context.Context, bead, dir, through, actor stri
 	if err != nil {
 		return nil, err
 	}
-	return p, nil
+	return out, nil
 }
 
 // watchObject is the bead as the gate of a watch reads it: whose it is, and
