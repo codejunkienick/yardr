@@ -47,6 +47,7 @@ A group's config keys that a file bounds (`kind`, `model`, `effort`, `args`), th
 | `harness_reset_at`, `harness_reset_window`, `harness_reset_model`, `harness_prompted` | `internal/dispatch/harness.go:harnessResetAt`, `internal/dispatch/harness.go:harnessResetWindow`, `internal/dispatch/harness.go:harnessResetModel`, `internal/dispatch/harness.go:harnessPrompted` | the wait for a usage limit's window to reset: when it is asked about again, the window, the model that waits and what was typed at the reset |
 | `harness_fallback_model`, `harness_fallback_return_at` | `internal/dispatch/harness.go:harnessFallbackModel`, `internal/dispatch/harness.go:harnessFallbackReturnAt` | the fallback model a crew member runs on while its own model's window is used up, and when it goes back |
 | `snooze_until`, `snooze_count` | `internal/store/routing.go:SnoozeUntil`, `internal/store/routing.go:SnoozeCount` | when a snooze the agent asked for ends, and how many it took in a row |
+| `nudge_stalled_at` | `internal/store/sessionpane.go:NudgeStalled` | when a send of yardr's into the session stalled: yardr types nothing into it until a person runs `yardr session nudge --clear`; the time, never the text |
 | `trust_accepted`, `key_accepted`, `onboarding_accepted_<n>` | `internal/dispatch/dispatch.go:TrustAccepted`, `internal/dispatch/dispatch.go:KeyAccepted`, `internal/dispatch/dispatch.go:OnboardingAccepted` | that the yard answered the folder-trust dialog, the API-key dialog and the nth onboarding screen |
 
 ## Rules

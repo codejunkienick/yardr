@@ -105,6 +105,39 @@ func (s *Store) InterruptSession(ctx context.Context, session string) (*SessionI
 	return &SessionInterrupt{Sent: true}, nil
 }
 
+// NudgeStalled is a key of a session's handle: when a send of yardr's into
+// the session stalled, which may have left a person's words in its input.
+// While it stands yardr types nothing into the session. It holds the time,
+// never the text, and ends with the session.
+const NudgeStalled = "nudge_stalled_at"
+
+// ClearNudgeHold lifts the hold on the session session names, a bead
+// session's id or a crew member's name (all of its sessions), and says
+// whether there was one. The person who calls it has looked at the pane first,
+// so it is the operator's call (rpc.Access).
+func (s *Store) ClearNudgeHold(ctx context.Context, session string) (lifted bool, err error) {
+	lift := func(h map[string]any) { lifted = lifted || h[NudgeStalled] != nil; delete(h, NudgeStalled) }
+	if _, err = s.GetSession(ctx, session); err == nil {
+		err = s.changeSession(session, func(_ *wtx, st *Session) error { lift(st.Handle); return nil })
+		return lifted, err
+	} else if !errors.Is(err, ErrNotFound) {
+		return false, err
+	}
+	r, err := s.GetCrew(ctx, session)
+	if err != nil {
+		return false, err
+	}
+	for _, user := range append([]string{""}, slices.Sorted(maps.Keys(r.Conversations))...) {
+		if r.Session(user).Handle[NudgeStalled] == nil {
+			continue
+		}
+		if err = s.changeCrewSession(session, user, func(_ *wtx, _ *CrewMember, st *CrewSession) error { lift(st.Handle); return nil }); err != nil {
+			break
+		}
+	}
+	return lifted, err
+}
+
 // sessionPane is the pane of the session session names (sessionHandle);
 // a session without a pane is refused.
 func (s *Store) sessionPane(ctx context.Context, session string) (string, error) {

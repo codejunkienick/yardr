@@ -282,6 +282,7 @@ var Access = map[string]Class{
 	"FailureCount":        Read,
 	"SessionScreen":       Operator, // a screen can show what an agent printed, a secret among it
 	"InterruptSession":    Operator, // it presses Escape in an agent's pane, stopping its turn
+	"ClearNudgeHold":      Operator, // a person lifts the hold on yardr's typing into a pane after looking at it
 	"Line":                Operator, // a cmd and a prompt are the operator's to read
 	"ReadyStages":         Operator, // ready stages carry a line's commands and prompts
 	"Providers":           Operator, // model listers run the installed agents on the yard's machine

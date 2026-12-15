@@ -476,6 +476,9 @@ func (c *Client) SessionScreen(ctx context.Context, session string) (*store.Sess
 func (c *Client) InterruptSession(ctx context.Context, session string) (*store.SessionInterrupt, error) {
 	return callV[*store.SessionInterrupt](c, ctx, "InterruptSession", session)
 }
+func (c *Client) ClearNudgeHold(ctx context.Context, session string) (bool, error) {
+	return callV[bool](c, ctx, "ClearNudgeHold", session)
+}
 func (c *Client) Line(ctx context.Context, depot string) (*store.Line, error) {
 	return callV[*store.Line](c, ctx, "Line", depot)
 }

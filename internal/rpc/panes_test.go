@@ -139,6 +139,10 @@ func TestSocketRefusesABeadsPaneWhatIsNotAnAgents(t *testing.T) {
 			_, err := c.InterruptSession(ctx, sess.ID)
 			return err
 		}},
+		{"ClearNudgeHold", func() error {
+			_, err := c.ClearNudgeHold(ctx, sess.ID)
+			return err
+		}},
 		{"Line", func() error {
 			_, err := c.Line(ctx, "yard")
 			return err
